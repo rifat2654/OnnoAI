@@ -24,13 +24,15 @@ export async function sendMail(to: string, subject: string, text: string): Promi
       host: s.host, port: s.port, secure: s.port === 465,
       auth: { user: s.user, pass: s.pass },
     });
-    await transport.sendMail({ from: s.from, to, subject, text });
+    await transport.sendMail({ from: `"${config.mailFromName}" <${s.from}>`, to, subject, text });
     return true;
   } catch { return false; }
 }
 
 export function codeEmail(kind: 'verify' | 'reset', code: string): { subject: string; text: string } {
+  const head = 'ONNO AI — Your AI Ecosystem\n----------------------------------------\n\n';
+  const foot = '\n\n----------------------------------------\nONNO AI • Agents • Flow • Studio • Market • Books • Academy\nThis is an automatic email — please do not reply.';
   return kind === 'verify'
-    ? { subject: 'ONNO AI — verify your email', text: `Welcome to ONNO AI!\n\nYour email verification code is: ${code}\nIt expires in 15 minutes. If you did not create an ONNO AI account, ignore this email.` }
-    : { subject: 'ONNO AI — password reset code', text: `You asked to reset your ONNO AI password.\n\nYour reset code is: ${code}\nIt expires in 15 minutes. If you did not ask for this, ignore this email — your password will not change.` };
+    ? { subject: 'Your ONNO AI verification code', text: `${head}Welcome to ONNO AI! 🎉\n\nYour email verification code is:\n\n    ${code}\n\nEnter it in the ONNO AI app to verify your account. The code expires in 15 minutes.\n\nIf you did not create an ONNO AI account, you can safely ignore this email.${foot}` }
+    : { subject: 'Your ONNO AI password reset code', text: `${head}You asked to reset your ONNO AI password.\n\nYour password reset code is:\n\n    ${code}\n\nEnter it in the ONNO AI app within 15 minutes.\n\nIf you did not ask for this, ignore this email — your password will not change.${foot}` };
 }

@@ -198,12 +198,15 @@ function registerView(note) {
     if (!ok) return formMsg(msg, data.error || 'Registration failed.');
     state.account = data.account;
     verifyView(email, data.emailSent
-      ? '✅ Account created! We emailed you a 6-digit verification code.'
-      : '✅ Account created! The owner is still setting up email delivery, so your verification code cannot be emailed yet — please try again later or contact the owner.');
+      ? (data.resent ? '✅ Welcome back! We emailed you a fresh 6-digit verification code.' : '✅ Account created! We emailed you a 6-digit verification code.')
+      : '✅ Account created! ' + SETUP_NOTICE);
   };
 }
+const SETUP_NOTICE = 'The owner is still setting up email delivery, so codes cannot be emailed yet — please try again later or contact the owner.';
 function verifyView(email, note) {
   state.view = 'verify';
+  // No explicit note (e.g. returning unverified user): only warn when email is truly off.
+  if (note === undefined) note = state.config && !state.config.emailConfigured ? SETUP_NOTICE : '';
   authShell(`
     <h1>Verify your email 📩</h1>
     <p class="sub">Enter the 6-digit code sent to <b>${esc(email)}</b>. It expires in 15 minutes.</p>
@@ -211,8 +214,15 @@ function verifyView(email, note) {
     <div class="field"><label for="vCode">Verification code</label><input id="vCode" class="code-input" inputmode="numeric" maxlength="6" placeholder="••••••"></div>
     <p class="form-msg" id="vMsg"></p>
     <button class="btn" id="vBtn" style="width:100%">Verify & enter ONNO AI</button>
-    <div class="link-row"><button class="link-btn" id="vBack">← Back</button><span></span></div>`);
+    <div class="link-row"><button class="link-btn" id="vBack">← Back</button><button class="link-btn" id="vResend">Resend code</button></div>`);
   document.getElementById('vBack').onclick = () => registerView();
+  document.getElementById('vResend').onclick = async () => {
+    const msg = document.getElementById('vMsg');
+    formMsg(msg, 'Sending a fresh code…');
+    const { ok, data } = await apiPost('/api/auth/resend', { initData: tg ? tg.initData : '' });
+    if (!ok) return formMsg(msg, data.error || 'Could not resend the code.');
+    formMsg(msg, data.emailSent ? '✅ A fresh code was sent — check your inbox (and Spam folder).' : SETUP_NOTICE, data.emailSent);
+  };
   document.getElementById('vBtn').onclick = async () => {
     const msg = document.getElementById('vMsg');
     const { ok, data } = await apiPost('/api/auth/verify-email', { email, code: document.getElementById('vCode').value });

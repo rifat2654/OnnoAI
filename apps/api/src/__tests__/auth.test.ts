@@ -84,4 +84,35 @@ describe('Email/password auth linked to Telegram', () => {
     expect(prof.status).toBe(200);
     expect(prof.body.user.first_name).toBe('Renamed');
   });
+
+  it('resend + register-again give an unverified account a FRESH working code', async () => {
+    const DEV3 = { id: 555003, username: 'third', first_name: 'Third' };
+    const C3 = { email: 'third@gmail.com', password: 'third-pass-1' };
+    const reg = await request(app).post('/api/auth/register').send({ devUser: DEV3, ...C3 });
+    expect(reg.status).toBe(201);
+
+    // config honestly reports email is not configured in this test env
+    const cfg = await request(app).get('/api/config');
+    expect(cfg.body.emailConfigured).toBe(false);
+
+    // resend issues a fresh code that verifies the account
+    const resend = await request(app).post('/api/auth/resend').send({ devUser: DEV3 });
+    expect(resend.status).toBe(200);
+    expect(resend.body.devCode).toMatch(/^\d{6}$/);
+    expect((await request(app).post('/api/auth/verify-email').send({ email: C3.email, code: resend.body.devCode })).status).toBe(200);
+    // resend after verification is rejected
+    expect((await request(app).post('/api/auth/resend').send({ devUser: DEV3 })).status).toBe(400);
+
+    // register-again path: a NEW unverified account re-registering with the same
+    // email gets 200 + resent (not a 409 dead end), and the fresh code works
+    const DEV4 = { id: 555004, username: 'fourth', first_name: 'Fourth' };
+    const C4 = { email: 'fourth@gmail.com', password: 'fourth-pass-1' };
+    expect((await request(app).post('/api/auth/register').send({ devUser: DEV4, ...C4 })).status).toBe(201);
+    const again = await request(app).post('/api/auth/register').send({ devUser: DEV4, ...C4 });
+    expect(again.status).toBe(200);
+    expect(again.body.resent).toBe(true);
+    expect((await request(app).post('/api/auth/verify-email').send({ email: C4.email, code: again.body.devCode })).status).toBe(200);
+    // but a DIFFERENT email for the same Telegram user is still a hard 409
+    expect((await request(app).post('/api/auth/register').send({ devUser: DEV4, email: 'other4@gmail.com', password: 'fourth-pass-1' })).status).toBe(409);
+  });
 });

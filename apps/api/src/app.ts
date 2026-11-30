@@ -88,6 +88,7 @@ export function createApp(db: Db) {
   app.get('/api/config', (_req, res) => res.json({
     brand: 'ONNO AI', appVersion: '0.1.0', botUsername: config.botUsername, sections: SECTIONS,
     productCategories: PRODUCT_CATEGORIES, paymentsEnabled: config.paymentsEnabled,
+    emailConfigured: mailerConfigured(),
   }));
 
   // Resolves the verified Telegram user behind a request (Mini App initData, or dev user locally).
@@ -119,7 +120,21 @@ export function createApp(db: Db) {
     const password = String(req.body?.password ?? '');
     if (!validEmail(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
     if (!validPassword(password)) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
-    if (getAccountByUserId(db, u.id)) return res.status(409).json({ error: 'This Telegram account already has an ONNO AI account.' });
+    const mine = getAccountByUserId(db, u.id);
+    if (mine) {
+      // Same owner re-registering with the SAME still-unverified email = send a FRESH code
+      // (this is how an account created before email delivery was set up gets verified).
+      if (mine.email === email && !mine.email_verified_at) {
+        const code = issueCode(db, mine.id, 'verify');
+        const mail = codeEmail('verify', code);
+        const sent = await sendMail(email, mail.subject, mail.text);
+        return res.status(200).json({
+          account: publicAccount(mine), emailSent: sent, emailServiceConfigured: mailerConfigured(), resent: true,
+          ...(config.allowDevAuth ? { devCode: code } : {}),
+        });
+      }
+      return res.status(409).json({ error: 'This Telegram account already has an ONNO AI account.' });
+    }
     if (getAccountByEmail(db, email)) return res.status(409).json({ error: 'This email is already registered. Please log in instead.' });
     const acc = createAccount(db, u.id, email, password);
     const code = issueCode(db, acc.id, 'verify');
@@ -127,6 +142,22 @@ export function createApp(db: Db) {
     const sent = await sendMail(email, mail.subject, mail.text);
     return res.status(201).json({
       account: publicAccount(acc), emailSent: sent, emailServiceConfigured: mailerConfigured(),
+      ...(config.allowDevAuth ? { devCode: code } : {}),
+    });
+  });
+
+  // Fresh verification code for the signed-in Telegram user's unverified account.
+  app.post('/api/auth/resend', async (req, res) => {
+    const u = telegramUser(req);
+    if (!u) return res.status(401).json({ error: 'Open ONNO AI from Telegram.' });
+    const acc = getAccountByUserId(db, u.id);
+    if (!acc) return res.status(404).json({ error: 'No account found. Please register first.' });
+    if (acc.email_verified_at) return res.status(400).json({ error: 'Your email is already verified.' });
+    const code = issueCode(db, acc.id, 'verify');
+    const mail = codeEmail('verify', code);
+    const sent = await sendMail(acc.email, mail.subject, mail.text);
+    return res.json({
+      emailSent: sent, emailServiceConfigured: mailerConfigured(),
       ...(config.allowDevAuth ? { devCode: code } : {}),
     });
   });

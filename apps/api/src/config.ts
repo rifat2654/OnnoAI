@@ -30,6 +30,7 @@ export const config = {
     pass: process.env.SMTP_PASS ?? '',
     from: process.env.SMTP_FROM ?? process.env.SMTP_USER ?? '',
   },
+  mailFromName: process.env.MAIL_FROM_NAME ?? 'ONNO AI',
   // Secure Owner identification: numeric Telegram IDs from env ONLY. Never hardcode in code/chat.
   ownerTelegramIds: (process.env.OWNER_TELEGRAM_IDS ?? '')
     .split(',').map((s) => s.trim()).filter(Boolean).map(Number).filter((n) => Number.isFinite(n)),
