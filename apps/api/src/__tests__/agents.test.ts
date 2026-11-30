@@ -103,8 +103,29 @@ describe('Onno Agents platform', () => {
     expect((await request(app).get(`/api/agents/${id}/messages`).set(A)).body.messageCount).toBe(0);
   });
 
+  it('temporary provider failure (503): honest AI_TEMPORARILY_UNAVAILABLE, duplicate sends store nothing', async () => {
+    const { setChatProvider, GeminiError } = await import('../chatProvider.js');
+    setChatProvider({
+      name: 'busy', isConfigured: () => true,
+      complete: async () => { throw new GeminiError(503, 'This model is currently experiencing high demand.'); },
+    });
+    const A = await bearerFor(880006, 'agent-f@gmail.com');
+    const list = await request(app).get('/api/agents');
+    const id = list.body.agents[0].id;
+    for (let i = 0; i < 2; i++) {
+      const r = await request(app).post(`/api/agents/${id}/chat`).set(A).send({ message: 'Hello?' });
+      expect(r.status).toBe(503);
+      expect(r.body.code).toBe('AI_TEMPORARILY_UNAVAILABLE');
+    }
+    const msgs = await request(app).get(`/api/agents/${id}/messages`).set(A);
+    expect(msgs.body.messages).toEqual([]); // failed requests stored nothing — no phantom history, no charge possible
+    expect(msgs.body.messageCount).toBe(0);
+  });
+
   it('user-private agents: creator can open and chat; everyone else gets 404; /api/me/agents lists only mine', async () => {
     const { createUserAgent } = await import('../db.js');
+    const { setChatProvider } = await import('../chatProvider.js');
+    setChatProvider({ name: 'fake', isConfigured: () => true, complete: async ({ message }) => 'echo: ' + message });
     const A = await bearerFor(880004, 'agent-d@gmail.com');
     const B = await bearerFor(880005, 'agent-e@gmail.com');
     expect((await request(app).get('/api/me/agents').set(A)).body.agents).toEqual([]);

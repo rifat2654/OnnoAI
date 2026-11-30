@@ -1,28 +1,38 @@
 /**
- * Pluggable AI chat provider layer.
+ * Pluggable AI chat provider layer — production reliability build.
  *
- * The platform never talks to a vendor SDK directly from routes — everything
- * goes through this interface, so the provider can be swapped (Gemini today;
- * OpenAI/Claude/local later) without touching the API or the Mini App.
+ * Everything goes through the ChatProvider interface so vendors can be
+ * swapped/added (Gemini today; OpenAI/Claude/DeepSeek/Groq adapters later —
+ * an adapter is only ever used when its own credentials are configured).
  *
- * Default: Google Gemini over plain HTTPS (no SDK), key from the
- * GEMINI_API_KEY environment variable ONLY — never in code, DB or frontend.
- * When no key is configured the provider reports isConfigured() = false and
- * the API answers honestly (503 AI_NOT_CONNECTED) instead of faking replies.
+ * Gemini implementation, plain HTTPS (no SDK), keys from environment ONLY:
+ *   GEMINI_API_KEYS (comma list) and/or GEMINI_API_KEY, GEMINI_API_KEY_2.._5
+ * Key values never appear in logs, responses or errors — only key indexes.
  *
- * Model selection: the requested model is tried first; if Gemini answers
- * 404 (model not available on this API key — Google retires/rotates free-tier
- * models), the known fallback list is tried in order and the first model
- * that answers is remembered for the process lifetime.
+ * RELIABILITY (2026-11-30, after a live 503 "model experiencing high demand"):
+ *  - Failure classification: model_unavailable (404) / retryable (429, 5xx,
+ *    network, timeout) / key (400, 403) / fatal.
+ *  - Bounded exponential backoff with jitter per model: max 3 attempts,
+ *    base delay GEMINI_RETRY_BASE_MS (default 600ms) ×2^n + 0–300ms jitter,
+ *    Retry-After honored (capped 20s), global ~60s deadline. Never storms.
+ *  - After a model exhausts retries (or 404s), a compatible alternative
+ *    model is attempted: live-discovered models for this key first, then the
+ *    static list. At most 3 models per request.
+ *  - After models on a key fail with key-scoped errors (400/403/404/429),
+ *    the next configured key is tried (rotation). 503 is capacity, NOT a
+ *    key problem, so it never triggers key rotation.
+ *  - If everything fails, the last error surfaces with an `attempts` record;
+ *    the API maps exhausted 429/503 to a clear temporary-unavailability
+ *    response. Failed requests store nothing and charge nothing (the chat
+ *    route persists only successful pairs; there is no billing at all —
+ *    payments are OFF).
+ *  - Telemetry: one structured log line per attempt + one summary line per
+ *    request (provider, model, status, retries, latency) — never message
+ *    content, never secrets. (DB-persisted usage analytics = roadmap B2.)
  *
- * MULTIPLE KEYS (rotation): keys are read from GEMINI_API_KEYS (comma
- * separated) and/or GEMINI_API_KEY, GEMINI_API_KEY_2 … _5 — values only ever
- * live in environment variables. Calls start from the last known-good key;
- * when a key fails with a key-scoped error (400 invalid, 403 denied,
- * 404 no model, 429 quota exhausted) the next key is tried, so one dead or
- * exhausted key never takes chat down while another key still works. If
- * every key fails, the LAST error surfaces unchanged (diagnosable, never
- * masked). Key values are never logged — only their index ("key #2 of 3").
+ * MODEL AVAILABILITY (docs-verified 2026-11-30): Google restricts older
+ * models per project (2.5 series 404s for new users; listed ≠ eligible), so
+ * discovery returns a ranked LIST and the caller walks it.
  */
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
 export interface ChatRequest {
@@ -38,24 +48,121 @@ export interface ChatProvider {
 }
 
 const DEFAULT_MODEL = 'gemini-3.8-flash';
-const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash'];
+const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-1.5-flash'];
 let workingModel: string | null = null;
 
-/**
- * Model discovery: Google retires models for new accounts (observed live
- * 2026-11-30: a fresh key 404s every static model and is told to use
- * gemini-3.8-flash). Instead of guessing forever, ask the API which models
- * THIS key can actually use and pick the best chat model. Cached per key
- * index for the process lifetime.
- */
+export interface Attempt { model: string; status: number | 'network'; latencyMs: number }
+export class GeminiError extends Error {
+  status: number;
+  detail: string;
+  retryAfterMs?: number;
+  attempts?: Attempt[];
+  constructor(status: number, detail: string, retryAfterMs?: number) {
+    super(`Gemini error ${status}: ${detail}`);
+    this.status = status;
+    this.detail = detail;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+/** True when the failure is a temporary capacity/quota exhaustion. */
+export function isTemporaryAiError(e: unknown): boolean {
+  return e instanceof GeminiError && (e.status === 503 || e.status === 429);
+}
+
+type FailKind = 'retryable' | 'model_unavailable' | 'key' | 'fatal';
+function classify(e: unknown): FailKind {
+  if (e instanceof GeminiError) {
+    if (e.status === 404) return 'model_unavailable';
+    if (e.status === 429 || e.status >= 500) return 'retryable';
+    if (e.status === 400 || e.status === 403) return 'key';
+    return 'fatal';
+  }
+  return 'retryable'; // fetch threw: network error / timeout / abort
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+function retryBaseMs(): number { return Number(process.env.GEMINI_RETRY_BASE_MS || 600); }
+function timeoutMs(): number { return Number(process.env.GEMINI_TIMEOUT_MS || 30000); }
+const MAX_ATTEMPTS_PER_MODEL = 3;
+const MAX_MODELS_PER_REQUEST = 3;
+const REQUEST_DEADLINE_MS = 60000;
+
+function parseRetryAfter(res: Response): number | undefined {
+  try {
+    const v = res.headers?.get?.('retry-after');
+    if (!v) return undefined;
+    const secs = Number(v);
+    if (Number.isFinite(secs)) return Math.min(Math.max(secs, 0) * 1000, 20000);
+    const when = Date.parse(v);
+    if (Number.isFinite(when)) return Math.min(Math.max(when - Date.now(), 0), 20000);
+  } catch { /* headers unavailable in some environments */ }
+  return undefined;
+}
+
+async function geminiOnce(apiKey: string, model: string, req: ChatRequest): Promise<string> {
+  const contents = [
+    ...req.history.slice(-20).map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }],
+    })),
+    { role: 'user', parts: [{ text: req.message }] },
+  ];
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(req.systemPrompt ? { systemInstruction: { parts: [{ text: req.systemPrompt }] } } : {}),
+        contents,
+      }),
+      signal: AbortSignal.timeout(timeoutMs()),
+    },
+  );
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const j: any = await res.json();
+      detail = String(j?.error?.message || '').slice(0, 300);
+    } catch { /* non-JSON error body */ }
+    throw new GeminiError(res.status, detail || res.statusText, parseRetryAfter(res));
+  }
+  const data: any = await res.json();
+  const text = data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('').trim();
+  if (!text) throw new GeminiError(502, 'Gemini returned an empty reply (the message may have been blocked by safety filters).');
+  return text;
+}
+
+/** One model, bounded retries with backoff + jitter + Retry-After. */
+async function callModelWithRetries(
+  apiKey: string, model: string, req: ChatRequest,
+  attempts: Attempt[], startedAt: number,
+): Promise<string> {
+  let lastError: unknown = null;
+  for (let n = 1; n <= MAX_ATTEMPTS_PER_MODEL; n++) {
+    const t0 = Date.now();
+    try {
+      const out = await geminiOnce(apiKey, model, req);
+      attempts.push({ model, status: 200, latencyMs: Date.now() - t0 });
+      return out;
+    } catch (e) {
+      lastError = e;
+      const status = e instanceof GeminiError ? e.status : 'network';
+      attempts.push({ model, status, latencyMs: Date.now() - t0 });
+      const kind = classify(e);
+      const mayRetry = kind === 'retryable' && n < MAX_ATTEMPTS_PER_MODEL && Date.now() - startedAt < REQUEST_DEADLINE_MS;
+      console.log(`[chat] gemini model=${model} attempt=${n} status=${status} latency=${Date.now() - t0}ms${mayRetry ? ' (will retry)' : ''}`);
+      if (!mayRetry) throw e;
+      const backoff = Math.min(retryBaseMs() * 2 ** (n - 1) + Math.random() * 300, 8000);
+      const delay = e instanceof GeminiError && e.retryAfterMs != null ? e.retryAfterMs : backoff;
+      if (delay > 0) await sleep(delay);
+    }
+  }
+  throw lastError;
+}
+
+/* ---------------- model discovery (ranked list; listed ≠ eligible) ------- */
 const discoveredByKey = new Map<string, string[]>();
-/**
- * Returns the key's usable chat models, best first. NOTE (verified against
- * Google's docs, 2026-11-30): the models list does NOT check per-project
- * eligibility — a deprecated model can be LISTED yet still 404 on
- * generateContent for new users. So this returns a ranked LIST and the
- * caller walks it, skipping models that 404, instead of trusting one pick.
- */
 export async function discoverModel(apiKey: string): Promise<string | null> {
   const list = await discoverModels(apiKey);
   return list[0] ?? null;
@@ -89,51 +196,7 @@ export async function discoverModels(apiKey: string): Promise<string[]> {
   }
 }
 
-export class GeminiError extends Error {
-  status: number;
-  detail: string;
-  constructor(status: number, detail: string) {
-    super(`Gemini error ${status}: ${detail}`);
-    this.status = status;
-    this.detail = detail;
-  }
-}
-
-async function geminiOnce(apiKey: string, model: string, req: ChatRequest): Promise<string> {
-  const contents = [
-    ...req.history.slice(-20).map((m) => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.content }],
-    })),
-    { role: 'user', parts: [{ text: req.message }] },
-  ];
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...(req.systemPrompt ? { systemInstruction: { parts: [{ text: req.systemPrompt }] } } : {}),
-        contents,
-      }),
-      signal: AbortSignal.timeout(30000),
-    },
-  );
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const j: any = await res.json();
-      detail = String(j?.error?.message || '').slice(0, 300);
-    } catch { /* non-JSON error body */ }
-    throw new GeminiError(res.status, detail || res.statusText);
-  }
-  const data: any = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('').trim();
-  if (!text) throw new GeminiError(502, 'Gemini returned an empty reply (the message may have been blocked by safety filters).');
-  return text;
-}
-
-/** All configured Gemini keys, in priority order, de-duplicated. */
+/* ---------------- key handling + rotation --------------------------------- */
 export function getGeminiKeys(): string[] {
   const out: string[] = [];
   const push = (v?: string) => {
@@ -147,45 +210,43 @@ export function getGeminiKeys(): string[] {
   for (let i = 2; i <= 5; i++) push(process.env[`GEMINI_API_KEY_${i}`]);
   return out;
 }
+export function geminiKeyCount(): number { return getGeminiKeys().length; }
 
-const KEY_SCOPED = new Set([400, 403, 404, 429]); // invalid / denied / no model / quota → try next key
+const KEY_SCOPED = new Set([400, 403, 404, 429]); // rotate keys on these (NOT 503: capacity ≠ key)
 let workingKeyIndex = 0;
 
-async function completeWithModelFallback(apiKey: string, req: ChatRequest): Promise<string> {
-  // Default model is configurable via GEMINI_MODEL (Railway Variables).
+async function completeOnKey(apiKey: string, req: ChatRequest, attempts: Attempt[], startedAt: number): Promise<string> {
   const requested = req.model || process.env.GEMINI_MODEL || workingModel || DEFAULT_MODEL;
-  try {
-    const out = await geminiOnce(apiKey, requested, req);
-    workingModel = requested;
-    return out;
-  } catch (e) {
-    if (e instanceof GeminiError && e.status === 404) {
-      // First: ask the API which models this key may use (self-healing when
-      // Google rotates models), then the static list as a last resort. The
-      // discovered list is walked fully: a listed model can still be
-      // ineligible for this project and 404 — the next candidate is tried.
-      let discovered = discoveredByKey.get(apiKey);
-      if (discovered === undefined) {
-        discovered = await discoverModels(apiKey);
-        discoveredByKey.set(apiKey, discovered);
-        if (discovered.length) console.log(`[chat] discovered models for this key: ${discovered.slice(0, 3).join(', ')}`);
-      }
-      const candidates = [...new Set([...discovered, ...FALLBACK_MODELS])];
-      for (const model of candidates) {
-        if (model === requested) continue;
-        try {
-          const out = await geminiOnce(apiKey, model, req);
-          workingModel = model;
-          console.log(`[chat] model ${requested} unavailable; using ${model}`);
-          return out;
-        } catch (e2) {
-          if (e2 instanceof GeminiError && e2.status === 404) continue;
-          throw e2;
+  const tried: string[] = [requested];
+  let expanded = false;
+  let lastError: unknown = null;
+  for (let i = 0; i < tried.length && i < MAX_MODELS_PER_REQUEST; i++) {
+    const model = tried[i];
+    try {
+      const out = await callModelWithRetries(apiKey, model, req, attempts, startedAt);
+      if (model !== requested) console.log(`[chat] served by alternative model=${model}`);
+      workingModel = model;
+      return out;
+    } catch (e) {
+      lastError = e;
+      const kind = classify(e);
+      if (kind === 'key' || kind === 'fatal') throw e;
+      // model_unavailable or retryable-exhausted → line up alternatives once.
+      if (!expanded) {
+        expanded = true;
+        let discovered = discoveredByKey.get(apiKey);
+        if (discovered === undefined) {
+          discovered = await discoverModels(apiKey);
+          discoveredByKey.set(apiKey, discovered);
+          if (discovered.length) console.log(`[chat] discovered models for this key: ${discovered.slice(0, 3).join(', ')}`);
+        }
+        for (const c of [...discovered, ...FALLBACK_MODELS]) {
+          if (!tried.includes(c)) tried.push(c);
         }
       }
     }
-    throw e;
   }
+  throw lastError;
 }
 
 export const geminiProvider: ChatProvider = {
@@ -194,31 +255,37 @@ export const geminiProvider: ChatProvider = {
   async complete(req: ChatRequest): Promise<string> {
     const keys = getGeminiKeys();
     if (!keys.length) throw new Error('GEMINI_API_KEY is not configured');
+    const startedAt = Date.now();
+    const attempts: Attempt[] = [];
     let lastError: unknown = null;
-    for (let n = 0; n < keys.length; n++) {
-      const idx = (workingKeyIndex + n) % keys.length;
-      try {
-        const out = await completeWithModelFallback(keys[idx], req);
-        if (idx !== workingKeyIndex) {
-          console.log(`[chat] switched to key #${idx + 1} of ${keys.length}`);
-          workingKeyIndex = idx;
+    try {
+      for (let n = 0; n < keys.length; n++) {
+        const idx = (workingKeyIndex + n) % keys.length;
+        try {
+          const out = await completeOnKey(keys[idx], req, attempts, startedAt);
+          if (idx !== workingKeyIndex) {
+            console.log(`[chat] switched to key #${idx + 1} of ${keys.length}`);
+            workingKeyIndex = idx;
+          }
+          console.log(`[chat] gemini request ok attempts=${attempts.length} latency=${Date.now() - startedAt}ms`);
+          return out;
+        } catch (e) {
+          lastError = e;
+          if (e instanceof GeminiError && KEY_SCOPED.has(e.status) && keys.length > 1) {
+            console.log(`[chat] key #${idx + 1} of ${keys.length} failed (${e.status}); trying next key`);
+            continue;
+          }
+          throw e;
         }
-        return out;
-      } catch (e) {
-        lastError = e;
-        if (e instanceof GeminiError && KEY_SCOPED.has(e.status) && keys.length > 1) {
-          console.log(`[chat] key #${idx + 1} of ${keys.length} failed (${e.status}); trying next key`);
-          continue;
-        }
-        throw e;
       }
+      throw lastError;
+    } catch (e) {
+      if (e instanceof GeminiError) e.attempts = attempts;
+      console.log(`[chat] gemini request FAILED attempts=${attempts.length} latency=${Date.now() - startedAt}ms error=${e instanceof Error ? e.message.slice(0, 160) : String(e)}`);
+      throw e;
     }
-    throw lastError;
   },
 };
-
-/** Number of configured keys (count only — values never leave the env). */
-export function geminiKeyCount(): number { return getGeminiKeys().length; }
 
 let current: ChatProvider = geminiProvider;
 export function getChatProvider(): ChatProvider { return current; }

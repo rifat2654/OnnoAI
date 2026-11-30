@@ -602,7 +602,7 @@ function chatView() {
       state.chatMessages.pop(); // remove the optimistic user bubble — nothing was stored
       chatView();
       const msg = document.getElementById('chatMsg');
-      if (msg) formMsg(msg, data.code === 'AI_NOT_CONNECTED' ? t('aiNotConnectedText') : (et(data.error) || t('couldNotSend')));
+      if (msg) formMsg(msg, data.code === 'AI_NOT_CONNECTED' ? t('aiNotConnectedText') : data.code === 'AI_TEMPORARILY_UNAVAILABLE' ? t('aiBusyText') : (et(data.error) || t('couldNotSend')));
       return;
     }
     state.chatMessages.push({ role: 'assistant', content: data.reply });

@@ -16,7 +16,7 @@ import {
   addAgentMessage, listAgentMessages, countAgentMessages, clearAgentMessages,
   type Db, type Product, type Agent,
 } from './db.js';
-import { getChatProvider, aiConfigured, geminiKeyCount } from './chatProvider.js';
+import { getChatProvider, aiConfigured, geminiKeyCount, isTemporaryAiError } from './chatProvider.js';
 import { AGENT_TEMPLATES } from './agentTemplates.js';
 import { verifyInitData } from './telegramVerify.js';
 import {
@@ -634,7 +634,7 @@ export function createApp(db: Db) {
       const reply = await provider.complete({ systemPrompt: 'You are a connection test. Reply with exactly: OK', history: [], message: 'ping' });
       return res.json({ ok: true, configured: true, provider: provider.name, keys: geminiKeyCount(), latencyMs: Date.now() - started, reply: reply.slice(0, 120) });
     } catch (e: any) {
-      return res.json({ ok: false, configured: true, provider: provider.name, keys: geminiKeyCount(), error: String(e?.message || e).slice(0, 400) });
+      return res.json({ ok: false, configured: true, provider: provider.name, keys: geminiKeyCount(), attempts: Array.isArray(e?.attempts) ? e.attempts : undefined, error: String(e?.message || e).slice(0, 400) });
     }
   });
 
@@ -687,6 +687,11 @@ export function createApp(db: Db) {
       reply = await provider.complete({ systemPrompt: a.system_prompt, history, message, model: a.model });
     } catch (e) {
       console.error('[agents] provider error:', e instanceof Error ? e.message : e);
+      // Temporary capacity/quota exhaustion gets an honest, retryable answer
+      // (and, like every failure, nothing was stored or charged).
+      if (isTemporaryAiError(e)) {
+        return res.status(503).json({ error: 'The AI service is temporarily busy. Please try again in a moment.', code: 'AI_TEMPORARILY_UNAVAILABLE' });
+      }
       return res.status(502).json({ error: 'The AI service could not answer just now. Please try again.' });
     }
     addAgentMessage(db, u.id, a.id, 'user', message);

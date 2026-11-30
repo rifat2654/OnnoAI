@@ -134,6 +134,7 @@ const I18N = {
     withdrawnMsg: 'Your agent is private again.', templatesTitle: 'Start from a template',
     templatesIntro: 'A template is a ready-made starting point — using one creates YOUR private agent with these settings filled in. Edit anything before saving.',
     useTemplateBtn: 'Use this template', couldNotSaveAgent: 'Could not save the agent.',
+    aiBusyText: 'The AI is temporarily busy (high demand). Please wait a moment and try again.',
 faq: [
       ['What is Onno AI?', 'Onno AI is an all-in-one AI platform inside Telegram: AI agents, automations, a content studio, a digital market, books and an academy — launching step by step.'],
       ['Why does everything say Coming Soon?', 'The foundation is live first so your account and the platform are ready. Each section will open one by one, and launches will be announced in the bot.'],
@@ -273,6 +274,7 @@ faq: [
     withdrawnMsg: 'আপনার এজেন্ট আবার প্রাইভেট হয়েছে।', templatesTitle: 'টেমপ্লেট দিয়ে শুরু করুন',
     templatesIntro: 'টেমপ্লেট একটি তৈরি শুরু — একটি ব্যবহার করলে এই সেটিংসসহ আপনার নিজের প্রাইভেট এজেন্ট তৈরি হবে। সংরক্ষণের আগে যা খুশি বদলাতে পারবেন।',
     useTemplateBtn: 'এই টেমপ্লেট ব্যবহার করুন', couldNotSaveAgent: 'এজেন্ট সংরক্ষণ করা যায়নি।',
+    aiBusyText: 'AI এই মুহূর্তে ব্যস্ত আছে (অনেক চাপ)। একটু অপেক্ষা করে আবার চেষ্টা করুন।',
 faq: [
       ['Onno AI কী?', 'Onno AI হলো Telegram-এর ভিতরে একটি অল-ইন-ওয়ান AI প্ল্যাটফর্ম: AI এজেন্ট, অটোমেশন, কন্টেন্ট স্টুডিও, ডিজিটাল মার্কেট, বই ও একাডেমি — ধাপে ধাপে চালু হচ্ছে।'],
       ['সবকিছুতে Coming Soon লেখা কেন?', 'আগে ফাউন্ডেশন live করা হয়েছে যাতে আপনার অ্যাকাউন্ট ও প্ল্যাটফর্ম তৈরি থাকে। প্রতিটি সেকশন একে একে খুলবে, আর লঞ্চের খবর বটে জানানো হবে।'],
@@ -455,6 +457,7 @@ I18N.hi = {
   withdrawnMsg: 'आपका एजेंट फिर से निजी है।', templatesTitle: 'टेम्पलेट से शुरू करें',
   templatesIntro: 'टेम्पलेट एक तैयार शुरुआत है — इसका उपयोग करने से इन सेटिंग्स के साथ आपका निजी एजेंट बनता है। सहेजने से पहले कुछ भी बदल सकते हैं।',
   useTemplateBtn: 'यह टेम्पलेट उपयोग करें', couldNotSaveAgent: 'एजेंट सहेजा नहीं जा सका।',
+  aiBusyText: 'AI अभी व्यस्त है (बहुत अधिक मांग)। एक क्षण प्रतीक्षा करके फिर कोशिश करें।',
 faq: [
     ['Onno AI क्या है?', 'Onno AI Telegram के अंदर एक ऑल-इन-वन AI प्लेटफ़ॉर्म है: AI एजेंट, ऑटोमेशन, कंटेंट स्टूडियो, डिजिटल मार्केट, किताबें और अकादमी — चरण दर चरण लॉन्च हो रहा है।'],
     ['हर जगह Coming Soon क्यों लिखा है?', 'पहले फ़ाउंडेशन लाइव किया गया है ताकि आपका अकाउंट और प्लेटफ़ॉर्म तैयार रहे। हर सेक्शन एक-एक करके खुलेगा, और लॉन्च की घोषणा बॉट में होगी।'],
@@ -623,6 +626,7 @@ I18N.ar = {
   withdrawnMsg: 'وكيلك خاص مرة أخرى.', templatesTitle: 'ابدأ من قالب',
   templatesIntro: 'القالب نقطة انطلاق جاهزة — استخدامه ينشئ وكيلك الخاص بهذه الإعدادات. عدّل أي شيء قبل الحفظ.',
   useTemplateBtn: 'استخدم هذا القالب', couldNotSaveAgent: 'تعذر حفظ الوكيل.',
+  aiBusyText: 'الذكاء الاصطناعي مشغول مؤقتًا (طلب مرتفع). انتظر لحظة وحاول مرة أخرى.',
 faq: [
     ['ما هو Onno AI؟', 'Onno AI منصة ذكاء اصطناعي شاملة داخل Telegram: وكلاء ذكاء اصطناعي، أتمتة، استوديو محتوى، سوق رقمي، كتب وأكاديمية — تُطلق خطوة بخطوة.'],
     ['لماذا يقول كل شيء "قريبًا"؟', 'الأساس متاح أولًا حتى يكون حسابك والمنصة جاهزين. سيفتح كل قسم واحدًا تلو الآخر، وستُعلن الإطلاقات في البوت.'],
