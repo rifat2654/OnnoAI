@@ -1,0 +1,1 @@
+{"engines":{"node":"22.x"},"name":"onno-ai","private":true,"scripts":{"build":"npm --workspace @onno/api run build","dev:api":"npm --workspace @onno/api run dev","start":"npm --workspace @onno/api run start","test":"npm --workspace @onno/api run test"},"version":"0.1.0","workspaces":["apps/*"]}

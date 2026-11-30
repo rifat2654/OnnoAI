@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ONNO AI</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  body{background:var(--tg-theme-bg-color,#0f1220);color:var(--tg-theme-text-color,#fff);padding:20px 16px 32px}
+  .logo{font-size:28px;font-weight:800;letter-spacing:.5px;text-align:center;margin-top:8px}
+  .logo span{color:#7c6cff}
+  .sub{text-align:center;opacity:.75;font-size:14px;margin:6px 0 22px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .card{background:var(--tg-theme-secondary-bg-color,#1b1f33);border:1px solid rgba(124,108,255,.35);border-radius:16px;padding:18px 14px;text-align:center}
+  .card .emoji{font-size:30px}
+  .card h3{font-size:15px;margin:8px 0 4px}
+  .card p{font-size:12px;opacity:.7;min-height:30px}
+  .badge{display:inline-block;margin-top:8px;font-size:11px;font-weight:700;color:#ffd76a;border:1px solid #ffd76a;border-radius:999px;padding:3px 10px}
+  .foot{text-align:center;opacity:.55;font-size:12px;margin-top:22px}
+</style>
+</head>
+<body>
+  <div class="logo">ONNO <span>AI</span></div>
+  <div class="sub">Your all-in-one AI platform</div>
+  <div class="grid" id="grid"></div>
+  <div class="foot">ONNO AI • All sections launching soon 🚧</div>
+<script>
+  const tg = window.Telegram && window.Telegram.WebApp; if (tg) { tg.ready(); tg.expand(); }
+  fetch('/api/config').then(r=>r.json()).then(cfg=>{
+    document.getElementById('grid').innerHTML = cfg.sections.map(s=>
+      `<div class="card"><div class="emoji">${s.emoji}</div><h3>${s.title}</h3><p>${s.tagline}</p><span class="badge">COMING SOON</span></div>`
+    ).join('');
+    // Foundation auth handshake (ready for future features — no sales/payments yet)
+    if (tg && tg.initData) fetch('/api/auth/telegram',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData:tg.initData})}).catch(()=>{});
+  }).catch(()=>{ document.getElementById('grid').innerHTML='<p>Could not load. Please reopen the app.</p>'; });
+</script>
+</body>
+</html>

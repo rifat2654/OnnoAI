@@ -1,0 +1,49 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import request from 'supertest';
+import { openDb, registerUser, countUsers, type Db } from '../db.js';
+import { SECTIONS } from '../sections.js';
+import { createApp } from '../app.js';
+import { verifyInitData } from '../telegramVerify.js';
+import { createHmac } from 'node:crypto';
+
+let db: Db;
+beforeEach(() => { db = openDb(':memory:'); });
+
+describe('ONNO AI foundation', () => {
+  it('has exactly six sections, all Coming Soon', () => {
+    expect(SECTIONS).toHaveLength(6);
+    expect(SECTIONS.map(s => s.title)).toEqual(['ONNO Agents','ONNO Flow','ONNO Studio','ONNO Market','ONNO Books','ONNO Academy']);
+    expect(SECTIONS.every(s => s.status === 'coming_soon')).toBe(true);
+  });
+
+  it('registers a customer and is idempotent', () => {
+    const u1 = registerUser(db, { telegramId: 111, username: 'rifat', firstName: 'Rifat' });
+    expect(u1.role).toBe('customer');
+    registerUser(db, { telegramId: 111, username: 'rifat', firstName: 'Rifat' });
+    expect(countUsers(db)).toBe(1);
+  });
+
+  it('health + config API work', async () => {
+    const app = createApp(db);
+    const h = await request(app).get('/health'); expect(h.body.ok).toBe(true); expect(h.body.brand).toBe('ONNO AI');
+    const c = await request(app).get('/api/config'); expect(c.body.sections).toHaveLength(6);
+  });
+
+  it('owner stats are forbidden for non-owners', async () => {
+    const app = createApp(db);
+    const r = await request(app).get('/api/owner/stats').set('x-telegram-id', '999999');
+    expect(r.status).toBe(403);
+  });
+
+  it('verifies real Telegram initData and rejects tampered data', () => {
+    const token = '123456:test-token';
+    const user = JSON.stringify({ id: 42, first_name: 'Test' });
+    const params = new URLSearchParams({ user, auth_date: '1700000000' });
+    const dataCheck = [...params.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${k}=${v}`).join('\n');
+    const secret = createHmac('sha256','WebAppData').update(token).digest();
+    const hash = createHmac('sha256',secret).update(dataCheck).digest('hex');
+    params.set('hash', hash);
+    expect(verifyInitData(params.toString(), token)?.id).toBe(42);
+    expect(verifyInitData(params.toString() + 'x', token)).toBeNull();
+  });
+});
