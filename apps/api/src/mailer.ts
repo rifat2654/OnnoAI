@@ -3,7 +3,28 @@ import { config } from './config.js';
 
 export function mailerConfigured(): boolean {
   const s = config.smtp;
-  return !!(s.host && s.user && s.pass && s.from);
+  return !!((s.host && s.user && s.pass && s.from) || (config.brevoApiKey && config.brevoSenderEmail));
+}
+
+/** Brevo HTTPS transport (port 443 — works on Railway plans where SMTP is blocked). */
+async function sendViaBrevo(to: string, subject: string, text: string): Promise<boolean> {
+  try {
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': config.brevoApiKey, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        sender: { name: config.mailFromName, email: config.brevoSenderEmail },
+        to: [{ email: to }], subject, textContent: text,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (res.status === 201) return true;
+    console.error(`[mailer] Brevo send FAILED (${res.status}) to ${to}: ${(await res.text()).slice(0, 200)}`);
+    return false;
+  } catch (e) {
+    console.error(`[mailer] Brevo send FAILED to ${to}: ${errText(e)}`);
+    return false;
+  }
 }
 
 /**
@@ -17,6 +38,8 @@ function buildTransport(port: number) {
   const s = config.smtp;
   return nodemailer.createTransport({
     host: s.host, port, secure: port === 465, requireTLS: port === 587,
+    // Fail FAST (10-15s), never hang for minutes — blocked ports must surface quickly.
+    connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 15000,
     // Gmail shows App Passwords in spaced groups ("xxxx xxxx xxxx xxxx") — spaces are
     // display-only, so strip ALL whitespace or Gmail rejects the login with 535.
     auth: { user: s.user.trim(), pass: s.pass.replace(/\s+/g, '') },
@@ -28,14 +51,27 @@ function errText(e: unknown): string {
   return [err.responseCode, err.code, err.message].filter(Boolean).join(' ').slice(0, 300);
 }
 
-/** Boot-time SMTP check: logs the REAL Gmail error (never credentials) so failures are diagnosable from server logs. */
+/** Boot-time check: logs the REAL error (never credentials) so failures are diagnosable from server logs. */
 export async function verifySmtp(): Promise<void> {
   if (!mailerConfigured()) { console.log('[mailer] not configured — verification/reset emails are OFF'); return; }
-  try {
-    await buildTransport(config.smtp.port).verify();
-    console.log(`[mailer] SMTP connection OK (${config.smtp.host}:${config.smtp.port}, user ${config.smtp.user})`);
-  } catch (e) {
-    console.error(`[mailer] SMTP verify FAILED on port ${config.smtp.port}: ${errText(e)}`);
+  if (config.brevoApiKey) {
+    try {
+      const res = await fetch('https://api.brevo.com/v3/account', {
+        headers: { 'api-key': config.brevoApiKey, accept: 'application/json' },
+        signal: AbortSignal.timeout(10000),
+      });
+      console.log(res.ok
+        ? `[mailer] Brevo HTTPS transport OK (sender ${config.brevoSenderEmail})`
+        : `[mailer] Brevo check FAILED (${res.status}) — API key invalid or sender not verified`);
+    } catch (e) { console.error(`[mailer] Brevo check FAILED: ${errText(e)}`); }
+  }
+  if (config.smtp.user && config.smtp.pass) {
+    try {
+      await buildTransport(config.smtp.port).verify();
+      console.log(`[mailer] SMTP connection OK (${config.smtp.host}:${config.smtp.port}, user ${config.smtp.user})`);
+    } catch (e) {
+      console.error(`[mailer] SMTP verify FAILED on port ${config.smtp.port}: ${errText(e)}`);
+    }
   }
 }
 
@@ -44,7 +80,14 @@ export async function sendMail(to: string, subject: string, text: string): Promi
     console.log(`[mailer:noop] email sending not configured — skipped send to ${to} (${subject})`);
     return false;
   }
+  // Brevo HTTPS first when its key exists: on Railway Trial/Hobby every SMTP port
+  // is blocked, so trying SMTP first would only waste ~20s in timeouts per email.
+  if (config.brevoApiKey && config.brevoSenderEmail) {
+    if (await sendViaBrevo(to, subject, text)) return true;
+    console.error('[mailer] Brevo failed — falling back to SMTP');
+  }
   const s = config.smtp;
+  if (!(s.user && s.pass)) return false;
   const from = `"${config.mailFromName}" <${s.from}>`;
   // Try the configured port first; if the connection/auth fails, try the other
   // standard Gmail port once (465 SSL ⇄ 587 STARTTLS) before giving up.

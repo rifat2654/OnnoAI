@@ -31,6 +31,11 @@ export const config = {
     from: process.env.SMTP_FROM ?? process.env.SMTP_USER ?? '',
   },
   mailFromName: process.env.MAIL_FROM_NAME ?? 'ONNO AI',
+  // Brevo HTTPS email API — REQUIRED on Railway Trial/Hobby, because Railway blocks
+  // ALL outbound SMTP below the Pro plan (their docs; symptom is ETIMEDOUT to Gmail).
+  // Rifat verifies his Gmail as the sender in Brevo and puts only the API key in Railway.
+  brevoApiKey: process.env.BREVO_API_KEY ?? '',
+  brevoSenderEmail: process.env.BREVO_SENDER_EMAIL ?? process.env.SMTP_USER ?? '',
   // Secure Owner identification: numeric Telegram IDs from env ONLY. Never hardcode in code/chat.
   ownerTelegramIds: (process.env.OWNER_TELEGRAM_IDS ?? '')
     .split(',').map((s) => s.trim()).filter(Boolean).map(Number).filter((n) => Number.isFinite(n)),
