@@ -37,9 +37,46 @@ export interface ChatProvider {
   complete(req: ChatRequest): Promise<string>;
 }
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
-const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash'];
+const DEFAULT_MODEL = 'gemini-3.8-flash';
+const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash'];
 let workingModel: string | null = null;
+
+/**
+ * Model discovery: Google retires models for new accounts (observed live
+ * 2026-11-30: a fresh key 404s every static model and is told to use
+ * gemini-3.8-flash). Instead of guessing forever, ask the API which models
+ * THIS key can actually use and pick the best chat model. Cached per key
+ * index for the process lifetime.
+ */
+const discoveredByKey = new Map<string, string>();
+export async function discoverModel(apiKey: string): Promise<string | null> {
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`,
+      { signal: AbortSignal.timeout(15000) },
+    );
+    if (!res.ok) return null;
+    const j: any = await res.json();
+    const usable = (j?.models || [])
+      .filter((m: any) => (m?.supportedGenerationMethods || []).includes('generateContent'))
+      .map((m: any) => String(m?.name || '').replace(/^models\//, ''))
+      .filter((n: string) => n.startsWith('gemini-') && !/(image|tts|audio|embedding|robotics|computer-use|vision)/i.test(n));
+    if (!usable.length) return null;
+    const score = (n: string) => {
+      const v = n.match(/gemini-(\d+)\.(\d+)/);
+      let sc = v ? Number(v[1]) * 100 + Number(v[2]) : 0;
+      if (n.includes('flash')) sc += 50;
+      if (n.includes('lite')) sc -= 20;
+      if (n.includes('pro')) sc -= 30;
+      if (n.includes('latest')) sc += 10;
+      return sc;
+    };
+    usable.sort((a: string, b: string) => score(b) - score(a));
+    return usable[0];
+  } catch {
+    return null;
+  }
+}
 
 export class GeminiError extends Error {
   status: number;
@@ -111,7 +148,16 @@ async function completeWithModelFallback(apiKey: string, req: ChatRequest): Prom
     return out;
   } catch (e) {
     if (e instanceof GeminiError && e.status === 404) {
-      for (const model of FALLBACK_MODELS) {
+      // First: ask the API which model this key may use (self-healing when
+      // Google rotates models), then the static list as a last resort.
+      let discovered = discoveredByKey.get(apiKey);
+      if (discovered === undefined) {
+        discovered = (await discoverModel(apiKey)) || '';
+        discoveredByKey.set(apiKey, discovered);
+        if (discovered) console.log(`[chat] discovered model for this key: ${discovered}`);
+      }
+      const candidates = [...(discovered ? [discovered] : []), ...FALLBACK_MODELS];
+      for (const model of candidates) {
         if (model === requested) continue;
         try {
           const out = await geminiOnce(apiKey, model, req);

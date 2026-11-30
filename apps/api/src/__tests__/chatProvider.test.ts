@@ -97,3 +97,25 @@ describe('Gemini multi-key rotation', () => {
     } finally { delete process.env.GEMINI_API_KEY_2; }
   });
 });
+
+describe('Gemini model discovery (new-user model rotation)', () => {
+  it('discovers the model the key may use when the requested one 404s', async () => {
+    const { geminiProvider } = await import('../chatProvider.js');
+    process.env.GEMINI_API_KEY = 'freshKey';
+    stubFetch((url) => {
+      if (url.includes('/v1beta/models?')) {
+        return { status: 200, body: { models: [
+          { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+        ] } };
+      }
+      if (url.includes('gemini-3.8-flash')) {
+        return { status: 200, body: { candidates: [{ content: { parts: [{ text: 'reply from discovered model' }] } }] } };
+      }
+      return { status: 404, body: { error: { message: 'This model is no longer available to new users.' } } };
+    });
+    const out = await geminiProvider.complete({ systemPrompt: '', history: [], message: 'hi', model: 'gemini-2.5-flash' });
+    expect(out).toBe('reply from discovered model');
+  });
+});
