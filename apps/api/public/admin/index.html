@@ -95,6 +95,13 @@ textarea{min-height:84px;resize:vertical}
     <p class="sub" id="emptyNote">No products yet. Add your first product above — it stays a draft until you publish it.</p>
 
     <div class="card">
+      <h2>🧠 AI Models — providers &amp; registry (B1)</h2>
+      <p class="sub" id="aiModelsState">Loading model registry…</p>
+      <div id="aiModelsList"></div>
+      <p class="sub" style="margin-top:8px">Only models marked Active can be selected. Disabled models are never used as a primary. Providers shown as “not connected” have no adapter/credentials and cannot be used. Full control center arrives in a later phase.</p>
+    </div>
+
+    <div class="card">
       <h2>🤖 Onno Agents — official agents</h2>
       <p class="sub" id="agAiState">AI status: checking…</p>
       <button class="btn ghost" id="aiTestBtn" style="margin-top:8px">🔌 Test AI connection (real Gemini call)</button>
@@ -161,7 +168,7 @@ async function load() {
     PRODUCTS = d.products;
     $('main').classList.remove('hidden');
     $('loginMsg').textContent = '✅ Dashboard loaded.'; $('loginMsg').className = 'msg ok';
-    fillCategories(); render(); loadReferral();
+    fillCategories(); render(); loadReferral(); loadAiModels();
   } catch (e) { $('loginMsg').textContent = '❌ ' + e.message + ' — check the secret and try again.'; $('loginMsg').className = 'msg err'; }
 }
 
@@ -405,6 +412,34 @@ function renderAiDiag(d) {
       ${!d.ok && d.error ? `<p style="margin-top:6px;color:#ff8fa3"><b>Final error:</b> ${esc(d.error)}</p>` : ''}
       <p style="opacity:.65;margin-top:8px">Diagnostics show model IDs, statuses and timings only — never API keys or message content.</p>
     </div>`;
+}
+async function loadAiModels() {
+  try {
+    const d = await api('/api/owner/ai-models', { headers: headers() });
+    const prov = (d.providers || []).map(p => `${esc(p.displayName)}: ${p.status === 'connected' ? (p.configured ? '✅ connected' : '⚠️ adapter ready, no key') : 'not connected'}`).join(' · ');
+    $('aiModelsState').textContent = `Providers — ${prov}. Effective default model: ${d.effectiveDefault}`;
+    $('aiModelsList').innerHTML = (d.models || []).map(m => `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:7px 10px;border:1px solid rgba(148,163,255,.16);border-radius:10px;margin-top:6px;font-size:13px">
+        <span><b>${esc(m.displayName)}</b></span><span style="opacity:.7">${esc(m.id)}</span>
+        <span>${m.status === 'active' ? '🟢 Active' : (m.status === 'restricted' ? '🟠 Restricted (fallback only)' : '⚪ Legacy (fallback only)')}</span>
+        ${m.availability === 'degraded' ? '<span>⚠️ degraded capacity</span>' : ''}
+        ${m.isDefault ? '<span><b>⭐ Owner default</b></span>' : ''}
+        ${d.effectiveDefault === m.id ? '<span><b>• in use</b></span>' : ''}
+        <span style="margin-left:auto"></span>
+        ${m.status === 'active' ? `<button class="btn ghost" data-ai-toggle="${esc(m.id)}" data-ai-enabled="${m.enabled ? '1' : '0'}">${m.enabled ? 'Disable' : 'Enable'}</button>` : ''}
+        ${m.selectable && !m.isDefault ? `<button class="btn ghost" data-ai-default="${esc(m.id)}">Set as default</button>` : ''}
+      </div>`).join('');
+    document.querySelectorAll('[data-ai-toggle]').forEach(b => b.addEventListener('click', async () => {
+      const id = b.getAttribute('data-ai-toggle');
+      const enabled = b.getAttribute('data-ai-enabled') !== '1';
+      try { await api('/api/owner/ai-models/' + encodeURIComponent(id), { method: 'PUT', headers: headers(), body: JSON.stringify({ enabled }) }); loadAiModels(); }
+      catch (e) { $('aiModelsState').textContent = '❌ ' + (e.message || 'Could not update model.'); }
+    }));
+    document.querySelectorAll('[data-ai-default]').forEach(b => b.addEventListener('click', async () => {
+      try { await api('/api/owner/ai-models/default', { method: 'POST', headers: headers(), body: JSON.stringify({ modelId: b.getAttribute('data-ai-default') }) }); loadAiModels(); }
+      catch (e) { $('aiModelsState').textContent = '❌ ' + (e.message || 'Could not set default.'); }
+    }));
+  } catch { $('aiModelsState').textContent = 'AI models: could not load.'; }
 }
 $('aiTestBtn').addEventListener('click', async () => {
   const m = $('aiTestMsg');

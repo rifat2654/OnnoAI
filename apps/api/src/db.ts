@@ -181,6 +181,12 @@ export function migrate(db: Db): void {
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_agents_public ON agents(status);
+  CREATE TABLE IF NOT EXISTS ai_model_config (
+    model_id TEXT PRIMARY KEY,
+    enabled INTEGER,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   CREATE TABLE IF NOT EXISTS agent_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -406,4 +412,33 @@ export function countAgentMessages(db: Db, userId: number, agentId: number): num
 }
 export function clearAgentMessages(db: Db, userId: number, agentId: number): void {
   db.prepare('DELETE FROM agent_messages WHERE user_id = ? AND agent_id = ?').run(userId, agentId);
+}
+
+
+/* ---------------- B1: AI model registry — Owner overrides ------------------
+ * Catalog data lives in code (src/ai/registry.ts); this table stores ONLY
+ * the Owner's overrides: per-model enable/disable and the chosen default.
+ * enabled NULL = no override (catalog default applies). Additive only. */
+export type AiModelConfigRow = { model_id: string; enabled: number | null; is_default: number };
+export function listAiModelConfig(db: Db): AiModelConfigRow[] {
+  return db.prepare('SELECT model_id, enabled, is_default FROM ai_model_config')
+    .all() as unknown as AiModelConfigRow[];
+}
+export function setAiModelEnabled(db: Db, modelId: string, enabled: boolean): void {
+  db.prepare(`INSERT INTO ai_model_config (model_id, enabled, is_default) VALUES (?, ?, 0)
+    ON CONFLICT(model_id) DO UPDATE SET enabled = excluded.enabled, updated_at = datetime('now')`)
+    .run(modelId, enabled ? 1 : 0);
+}
+export function setAiDefaultModel(db: Db, modelId: string | null): void {
+  db.prepare('UPDATE ai_model_config SET is_default = 0').run();
+  if (modelId) {
+    db.prepare(`INSERT INTO ai_model_config (model_id, enabled, is_default) VALUES (?, NULL, 1)
+      ON CONFLICT(model_id) DO UPDATE SET is_default = 1, updated_at = datetime('now')`)
+      .run(modelId);
+  }
+}
+export function getAiDefaultModel(db: Db): string | null {
+  const row = db.prepare('SELECT model_id FROM ai_model_config WHERE is_default = 1 LIMIT 1')
+    .get() as unknown as { model_id: string } | undefined;
+  return row?.model_id ?? null;
 }

@@ -96,6 +96,15 @@ export function classifyAiError(e: unknown): string {
 let lastAttempts: Attempt[] = [];
 export function getLastAttempts(): Attempt[] { return lastAttempts; }
 
+/** Token usage + the model that actually served the most recent successful
+ *  call (B1 unified-engine normalization). Set only on success; contains no
+ *  content and no secrets. */
+export interface AiUsage { promptTokens?: number; completionTokens?: number; totalTokens?: number }
+let lastUsage: AiUsage | undefined;
+let lastModelUsed: string | null = null;
+export function getLastUsage(): AiUsage | undefined { return lastUsage; }
+export function getLastModelUsed(): string | null { return lastModelUsed; }
+
 type FailKind = 'retryable' | 'model_unavailable' | 'key' | 'fatal';
 function classify(e: unknown): FailKind {
   if (e instanceof GeminiError) {
@@ -155,6 +164,15 @@ async function geminiOnce(apiKey: string, model: string, req: ChatRequest): Prom
     throw new GeminiError(res.status, detail || res.statusText, parseRetryAfter(res));
   }
   const data: any = await res.json();
+  const um = data?.usageMetadata;
+  if (um) {
+    lastUsage = {
+      promptTokens: typeof um.promptTokenCount === 'number' ? um.promptTokenCount : undefined,
+      completionTokens: typeof um.candidatesTokenCount === 'number' ? um.candidatesTokenCount : undefined,
+      totalTokens: typeof um.totalTokenCount === 'number' ? um.totalTokenCount : undefined,
+    };
+  }
+  lastModelUsed = model;
   const text = data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('').trim();
   if (!text) throw new GeminiError(502, 'Gemini returned an empty reply (the message may have been blocked by safety filters).');
   return text;
@@ -282,6 +300,8 @@ export const geminiProvider: ChatProvider = {
   async complete(req: ChatRequest): Promise<string> {
     const keys = getGeminiKeys();
     if (!keys.length) throw new Error('GEMINI_API_KEY is not configured');
+    lastUsage = undefined;
+    lastModelUsed = null;
     const startedAt = Date.now();
     const attempts: Attempt[] = [];
     let lastError: unknown = null;

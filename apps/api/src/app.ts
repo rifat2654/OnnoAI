@@ -14,9 +14,13 @@ import {
   createAgent, updateAgent, getAgent, setAgentStatus, deleteAgent, listAgents, listAgentsByOwner, canAccessAgent,
   createUserAgent, countAgentsByOwner, setAgentPublication, listPendingSubmissions, MAX_USER_AGENTS, type AgentInput,
   addAgentMessage, listAgentMessages, countAgentMessages, clearAgentMessages,
+  setAiModelEnabled, setAiDefaultModel,
   type Db, type Product, type Agent,
 } from './db.js';
-import { getChatProvider, aiConfigured, geminiKeyCount, isTemporaryAiError, getLastAttempts, classifyAiError } from './chatProvider.js';
+import { aiConfigured, geminiKeyCount } from './chatProvider.js';
+import { engineComplete, engineConfigured, resolveModel, describeModels } from './ai/engine.js';
+import { getModel, listProviders } from './ai/registry.js';
+import { AiError } from './ai/types.js';
 import { AGENT_TEMPLATES } from './agentTemplates.js';
 import { verifyInitData } from './telegramVerify.js';
 import {
@@ -625,17 +629,48 @@ export function createApp(db: Db) {
   /** Owner-only live diagnostics: performs ONE real provider call and reports
    *  the outcome (status/detail on failure). The API key is never included. */
   app.get('/api/owner/ai-test', ownerOnly, async (_req, res) => {
-    const provider = getChatProvider();
-    if (!provider.isConfigured()) {
+    if (!engineConfigured()) {
       return res.json({ ok: false, configured: false, error: 'No AI provider key is configured (GEMINI_API_KEY missing in Railway Variables).' });
     }
     const started = Date.now();
     try {
-      const reply = await provider.complete({ systemPrompt: 'You are a connection test. Reply with exactly: OK', history: [], message: 'ping' });
-      return res.json({ ok: true, configured: true, provider: provider.name, keys: geminiKeyCount(), latencyMs: Date.now() - started, attempts: getLastAttempts(), reply: reply.slice(0, 120) });
+      const r = await engineComplete(db, { systemPrompt: 'You are a connection test. Reply with exactly: OK', history: [], message: 'ping' });
+      return res.json({ ok: true, configured: true, provider: r.provider, model: r.model, keys: geminiKeyCount(), latencyMs: Date.now() - started, attempts: r.attempts, reply: r.text.slice(0, 120) });
     } catch (e: any) {
-      return res.json({ ok: false, configured: true, provider: provider.name, keys: geminiKeyCount(), latencyMs: Date.now() - started, classification: classifyAiError(e), attempts: Array.isArray(e?.attempts) ? e.attempts : getLastAttempts(), error: String(e?.message || e).slice(0, 400) });
+      const ae = e instanceof AiError ? e : null;
+      return res.json({ ok: false, configured: true, provider: ae?.provider ?? 'gemini', keys: geminiKeyCount(), latencyMs: Date.now() - started, classification: ae?.kind ?? 'network_or_unknown', attempts: ae?.attempts ?? [], error: String(e?.message || e).slice(0, 400) });
     }
+  });
+
+  /* ---- B1: Owner AI model control (backend foundations) ----
+   * Catalog comes from the code registry; the Owner can disable/enable
+   * models and choose the default. Ordinary users never see these
+   * endpoints (ownerOnly = ADMIN_SECRET) and responses contain no
+   * credentials — only model metadata and flags. */
+  app.get('/api/owner/ai-models', ownerOnly, (_req, res) => {
+    return res.json({
+      providers: listProviders().map((p) => ({ ...p, configured: p.id === 'gemini' ? engineConfigured() : false })),
+      models: describeModels(db),
+      effectiveDefault: resolveModel(db),
+    });
+  });
+  app.put('/api/owner/ai-models/:id', ownerOnly, (req, res) => {
+    const m = getModel(req.params.id);
+    if (!m) return res.status(404).json({ error: 'Unknown model' });
+    if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'enabled (boolean) is required' });
+    setAiModelEnabled(db, m.id, req.body.enabled);
+    return res.json({ models: describeModels(db), effectiveDefault: resolveModel(db) });
+  });
+  app.post('/api/owner/ai-models/default', ownerOnly, (req, res) => {
+    const modelId = req.body?.modelId ?? null;
+    if (modelId !== null) {
+      const m = getModel(modelId);
+      if (!m) return res.status(400).json({ error: 'Unknown model' });
+      const described = describeModels(db).find((d) => d.id === m.id);
+      if (!described?.selectable) return res.status(400).json({ error: 'This model cannot be the default (unavailable, restricted, legacy or disabled).' });
+    }
+    setAiDefaultModel(db, modelId);
+    return res.json({ models: describeModels(db), effectiveDefault: resolveModel(db) });
   });
 
   /** Owner moderation queue: user agents awaiting a public-listing decision. */
@@ -674,22 +709,21 @@ export function createApp(db: Db) {
     if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     if (message.length < 1 || message.length > 4000) return res.status(400).json({ error: 'Please write a message (1-4000 characters).' });
-    const provider = getChatProvider();
-    if (!provider.isConfigured()) {
+    if (!engineConfigured()) {
       // Honest state: nothing is stored, nothing is faked — the AI simply
       // is not connected yet (no provider key on the server).
       return res.status(503).json({ error: 'AI is not connected yet', code: 'AI_NOT_CONNECTED' });
     }
     const history = listAgentMessages(db, u.id, a.id, 20).reverse()
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
     let reply: string;
     try {
-      reply = await provider.complete({ systemPrompt: a.system_prompt, history, message, model: a.model });
+      reply = (await engineComplete(db, { systemPrompt: a.system_prompt, history, message, agentModel: a.model })).text;
     } catch (e) {
       console.error('[agents] provider error:', e instanceof Error ? e.message : e);
       // Temporary capacity/quota exhaustion gets an honest, retryable answer
       // (and, like every failure, nothing was stored or charged).
-      if (isTemporaryAiError(e)) {
+      if (e instanceof AiError && e.temporary) {
         return res.status(503).json({ error: 'The AI service is temporarily busy. Please try again in a moment.', code: 'AI_TEMPORARILY_UNAVAILABLE' });
       }
       return res.status(502).json({ error: 'The AI service could not answer just now. Please try again.' });
