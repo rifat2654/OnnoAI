@@ -47,7 +47,15 @@ export interface ChatProvider {
   complete(req: ChatRequest): Promise<string>;
 }
 
-const DEFAULT_MODEL = 'gemini-3.8-flash';
+// Primary model (2026-11-30): gemini-3.5-flash-lite — a Stable model in
+// Google's official Gemini API model list, chosen on measured reliability:
+// gemini-3.8-flash was in a prolonged Google-side capacity outage (~46%
+// uptime/24h in independent production-traffic measurement, repeated 503
+// 'high demand'), while the Flash-Lite line answered ~99% of real requests
+// and had the most successful free-tier production calls of any Gemini
+// model. The fallback walk below still escalates to 3.8-flash and others
+// when the primary is exhausted. GEMINI_MODEL env overrides this default.
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-1.5-flash'];
 let workingModel: string | null = null;
 

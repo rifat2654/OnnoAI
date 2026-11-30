@@ -45,7 +45,7 @@ describe('Owner AI diagnostics (ai-test)', () => {
     expect(r.body.ok).toBe(false);
     expect(r.body.classification).toBe('temporary_capacity');
     expect(r.body.attempts).toHaveLength(9); // 3 models × 3 attempts
-    expect(r.body.attempts[0].model).toBe('gemini-3.8-flash');
+    expect(r.body.attempts[0].model).toBe('gemini-3.5-flash-lite'); // verified primary (2026-11-30 reliability switch)
     expect(r.body.attempts.every((a: any) => a.status === 503)).toBe(true);
     expect(r.body.attempts.every((a: any) => typeof a.latencyMs === 'number')).toBe(true);
     expect(JSON.stringify(r.body)).not.toContain('super-secret-test-key-123');
