@@ -6,7 +6,7 @@ import { getAccountSummary } from './accountInfo.js';
 import { recordReferral } from './referrals.js';
 
 export const BTN = {
-  agents: '🤖 Onno Agents', flow: '⚡ Onno Flow', studio: '💻 Onno Studio',
+  agents: '🤖 Onno Agents', flow: '⚡ Onno Flow', studio: '🛠️ Onno Studio',
   market: '🛒 Onno Market', books: '📚 Onno Books', academy: '🎓 Onno Academy',
   account: '👤 My Account', about: 'ℹ️ About Onno AI', help: '❓ Help',
 } as const;
