@@ -111,7 +111,8 @@ const I18N = {
     premiumEarn: 'Earn it: {r} verified referrals = {d} days Premium',
     resendFailShort: 'Email sending failed just now — please try again shortly.',
     enterFreshCode: 'Enter the fresh code we just emailed you.',
-    faq: [
+        photoHint: 'Your Telegram photo appears here automatically when your Telegram privacy allows it — otherwise upload your own.',
+faq: [
       ['What is Onno AI?', 'Onno AI is an all-in-one AI platform inside Telegram: AI agents, automations, a content studio, a digital market, books and an academy — launching step by step.'],
       ['Why does everything say Coming Soon?', 'The foundation is live first so your account and the platform are ready. Each section will open one by one, and launches will be announced in the bot.'],
       ['How do I open the Mini App?', 'In the Onno AI bot, tap the “Open Onno AI App” button in the menu, or the menu button beside the message box.'],
@@ -227,6 +228,7 @@ const I18N = {
     premiumEarn: 'অর্জন করুন: {r}টি ভেরিফাইড রেফারেল = {d} দিনের প্রিমিয়াম',
     resendFailShort: 'এই মুহূর্তে ইমেইল পাঠানো ব্যর্থ হয়েছে — কিছুক্ষণ পরে আবার চেষ্টা করুন।',
     enterFreshCode: 'আমরা এইমাত্র যে নতুন কোড ইমেইল করেছি সেটি লিখুন।',
+    photoHint: 'আপনার Telegram ছবি এখানে অটোমেটিক দেখা যাবে যখন Telegram privacy অনুমতি দেবে — না হলে নিজে আপলোড করুন।',
 faq: [
       ['Onno AI কী?', 'Onno AI হলো Telegram-এর ভিতরে একটি অল-ইন-ওয়ান AI প্ল্যাটফর্ম: AI এজেন্ট, অটোমেশন, কন্টেন্ট স্টুডিও, ডিজিটাল মার্কেট, বই ও একাডেমি — ধাপে ধাপে চালু হচ্ছে।'],
       ['সবকিছুতে Coming Soon লেখা কেন?', 'আগে ফাউন্ডেশন live করা হয়েছে যাতে আপনার অ্যাকাউন্ট ও প্ল্যাটফর্ম তৈরি থাকে। প্রতিটি সেকশন একে একে খুলবে, আর লঞ্চের খবর বটে জানানো হবে।'],
@@ -386,6 +388,7 @@ I18N.hi = {
   premiumEarn: 'कमाएं: {r} वेरिफ़ाइड रेफ़रल = {d} दिन प्रीमियम',
   resendFailShort: 'अभी ईमेल भेजना विफल रहा — कुछ देर बाद फिर कोशिश करें।',
   enterFreshCode: 'हमने जो नया कोड अभी ईमेल किया है वह डालें।',
+  photoHint: 'जब आपकी Telegram गोपनीयता अनुमति देती है तो आपकी Telegram फ़ोटो यहां अपने आप दिखती है — वरना अपनी फ़ोटो अपलोड करें।',
 faq: [
     ['Onno AI क्या है?', 'Onno AI Telegram के अंदर एक ऑल-इन-वन AI प्लेटफ़ॉर्म है: AI एजेंट, ऑटोमेशन, कंटेंट स्टूडियो, डिजिटल मार्केट, किताबें और अकादमी — चरण दर चरण लॉन्च हो रहा है।'],
     ['हर जगह Coming Soon क्यों लिखा है?', 'पहले फ़ाउंडेशन लाइव किया गया है ताकि आपका अकाउंट और प्लेटफ़ॉर्म तैयार रहे। हर सेक्शन एक-एक करके खुलेगा, और लॉन्च की घोषणा बॉट में होगी।'],
@@ -531,6 +534,7 @@ I18N.ar = {
   premiumEarn: 'اربحه: {r} إحالات موثّقة = {d} يوم بريميوم',
   resendFailShort: 'فشل إرسال البريد الآن — حاول بعد قليل.',
   enterFreshCode: 'أدخل الرمز الجديد الذي أرسلناه إليك للتو.',
+  photoHint: 'تظهر صورة Telegram الخاصة بك هنا تلقائيًا عندما تسمح خصوصية Telegram بذلك — وإلا فارفع صورتك الخاصة.',
 faq: [
     ['ما هو Onno AI؟', 'Onno AI منصة ذكاء اصطناعي شاملة داخل Telegram: وكلاء ذكاء اصطناعي، أتمتة، استوديو محتوى، سوق رقمي، كتب وأكاديمية — تُطلق خطوة بخطوة.'],
     ['لماذا يقول كل شيء "قريبًا"؟', 'الأساس متاح أولًا حتى يكون حسابك والمنصة جاهزين. سيفتح كل قسم واحدًا تلو الآخر، وستُعلن الإطلاقات في البوت.'],

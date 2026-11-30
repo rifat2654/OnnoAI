@@ -465,6 +465,7 @@ function renderAccount(s) {
           <input type="file" id="photoInput" accept="image/jpeg,image/png,image/webp" style="display:none">
         </div>
       </div>
+      <p class="sub" style="text-align:left;margin:0 0 4px">${t('photoHint')}</p>
       <p class="form-msg" id="photoMsg"></p>
       <div class="field" style="margin-top:0"><label for="pFirst">${t('firstName')}</label><input id="pFirst" value="${esc(p.firstName)}"></div>
       <div class="field"><label for="pLast">${t('lastName')}</label><input id="pLast" value="${esc(p.lastName)}"></div>
