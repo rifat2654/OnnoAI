@@ -20,6 +20,7 @@ import {
   deleteSession, deleteAllSessions,
 } from './auth.js';
 import { getAccountSummary, saveSettings, type UserSettings } from './accountInfo.js';
+import { recordReferral, onEmailVerified, getReferralConfig, setReferralConfig, referralTotals } from './referrals.js';
 import { sendMail, codeEmail, mailerConfigured } from './mailer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -111,6 +112,13 @@ export function createApp(db: Db) {
   app.post('/api/auth/telegram', (req, res) => {
     const u = telegramUser(req);
     if (!u) return res.status(401).json({ error: 'Invalid Telegram auth' });
+    // Referral attribution (first-touch, new users only): the Mini App forwards
+    // Telegram's start_param (ref_<code>) from a referral deep link.
+    const sp = String(req.body?.startParam ?? '');
+    if (sp.startsWith('ref_')) {
+      const ageMs = Date.now() - new Date(String(u.created_at).replace(' ', 'T') + 'Z').getTime();
+      if (ageMs < 10 * 60 * 1000) recordReferral(db, sp.slice(4), u.id);
+    }
     return res.json(withAccount(u));
   });
 
@@ -171,6 +179,7 @@ export function createApp(db: Db) {
     if (acc.email_verified_at) return res.json({ account: publicAccount(acc) });
     if (!consumeCode(db, acc.id, 'verify', String(req.body?.code ?? ''))) return res.status(400).json({ error: 'Invalid or expired code. Please check the code or register again for a new one.' });
     markEmailVerified(db, acc.id);
+    onEmailVerified(db, acc.user_id); // referral becomes verified; may earn the referrer Premium (campaign permitting)
     return res.json({ account: publicAccount(getAccountByEmail(db, email)!) });
   });
 
@@ -307,6 +316,20 @@ export function createApp(db: Db) {
     const u = getUser(db, id);
     if (!u) return res.status(404).json({ error: 'Not registered — open the bot and tap /start' });
     return res.json({ user: u, isOwner: isOwner(id) });
+  });
+
+  /* ---------- Referral campaign (Owner-only controls; ships DISABLED) ---------- */
+  app.get('/api/owner/referral-config', ownerOnly, (_req, res) => {
+    return res.json({ config: getReferralConfig(db), totals: referralTotals(db) });
+  });
+  app.put('/api/owner/referral-config', ownerOnly, (req, res) => {
+    const required = Number(req.body?.required);
+    const premiumDays = Number(req.body?.premiumDays);
+    if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'enabled must be true or false.' });
+    if (!Number.isInteger(required) || required < 1 || required > 1000) return res.status(400).json({ error: 'Referrals required must be a whole number between 1 and 1000.' });
+    if (!Number.isInteger(premiumDays) || premiumDays < 1 || premiumDays > 3650) return res.status(400).json({ error: 'Premium days must be a whole number between 1 and 3650.' });
+    const saved = setReferralConfig(db, { enabled: req.body.enabled, required, premiumDays });
+    return res.json({ config: saved, totals: referralTotals(db) });
   });
 
   app.get('/api/owner/stats', ownerOnly, (_req, res) => {

@@ -3,6 +3,7 @@ import { config, isOwner } from './config.js';
 import { SECTIONS, getSection } from './sections.js';
 import { registerUser, getUser, countUsers, countPublished, type Db } from './db.js';
 import { getAccountSummary } from './accountInfo.js';
+import { recordReferral } from './referrals.js';
 
 export const BTN = {
   agents: '🤖 ONNO Agents', flow: '⚡ ONNO Flow', studio: '🎬 ONNO Studio',
@@ -44,7 +45,10 @@ function accountText(db: Db, telegramId: number): string {
   const emailLine = s.account
     ? `Email: ${s.account.email} (${s.account.emailVerified ? '✅ verified' : 'not verified yet'})`
     : 'Email: not linked yet — create your account in the Mini App';
-  return `👤 <b>My Account</b>\n\nName: ${s.profile.name}\nUsername: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nRole: ${role}\n${emailLine}\nMembership: ${s.membership.tier} (${s.membership.status})\nPurchases: ${s.purchases.length}\nMember since: ${s.profile.memberSince}\nStatus: ✅ Registered\n\nFull account settings, purchases and security live in the Mini App — tap 🌐 Open ONNO AI App.`;
+  const refLine = s.referral.campaignEnabled
+    ? `Referrals: ${s.referral.verifiedCount} verified (${s.referral.progressInCycle}/${s.referral.required} toward ${s.referral.premiumDays} days Premium)`
+    : `Referrals: ${s.referral.verifiedCount} verified — referral rewards are not active yet`;
+  return `👤 <b>My Account</b>\n\nName: ${s.profile.name}\nUsername: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nRole: ${role}\n${emailLine}\nMembership: ${s.membership.tier} (${s.membership.status})${s.membership.expiresAt ? ` — until ${String(s.membership.expiresAt).slice(0, 10)}` : ''}\nPurchases: ${s.purchases.length}\n${refLine}\nMember since: ${s.profile.memberSince}\nStatus: ✅ Registered\n\nFull account settings, purchases and security live in the Mini App — tap 🌐 Open ONNO AI App.`;
 }
 
 export const ABOUT_TEXT = `ℹ️ <b>About ONNO AI</b>\n\nONNO AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.\n\nWe are building step by step. The six sections are launching soon, one by one.`;
@@ -65,7 +69,11 @@ export function createBot(db: Db): Bot {
   };
 
   bot.command('start', async (ctx) => {
+    // Referral deep links look like /start ref_<code>: attribute NEW users only.
+    const isNew = ctx.from ? !getUser(db, ctx.from.id) : false;
     const u = ensure(ctx);
+    const payload = typeof ctx.match === 'string' ? ctx.match.trim() : '';
+    if (isNew && u && payload.startsWith('ref_')) recordReferral(db, payload.slice(4), u.id);
     await ctx.reply(welcomeText(ctx.from?.first_name ?? 'friend'), { parse_mode: 'HTML', reply_markup: mainKeyboard() });
     if (u?.role === 'owner') await ctx.reply('👑 Owner access recognized. Use /owner for the owner panel.', { reply_markup: mainKeyboard() });
   });

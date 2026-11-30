@@ -13,6 +13,7 @@ export interface User {
   last_name: string | null;
   language_code: string | null;
   role: 'owner' | 'customer';
+  referral_code: string | null;
   is_banned: number;
   created_at: string;
   updated_at: string;
@@ -120,6 +121,27 @@ export function migrate(db: Db): void {
     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  -- Referral tracking: one row per referred user (first-touch attribution only).
+  -- A referral becomes 'verified' when the referred user verifies their email.
+  CREATE TABLE IF NOT EXISTS referrals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    referrer_user_id INTEGER NOT NULL REFERENCES users(id),
+    referred_user_id INTEGER NOT NULL UNIQUE REFERENCES users(id),
+    code TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','verified')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    verified_at TEXT
+  );
+  -- Premium time granted by the referral campaign (the reward history).
+  CREATE TABLE IF NOT EXISTS premium_grants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    source TEXT NOT NULL DEFAULT 'referral_campaign',
+    days INTEGER NOT NULL,
+    starts_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   -- Purchase architecture (prepared, NOT activated): orders will record verified
   -- purchases when the payment gateway is switched on later. No rows are created yet.
   CREATE TABLE IF NOT EXISTS orders (
@@ -134,6 +156,13 @@ export function migrate(db: Db): void {
     paid_at TEXT
   );
   `);
+  // users.referral_code: added after launch, so add + backfill for existing DBs.
+  const cols = db.prepare('PRAGMA table_info(users)').all() as unknown as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'referral_code')) {
+    db.exec('ALTER TABLE users ADD COLUMN referral_code TEXT');
+    db.exec("UPDATE users SET referral_code = 'onno' || id || lower(hex(randomblob(3))) WHERE referral_code IS NULL");
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_referral_code ON users(referral_code)');
+  }
 }
 
 export interface Product {
@@ -214,7 +243,12 @@ export function registerUser(db: Db, input: {
       last_name=excluded.last_name, language_code=excluded.language_code,
       role=excluded.role, updated_at=datetime('now'), last_seen_at=datetime('now')
   `).run(input.telegramId, input.username ?? null, input.firstName, input.lastName ?? null, input.languageCode ?? null, role);
-  return db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(input.telegramId) as unknown as User;
+  const user = db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(input.telegramId) as unknown as User & { referral_code?: string };
+  if (!user.referral_code) {
+    db.prepare("UPDATE users SET referral_code = 'onno' || id || lower(hex(randomblob(3))) WHERE id = ?").run(user.id);
+    return db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(input.telegramId) as unknown as User;
+  }
+  return user;
 }
 
 export function getUser(db: Db, telegramId: number): User | undefined {

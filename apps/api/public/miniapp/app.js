@@ -386,12 +386,31 @@ function renderAccount(s) {
 
     <div class="section-title"><h2>Membership & Premium</h2></div>
     <div class="list">
-      <div class="item"><span class="k">Current plan</span><span class="v">${esc(s.membership.tier)}</span></div>
+      <div class="item"><span class="k">Current plan</span><span class="v">${esc(s.membership.tier)}${s.membership.tier === 'Premium' ? ' ⭐' : ''}</span></div>
       <div class="item"><span class="k">Status</span><span class="v">${esc(s.membership.status)}</span></div>
       <div class="item"><span class="k">Plan expires</span><span class="v">${s.membership.expiresAt ? esc(String(s.membership.expiresAt).slice(0, 10)) : 'Never (Free plan)'}</span></div>
       <div class="item"><span class="k">Free plan includes</span><span class="v" style="font-weight:500">All sections, purchases & downloads</span></div>
-      <div class="item"><span class="k">Premium</span><span class="v" style="font-weight:500">Not launched yet</span></div>
-      <div class="item"><span class="k">Referral program</span><span class="v" style="font-weight:500">Not launched yet</span></div>
+      <div class="item"><span class="k">Premium</span><span class="v" style="font-weight:500">${s.membership.tier === 'Premium' ? 'Active ⭐' : (s.referral.campaignEnabled ? `Earn it: ${s.referral.required} verified referrals = ${s.referral.premiumDays} days Premium` : 'Referral rewards are not active yet')}</span></div>
+    </div>
+
+    <div class="section-title"><h2>Refer & Earn Premium</h2><span>${s.referral.campaignEnabled ? 'Campaign LIVE' : 'Not active yet'}</span></div>
+    <div class="form-card" style="margin-top:0;max-width:none">
+      <p class="sub" style="text-align:left;margin-top:0">${s.referral.campaignEnabled
+        ? `Invite friends with your link. When ${s.referral.required} of them join AND verify their email, you get ${s.referral.premiumDays} days of Premium — automatically.`
+        : 'Referral rewards are not active yet. Your link already works and sign-ups are tracked — rewards will count when the owner switches the campaign on.'}</p>
+      <div class="field"><label>Your referral link</label><input id="refLink" readonly value="${esc(s.referral.link)}"></div>
+      <button class="btn" id="refCopy" style="width:100%;margin-top:10px">Copy my referral link</button>
+      <p class="form-msg" id="refMsg"></p>
+      <div style="margin-top:8px">
+        <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted)"><span>Progress to next reward</span><span>${s.referral.progressInCycle} / ${s.referral.required}</span></div>
+        <div style="height:9px;border-radius:99px;background:var(--surface2);border:1px solid var(--border);margin-top:6px;overflow:hidden"><div style="height:100%;width:${Math.round((s.referral.progressInCycle / Math.max(1, s.referral.required)) * 100)}%;background:var(--grad);border-radius:99px"></div></div>
+      </div>
+      <div class="list" style="margin-top:14px;box-shadow:none">
+        <div class="item"><span class="k">Verified referrals</span><span class="v">${s.referral.verifiedCount}</span></div>
+        <div class="item"><span class="k">Joined, not verified yet</span><span class="v">${s.referral.pendingCount}</span></div>
+      </div>
+      <div class="section-title" style="margin:16px 0 8px"><h2 style="font-size:14.5px">Reward history</h2></div>
+      ${s.referral.grants.length ? s.referral.grants.map((g) => `<div class="list" style="box-shadow:none;margin-bottom:8px"><div class="item"><span class="k">Premium — ${g.days} days</span><span class="v" style="font-weight:500">${g.active ? 'Active until ' + esc(String(g.expiresAt).slice(0, 10)) : 'Expired ' + esc(String(g.expiresAt).slice(0, 10))}</span></div></div>`).join('') : '<p class="sub" style="text-align:left">No rewards yet — they will appear here when you earn them.</p>'}
     </div>
 
     <div class="section-title"><h2>My Purchases</h2><span>${s.purchases.length} order${s.purchases.length === 1 ? '' : 's'}</span></div>
@@ -458,6 +477,14 @@ function renderAccount(s) {
   bindGoto($app);
 
   const saveSettingsMsg = async (body) => { await apiSend('/api/me/settings', 'PUT', body); };
+  const refCopy = document.getElementById('refCopy');
+  if (refCopy) refCopy.onclick = async () => {
+    const msg = document.getElementById('refMsg');
+    const link = document.getElementById('refLink').value;
+    try { await navigator.clipboard.writeText(link); formMsg(msg, '✅ Referral link copied — share it anywhere!', true); }
+    catch { document.getElementById('refLink').select(); formMsg(msg, 'Link selected — copy it now.', true); }
+    haptic('success');
+  };
   document.getElementById('pSave').onclick = async () => {
     const msg = document.getElementById('pMsg');
     const { ok, data } = await apiSend('/api/auth/profile', 'PUT', { firstName: document.getElementById('pFirst').value, lastName: document.getElementById('pLast').value });
@@ -628,7 +655,7 @@ async function init() {
     state.config = await cfgRes.json();
     if (tg && tg.initData) {
       try {
-        const r = await fetch('/api/auth/telegram', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: tg.initData }) });
+        const r = await fetch('/api/auth/telegram', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: tg.initData, startParam: (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || '' }) });
         if (r.ok) { const d = await r.json(); state.user = d.user; state.isOwner = !!d.isOwner; state.account = d.account || null; }
       } catch { /* account view shows the open-from-Telegram state */ }
     }

@@ -1,6 +1,7 @@
 import type { Db, User } from './db.js';
 import { getAccountByUserId, publicAccount } from './auth.js';
 import { isOwner } from './config.js';
+import { getReferralSummary, activePremiumExpiry } from './referrals.js';
 
 /**
  * THE canonical My Account summary — the Telegram bot and the Mini App both read
@@ -52,11 +53,15 @@ export function getAccountSummary(db: Db, u: User) {
       memberSince: String(u.created_at).slice(0, 10),
     },
     account: acc ? publicAccount(acc) : null,
-    // No premium plans exist yet — everyone is genuinely on Free. Structure is
-    // future-ready (tier/expiresAt) for when the owner launches Premium.
-    membership: { tier: 'Free' as const, status: 'Active', expiresAt: null as string | null, premiumAvailable: false },
-    // No referral program exists yet — honest state, no invented progress/numbers.
-    referral: { available: false },
+    // Premium is REAL only when a premium_grants row is active (earned via the
+    // referral campaign). Otherwise the user is genuinely on Free.
+    membership: (() => {
+      const exp = activePremiumExpiry(db, u.id);
+      return exp
+        ? { tier: 'Premium' as const, status: 'Active', expiresAt: exp, premiumAvailable: true }
+        : { tier: 'Free' as const, status: 'Active', expiresAt: null as string | null, premiumAvailable: false };
+    })(),
+    referral: getReferralSummary(db, u),
     purchases: orders.map((o) => ({
       id: o.id, productId: o.product_id, productTitle: o.product_title, section: o.product_section,
       amountTaka: o.amount_taka, status: o.status, createdAt: o.created_at, paidAt: o.paid_at,

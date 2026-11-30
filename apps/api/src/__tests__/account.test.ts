@@ -38,7 +38,11 @@ describe('My Account summary + settings + security', () => {
     expect(sum.body.account.email).toBe(CREDS.email);
     expect(sum.body.account.emailVerified).toBe(true);
     expect(sum.body.membership).toMatchObject({ tier: 'Free', premiumAvailable: false });
-    expect(sum.body.referral.available).toBe(false); // no fake referral program
+    // Referral infrastructure is real but the campaign ships DISABLED — honest state:
+    expect(sum.body.referral.campaignEnabled).toBe(false);
+    expect(sum.body.referral.verifiedCount).toBe(0);
+    expect(sum.body.referral.grants).toEqual([]);
+    expect(sum.body.referral.code).toBeTruthy();
     expect(sum.body.purchases).toEqual([]);          // honest empty state
     expect(sum.body.sessions.count).toBe(1);
     expect(sum.body.settings).toMatchObject({ theme: 'auto', notifications: true, language: 'en' });

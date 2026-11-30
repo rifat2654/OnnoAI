@@ -52,6 +52,21 @@ textarea{min-height:84px;resize:vertical}
     <p class="sub" id="stats" style="margin-top:16px"></p>
 
     <div class="card">
+      <h2>👫 Referral Premium Campaign</h2>
+      <p class="sub" id="refTotals">Loading…</p>
+      <label style="display:flex;align-items:center;gap:10px;margin-top:10px">
+        <input type="checkbox" id="refEnabled" style="width:auto"> Campaign enabled
+      </label>
+      <p class="sub">While OFF, referrals are tracked but <b>no Premium is granted</b>. Turning it ON immediately settles rewards people already earned.</p>
+      <div class="row">
+        <div><label>Verified referrals needed</label><input id="refRequired" type="number" min="1" max="1000"></div>
+        <div><label>Premium days per reward</label><input id="refDays" type="number" min="1" max="3650"></div>
+      </div>
+      <button class="btn" id="refSave">Save campaign settings</button>
+      <p class="msg" id="refMsg"></p>
+    </div>
+
+    <div class="card">
       <h2 id="formTitle">➕ Add new product</h2>
       <input type="hidden" id="fId">
       <label>Product name *</label><input id="fTitle" maxlength="200" placeholder="e.g. My eBook name">
@@ -115,9 +130,29 @@ async function load() {
     PRODUCTS = d.products;
     $('main').classList.remove('hidden');
     $('loginMsg').textContent = '✅ Dashboard loaded.'; $('loginMsg').className = 'msg ok';
-    fillCategories(); render();
+    fillCategories(); render(); loadReferral();
   } catch (e) { $('loginMsg').textContent = '❌ ' + e.message + ' — check the secret and try again.'; $('loginMsg').className = 'msg err'; }
 }
+
+async function loadReferral() {
+  try {
+    const d = await api('/api/owner/referral-config', { headers: headers() });
+    $('refEnabled').checked = d.config.enabled;
+    $('refRequired').value = d.config.required;
+    $('refDays').value = d.config.premiumDays;
+    $('refTotals').textContent = `Total referrals: ${d.totals.totalReferrals} • Verified: ${d.totals.verifiedReferrals} • Premium users now: ${d.totals.premiumUsers} • Rewards granted: ${d.totals.grantsIssued}`;
+  } catch (e) { $('refTotals').textContent = 'Could not load campaign settings: ' + e.message; }
+}
+$('refSave').addEventListener('click', async () => {
+  try {
+    const d = await api('/api/owner/referral-config', { method: 'PUT', headers: headers(), body: JSON.stringify({
+      enabled: $('refEnabled').checked, required: Number($('refRequired').value), premiumDays: Number($('refDays').value) }) });
+    $('refMsg').textContent = '✅ Saved. Campaign is now ' + (d.config.enabled ? 'ON — rewards are live.' : 'OFF — no rewards will be granted.');
+    $('refMsg').className = 'msg ok';
+    loadReferral();
+  } catch (e) { $('refMsg').textContent = '❌ ' + e.message; $('refMsg').className = 'msg err'; }
+});
+
 $('loadBtn').addEventListener('click', load);
 if (SECRET) { $('secret').value = SECRET; load(); }
 
