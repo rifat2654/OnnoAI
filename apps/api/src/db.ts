@@ -14,6 +14,9 @@ export interface User {
   language_code: string | null;
   role: 'owner' | 'customer';
   referral_code: string | null;
+  avatar_file: string | null;
+  telegram_photo_file: string | null;
+  telegram_photo_uid: string | null;
   is_banned: number;
   created_at: string;
   updated_at: string;
@@ -162,6 +165,17 @@ export function migrate(db: Db): void {
     db.exec('ALTER TABLE users ADD COLUMN referral_code TEXT');
     db.exec("UPDATE users SET referral_code = 'onno' || id || lower(hex(randomblob(3))) WHERE referral_code IS NULL");
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_referral_code ON users(referral_code)');
+  }
+  // users.avatar_file: custom profile photo filename (null = use Telegram photo).
+  if (!cols.some((c) => c.name === 'avatar_file')) {
+    db.exec('ALTER TABLE users ADD COLUMN avatar_file TEXT');
+  }
+  // users.telegram_photo_file/_uid: the user's Telegram profile photo, imported
+  // server-side (Mini App initData often carries no photo_url). _uid is
+  // Telegram's file_unique_id, used to re-import only when the photo changes.
+  if (!cols.some((c) => c.name === 'telegram_photo_file')) {
+    db.exec('ALTER TABLE users ADD COLUMN telegram_photo_file TEXT');
+    db.exec('ALTER TABLE users ADD COLUMN telegram_photo_uid TEXT');
   }
 }
 

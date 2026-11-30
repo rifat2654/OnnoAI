@@ -3,7 +3,7 @@ import cors from 'cors';
 import multer from 'multer';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, extname } from 'node:path';
-import { mkdirSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdirSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { config, isOwner } from './config.js';
 import { SECTIONS } from './sections.js';
@@ -21,6 +21,7 @@ import {
 } from './auth.js';
 import { getAccountSummary, saveSettings, type UserSettings } from './accountInfo.js';
 import { recordReferral, onEmailVerified, getReferralConfig, setReferralConfig, referralTotals } from './referrals.js';
+import { importTelegramPhoto } from './telegramPhoto.js';
 import { sendMail, codeEmail, mailerConfigured } from './mailer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -65,6 +66,7 @@ export function createApp(db: Db) {
 
   mkdirSync(join(config.uploadsDir, 'covers'), { recursive: true });
   mkdirSync(join(config.uploadsDir, 'files'), { recursive: true });
+  mkdirSync(join(config.uploadsDir, 'avatars'), { recursive: true });
   const storage = multer.diskStorage({
     destination: (req, _file, cb) => cb(null, join(config.uploadsDir, req.path.includes('/cover') ? 'covers' : 'files')),
     filename: (_req, file, cb) => cb(null, `${Date.now()}-${randomBytes(6).toString('hex')}${extname(file.originalname).toLowerCase()}`),
@@ -106,7 +108,8 @@ export function createApp(db: Db) {
   };
   const withAccount = (u: ReturnType<typeof registerUser>) => {
     const acc = getAccountByUserId(db, u.id);
-    return { user: u, isOwner: isOwner(u.telegram_id), account: acc ? publicAccount(acc) : null };
+    const avatarFile = u.avatar_file ?? u.telegram_photo_file;
+    return { user: u, isOwner: isOwner(u.telegram_id), account: acc ? publicAccount(acc) : null, avatarUrl: avatarFile ? `/api/avatars/${avatarFile}` : null };
   };
 
   app.post('/api/auth/telegram', (req, res) => {
@@ -119,6 +122,7 @@ export function createApp(db: Db) {
       const ageMs = Date.now() - new Date(String(u.created_at).replace(' ', 'T') + 'Z').getTime();
       if (ageMs < 10 * 60 * 1000) recordReferral(db, sp.slice(4), u.id);
     }
+    void importTelegramPhoto(db, u); // background: keep the Telegram photo in sync
     return res.json(withAccount(u));
   });
 
@@ -260,6 +264,43 @@ export function createApp(db: Db) {
     if (message.length < 5 || message.length > 2000) return res.status(400).json({ error: 'Please write a few words about the problem (5-2000 characters).' });
     db.prepare('INSERT INTO support_reports (user_id, message) VALUES (?, ?)').run(u.id, message);
     return res.status(201).json({ ok: true });
+  });
+
+  /* ---------- Custom profile photo (in-app avatar only) ---------- */
+  const avatarUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+      const ext = extname(file.originalname).toLowerCase();
+      if (IMAGE_EXTS.has(ext) && file.mimetype.startsWith('image/')) cb(null, true);
+      else cb(new Error('File type not allowed'));
+    },
+  });
+  app.post('/api/me/avatar', avatarUpload.single('avatar'), (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!req.file) return res.status(400).json({ error: 'Please choose an image file (JPG, PNG or WebP, max 5MB).' });
+    const ext = extname(req.file.originalname).toLowerCase();
+    // Unguessable filename; replacing the photo deletes the old file (old URL dies).
+    const name = `${u.id}-${randomBytes(8).toString('hex')}${ext}`;
+    writeFileSync(join(config.uploadsDir, 'avatars', name), req.file.buffer);
+    if (u.avatar_file) { const old = join(config.uploadsDir, 'avatars', u.avatar_file); if (existsSync(old)) unlinkSync(old); }
+    db.prepare('UPDATE users SET avatar_file = ? WHERE id = ?').run(name, u.id);
+    return res.json({ avatarUrl: `/api/avatars/${name}` });
+  });
+  app.delete('/api/me/avatar', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (u.avatar_file) { const f = join(config.uploadsDir, 'avatars', u.avatar_file); if (existsSync(f)) unlinkSync(f); }
+    db.prepare('UPDATE users SET avatar_file = NULL WHERE id = ?').run(u.id);
+    return res.json({ avatarUrl: null });
+  });
+  app.get('/api/avatars/:name', (req, res) => {
+    const name = String(req.params.name);
+    if (!/^\d+-[A-Za-z0-9-]{8,48}\.(jpg|jpeg|png|webp)$/.test(name)) return res.status(404).json({ error: 'Not found' });
+    const path = join(config.uploadsDir, 'avatars', name);
+    if (!existsSync(path)) return res.status(404).json({ error: 'Not found' });
+    return res.sendFile(path);
   });
 
   app.post('/api/auth/forgot', async (req, res) => {
@@ -446,9 +487,12 @@ export function createApp(db: Db) {
   app.use('/app', express.static(join(__dirname, '../public/miniapp')));
   app.use('/admin', express.static(join(__dirname, '../public/admin')));
 
-  app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    if (err instanceof multer.MulterError || err.message === 'File type not allowed')
+  app.use((err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (err instanceof multer.MulterError || err.message === 'File type not allowed') {
+      if (req.path.includes('/avatar'))
+        return res.status(400).json({ error: err.message === 'File type not allowed' ? 'Please choose an image file (JPG, PNG or WebP).' : 'Photo too large (max 5MB).' });
       return res.status(400).json({ error: err.message === 'File type not allowed' ? 'File type not allowed. Covers: JPG/PNG/WebP. Files: PDF/ZIP/EPUB/DOCX/TXT/MP3/MP4.' : 'Upload too large (max 50MB).' });
+    }
     return res.status(500).json({ error: 'Server error' });
   });
 

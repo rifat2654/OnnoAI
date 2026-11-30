@@ -51,6 +51,9 @@ export function getAccountSummary(db: Db, u: User) {
       username: u.username ?? null, telegramId: u.telegram_id,
       role: isOwner(u.telegram_id) ? 'Owner' : 'Customer',
       memberSince: String(u.created_at).slice(0, 10),
+      // Priority: custom upload → imported Telegram photo → null (Mini App then
+      // tries the Telegram photo_url, then initials).
+      avatarUrl: u.avatar_file ? `/api/avatars/${u.avatar_file}` : (u.telegram_photo_file ? `/api/avatars/${u.telegram_photo_file}` : null),
     },
     account: acc ? publicAccount(acc) : null,
     // Premium is REAL only when a premium_grants row is active (earned via the

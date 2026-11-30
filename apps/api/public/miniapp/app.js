@@ -28,7 +28,7 @@ const settings = Object.assign(
 );
 function saveSettings() { localStorage.setItem('onno-settings', JSON.stringify(settings)); }
 
-const state = { config: null, user: null, isOwner: false, account: null, sessionToken: localStorage.getItem('onno-session') || null, view: 'home', detail: null, prevView: 'home', query: '', shopSection: 'market', shopQuery: '', shopCategory: 'All', products: null };
+const state = { config: null, user: null, isOwner: false, account: null, avatarUrl: null, sessionToken: localStorage.getItem('onno-session') || null, view: 'home', detail: null, prevView: 'home', query: '', shopSection: 'market', shopQuery: '', shopCategory: 'All', products: null };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function haptic(type) {
@@ -70,6 +70,7 @@ function displayName() {
   return (u && u.first_name) || 'friend';
 }
 function avatarHtml(cls) {
+  if (state.avatarUrl) return `<img class="avatar ${cls || ''}" src="${esc(state.avatarUrl)}" alt="">`;
   const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
   if (u && u.photo_url) return `<img class="avatar ${cls || ''}" src="${esc(u.photo_url)}" alt="">`;
   const initials = (displayName().trim()[0] || 'O').toUpperCase();
@@ -368,6 +369,7 @@ function accountView() {
 }
 
 function renderAccount(s) {
+  state.avatarUrl = s.profile.avatarUrl || null;
   const p = s.profile, acc = s.account, st = s.settings;
   const verifiedBadge = acc ? (acc.emailVerified ? ' <span class="badge" style="color:#34d399;border-color:rgba(52,211,153,.5);background:rgba(52,211,153,.08)">✓ VERIFIED</span>' : ' <span class="badge">NOT VERIFIED</span>') : '';
   const purchases = s.purchases.length ? s.purchases.map((o) => `
@@ -418,6 +420,15 @@ function renderAccount(s) {
 
     <div class="section-title"><h2>Account settings</h2></div>
     <div class="form-card" style="margin-top:0;max-width:none">
+      <div style="display:flex;align-items:center;gap:14px;margin-bottom:6px">
+        ${avatarHtml()}
+        <div>
+          <button class="btn" id="photoBtn" style="padding:9px 16px">📷 Change Photo</button>
+          ${p.avatarUrl ? '<button class="link-btn" id="photoRemove" style="display:block;margin-top:7px;color:#ff8fa3">Remove photo</button>' : ''}
+          <input type="file" id="photoInput" accept="image/jpeg,image/png,image/webp" style="display:none">
+        </div>
+      </div>
+      <p class="form-msg" id="photoMsg"></p>
       <div class="field" style="margin-top:0"><label for="pFirst">First name</label><input id="pFirst" value="${esc(p.firstName)}"></div>
       <div class="field"><label for="pLast">Last name</label><input id="pLast" value="${esc(p.lastName)}"></div>
       <p class="form-msg" id="pMsg"></p>
@@ -484,6 +495,37 @@ function renderAccount(s) {
     try { await navigator.clipboard.writeText(link); formMsg(msg, '✅ Referral link copied — share it anywhere!', true); }
     catch { document.getElementById('refLink').select(); formMsg(msg, 'Link selected — copy it now.', true); }
     haptic('success');
+  };
+  const photoInput = document.getElementById('photoInput');
+  document.getElementById('photoBtn').onclick = () => photoInput.click();
+  photoInput.onchange = async () => {
+    const msg = document.getElementById('photoMsg');
+    const file = photoInput.files[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) return formMsg(msg, 'Photo too large — please choose one under 5MB.');
+    const fd = new FormData();
+    fd.append('avatar', file);
+    if (tg) fd.append('initData', tg.initData);
+    const headers = {};
+    if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+    formMsg(msg, 'Uploading…', true);
+    try {
+      const r = await fetch('/api/me/avatar', { method: 'POST', headers, body: fd });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) return formMsg(msg, d.error || 'Upload failed.');
+      state.avatarUrl = d.avatarUrl;
+      formMsg(msg, '✅ Photo updated.', true); haptic('success');
+      setTimeout(accountView, 700);
+    } catch { formMsg(msg, 'Upload failed — check your connection and try again.'); }
+  };
+  const photoRemove = document.getElementById('photoRemove');
+  if (photoRemove) photoRemove.onclick = async () => {
+    const msg = document.getElementById('photoMsg');
+    const { ok, data } = await apiSend('/api/me/avatar', 'DELETE', {});
+    if (!ok) return formMsg(msg, data.error || 'Could not remove the photo.');
+    state.avatarUrl = null;
+    formMsg(msg, '✅ Photo removed — your Telegram photo shows again.', true);
+    setTimeout(accountView, 700);
   };
   document.getElementById('pSave').onclick = async () => {
     const msg = document.getElementById('pMsg');
@@ -656,13 +698,13 @@ async function init() {
     if (tg && tg.initData) {
       try {
         const r = await fetch('/api/auth/telegram', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: tg.initData, startParam: (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || '' }) });
-        if (r.ok) { const d = await r.json(); state.user = d.user; state.isOwner = !!d.isOwner; state.account = d.account || null; }
+        if (r.ok) { const d = await r.json(); state.user = d.user; state.isOwner = !!d.isOwner; state.account = d.account || null; state.avatarUrl = d.avatarUrl || null; }
       } catch { /* account view shows the open-from-Telegram state */ }
     }
     if (!state.user && state.sessionToken) {
       try {
         const r = await fetch('/api/auth/session', { headers: { Authorization: 'Bearer ' + state.sessionToken } });
-        if (r.ok) { const d = await r.json(); state.account = d.account; state.user = d.user; state.isOwner = !!d.isOwner; }
+        if (r.ok) { const d = await r.json(); state.account = d.account; state.user = d.user; state.isOwner = !!d.isOwner; state.avatarUrl = d.avatarUrl || null; }
         else { localStorage.removeItem('onno-session'); state.sessionToken = null; }
       } catch { /* stay guest */ }
     }
