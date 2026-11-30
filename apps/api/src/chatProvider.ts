@@ -48,20 +48,31 @@ let workingModel: string | null = null;
  * THIS key can actually use and pick the best chat model. Cached per key
  * index for the process lifetime.
  */
-const discoveredByKey = new Map<string, string>();
+const discoveredByKey = new Map<string, string[]>();
+/**
+ * Returns the key's usable chat models, best first. NOTE (verified against
+ * Google's docs, 2026-11-30): the models list does NOT check per-project
+ * eligibility — a deprecated model can be LISTED yet still 404 on
+ * generateContent for new users. So this returns a ranked LIST and the
+ * caller walks it, skipping models that 404, instead of trusting one pick.
+ */
 export async function discoverModel(apiKey: string): Promise<string | null> {
+  const list = await discoverModels(apiKey);
+  return list[0] ?? null;
+}
+export async function discoverModels(apiKey: string): Promise<string[]> {
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`,
       { signal: AbortSignal.timeout(15000) },
     );
-    if (!res.ok) return null;
+    if (!res.ok) return [];
     const j: any = await res.json();
     const usable = (j?.models || [])
       .filter((m: any) => (m?.supportedGenerationMethods || []).includes('generateContent'))
       .map((m: any) => String(m?.name || '').replace(/^models\//, ''))
       .filter((n: string) => n.startsWith('gemini-') && !/(image|tts|audio|embedding|robotics|computer-use|vision)/i.test(n));
-    if (!usable.length) return null;
+    if (!usable.length) return [];
     const score = (n: string) => {
       const v = n.match(/gemini-(\d+)\.(\d+)/);
       let sc = v ? Number(v[1]) * 100 + Number(v[2]) : 0;
@@ -72,9 +83,9 @@ export async function discoverModel(apiKey: string): Promise<string | null> {
       return sc;
     };
     usable.sort((a: string, b: string) => score(b) - score(a));
-    return usable[0];
+    return usable;
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -141,22 +152,25 @@ const KEY_SCOPED = new Set([400, 403, 404, 429]); // invalid / denied / no model
 let workingKeyIndex = 0;
 
 async function completeWithModelFallback(apiKey: string, req: ChatRequest): Promise<string> {
-  const requested = req.model || workingModel || DEFAULT_MODEL;
+  // Default model is configurable via GEMINI_MODEL (Railway Variables).
+  const requested = req.model || process.env.GEMINI_MODEL || workingModel || DEFAULT_MODEL;
   try {
     const out = await geminiOnce(apiKey, requested, req);
     workingModel = requested;
     return out;
   } catch (e) {
     if (e instanceof GeminiError && e.status === 404) {
-      // First: ask the API which model this key may use (self-healing when
-      // Google rotates models), then the static list as a last resort.
+      // First: ask the API which models this key may use (self-healing when
+      // Google rotates models), then the static list as a last resort. The
+      // discovered list is walked fully: a listed model can still be
+      // ineligible for this project and 404 — the next candidate is tried.
       let discovered = discoveredByKey.get(apiKey);
       if (discovered === undefined) {
-        discovered = (await discoverModel(apiKey)) || '';
+        discovered = await discoverModels(apiKey);
         discoveredByKey.set(apiKey, discovered);
-        if (discovered) console.log(`[chat] discovered model for this key: ${discovered}`);
+        if (discovered.length) console.log(`[chat] discovered models for this key: ${discovered.slice(0, 3).join(', ')}`);
       }
-      const candidates = [...(discovered ? [discovered] : []), ...FALLBACK_MODELS];
+      const candidates = [...new Set([...discovered, ...FALLBACK_MODELS])];
       for (const model of candidates) {
         if (model === requested) continue;
         try {

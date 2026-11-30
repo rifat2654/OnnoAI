@@ -119,3 +119,24 @@ describe('Gemini model discovery (new-user model rotation)', () => {
     expect(out).toBe('reply from discovered model');
   });
 });
+
+describe('Discovery list walking (listed model can still be ineligible)', () => {
+  it('skips a listed-but-404 model and succeeds on the next discovered candidate', async () => {
+    const { geminiProvider } = await import('../chatProvider.js');
+    process.env.GEMINI_API_KEY = 'listKey';
+    stubFetch((url) => {
+      if (url.includes('/v1beta/models?')) {
+        return { status: 200, body: { models: [
+          { name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+        ] } };
+      }
+      if (url.includes('gemini-3.5-flash-lite')) {
+        return { status: 200, body: { candidates: [{ content: { parts: [{ text: 'lite answered' }] } }] } };
+      }
+      return { status: 404, body: { error: { message: 'no longer available to new users' } } };
+    });
+    const out = await geminiProvider.complete({ systemPrompt: '', history: [], message: 'hi', model: 'gemini-2.5-flash' });
+    expect(out).toBe('lite answered');
+  });
+});
