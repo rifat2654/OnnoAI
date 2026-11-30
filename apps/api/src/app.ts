@@ -14,6 +14,7 @@ import {
   createAgent, updateAgent, getAgent, setAgentStatus, deleteAgent, listAgents, listAgentsByOwner, canAccessAgent,
   createUserAgent, countAgentsByOwner, setAgentPublication, listPendingSubmissions, MAX_USER_AGENTS, type AgentInput,
   addAgentMessage, listAgentMessages, countAgentMessages, clearAgentMessages,
+  createConversation, getConversation, listConversations, ensureActiveConversation, listConversationMessages, deleteConversation,
   setAiModelEnabled, setAiDefaultModel,
   type Db, type Product, type Agent,
 } from './db.js';
@@ -697,9 +698,63 @@ export function createApp(db: Db) {
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const a = getAgent(db, Number(req.params.id));
     if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
-    const messages = listAgentMessages(db, u.id, a.id, 100).reverse()
+    const conversationId = ensureActiveConversation(db, u.id, a.id);
+    const messages = listConversationMessages(db, u.id, a.id, conversationId, 100).reverse()
       .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at }));
-    return res.json({ messages, messageCount: countAgentMessages(db, u.id, a.id), aiConfigured: aiConfigured() });
+    return res.json({ messages, conversationId, messageCount: countAgentMessages(db, u.id, a.id), aiConfigured: aiConfigured() });
+  });
+
+  /* ---- chat conversations (sessions) — every route is scoped to the
+   * signed-in user AND this agent; a conversation id from another user
+   * or another agent simply does not exist here (404). ---- */
+  app.get('/api/agents/:id/conversations', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    const activeId = ensureActiveConversation(db, u.id, a.id);
+    const conversations = listConversations(db, u.id, a.id).map((c) => ({
+      id: c.id, createdAt: c.created_at, updatedAt: c.updated_at,
+      messageCount: c.message_count ?? 0,
+      preview: c.preview ? c.preview.slice(0, 80) : null,
+      active: c.id === activeId,
+    }));
+    return res.json({ conversations, activeConversationId: activeId });
+  });
+
+  app.post('/api/agents/:id/conversations', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    ensureActiveConversation(db, u.id, a.id); // backfill legacy history first, so it is preserved untouched
+    const c = createConversation(db, u.id, a.id);
+    return res.status(201).json({ conversation: { id: c.id, createdAt: c.created_at, updatedAt: c.updated_at, messageCount: 0, preview: null } });
+  });
+
+  app.get('/api/agents/:id/conversations/:cid/messages', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    const c = getConversation(db, u.id, a.id, Number(req.params.cid));
+    if (!c) return res.status(404).json({ error: 'Conversation not found' });
+    const messages = listConversationMessages(db, u.id, a.id, c.id, 100).reverse()
+      .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at }));
+    return res.json({ messages, conversationId: c.id, aiConfigured: aiConfigured() });
+  });
+
+  app.delete('/api/agents/:id/conversations/:cid', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    // Deletes ONLY this conversation's messages — ownership is enforced
+    // inside deleteConversation by (user_id, agent_id, conversation id).
+    if (!deleteConversation(db, u.id, a.id, Number(req.params.cid))) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+    return res.json({ ok: true });
   });
 
   app.post('/api/agents/:id/chat', async (req, res) => {
@@ -714,7 +769,18 @@ export function createApp(db: Db) {
       // is not connected yet (no provider key on the server).
       return res.status(503).json({ error: 'AI is not connected yet', code: 'AI_NOT_CONNECTED' });
     }
-    const history = listAgentMessages(db, u.id, a.id, 20).reverse()
+    // Conversation: explicit id (must belong to this user+agent) or the
+    // active (latest) one. AI context and storage are scoped to it, so a
+    // new chat never leaks the previous conversation's context.
+    let conversationId: number;
+    if (req.body?.conversationId != null) {
+      const c = getConversation(db, u.id, a.id, Number(req.body.conversationId));
+      if (!c) return res.status(404).json({ error: 'Conversation not found' });
+      conversationId = c.id;
+    } else {
+      conversationId = ensureActiveConversation(db, u.id, a.id);
+    }
+    const history = listConversationMessages(db, u.id, a.id, conversationId, 20).reverse()
       .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
     let reply: string;
     try {
@@ -728,9 +794,9 @@ export function createApp(db: Db) {
       }
       return res.status(502).json({ error: 'The AI service could not answer just now. Please try again.' });
     }
-    addAgentMessage(db, u.id, a.id, 'user', message);
-    const saved = addAgentMessage(db, u.id, a.id, 'assistant', reply);
-    return res.json({ reply, messageId: saved.id, messageCount: countAgentMessages(db, u.id, a.id) });
+    addAgentMessage(db, u.id, a.id, 'user', message, conversationId);
+    const saved = addAgentMessage(db, u.id, a.id, 'assistant', reply, conversationId);
+    return res.json({ reply, messageId: saved.id, conversationId, messageCount: countAgentMessages(db, u.id, a.id) });
   });
 
   app.delete('/api/agents/:id/messages', (req, res) => {

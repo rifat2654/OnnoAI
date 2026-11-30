@@ -196,6 +196,14 @@ export function migrate(db: Db): void {
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_agent_messages_pair ON agent_messages(user_id, agent_id, id);
+  CREATE TABLE IF NOT EXISTS agent_conversations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    agent_id INTEGER NOT NULL REFERENCES agents(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_agent_conversations_pair ON agent_conversations(user_id, agent_id, id);
   `);
   // users.referral_code: added after launch, so add + backfill for existing DBs.
   const cols = db.prepare('PRAGMA table_info(users)').all() as unknown as Array<{ name: string }>;
@@ -214,6 +222,15 @@ export function migrate(db: Db): void {
   if (!cols.some((c) => c.name === 'telegram_photo_file')) {
     db.exec('ALTER TABLE users ADD COLUMN telegram_photo_file TEXT');
     db.exec('ALTER TABLE users ADD COLUMN telegram_photo_uid TEXT');
+  }
+  // agent_messages.conversation_id: chat sessions (Smart Header upgrade).
+  // Nullable + additive: pre-existing messages keep NULL until the lazy
+  // backfill in ensureActiveConversation assigns them to a legacy
+  // conversation — no message is ever moved between users or agents.
+  const mcols = db.prepare('PRAGMA table_info(agent_messages)').all() as unknown as Array<{ name: string }>;
+  if (!mcols.some((c) => c.name === 'conversation_id')) {
+    db.exec('ALTER TABLE agent_messages ADD COLUMN conversation_id INTEGER REFERENCES agent_conversations(id)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_agent_messages_conv ON agent_messages(conversation_id, id)');
   }
 }
 
@@ -396,9 +413,13 @@ export function countPublishedAgents(db: Db): number {
 }
 
 export interface AgentMessage { id: number; user_id: number; agent_id: number; role: 'user' | 'assistant'; content: string; created_at: string }
-export function addAgentMessage(db: Db, userId: number, agentId: number, role: 'user' | 'assistant', content: string): AgentMessage {
-  const r = db.prepare('INSERT INTO agent_messages (user_id, agent_id, role, content) VALUES (?, ?, ?, ?)')
-    .run(userId, agentId, role, content);
+export function addAgentMessage(db: Db, userId: number, agentId: number, role: 'user' | 'assistant', content: string, conversationId?: number | null): AgentMessage {
+  const r = db.prepare('INSERT INTO agent_messages (user_id, agent_id, role, content, conversation_id) VALUES (?, ?, ?, ?, ?)')
+    .run(userId, agentId, role, content, conversationId ?? null);
+  if (conversationId) {
+    db.prepare("UPDATE agent_conversations SET updated_at = datetime('now') WHERE id = ? AND user_id = ? AND agent_id = ?")
+      .run(conversationId, userId, agentId);
+  }
   return db.prepare('SELECT * FROM agent_messages WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as AgentMessage;
 }
 export function listAgentMessages(db: Db, userId: number, agentId: number, limit = 100): AgentMessage[] {
@@ -411,7 +432,69 @@ export function countAgentMessages(db: Db, userId: number, agentId: number): num
   return row.c;
 }
 export function clearAgentMessages(db: Db, userId: number, agentId: number): void {
+  // Legacy "clear everything for this agent" semantics (unchanged):
+  // all of THIS user's messages AND conversation rows for THIS agent.
   db.prepare('DELETE FROM agent_messages WHERE user_id = ? AND agent_id = ?').run(userId, agentId);
+  db.prepare('DELETE FROM agent_conversations WHERE user_id = ? AND agent_id = ?').run(userId, agentId);
+}
+
+/* ---------------- chat conversations (sessions) ---------------------------
+ * One conversation = one chat session between one user and one agent.
+ * Every query is scoped by (user_id, agent_id) so a conversation can
+ * never be read, written or deleted across users or agents. */
+export interface AgentConversation {
+  id: number; user_id: number; agent_id: number; created_at: string; updated_at: string;
+  message_count?: number; preview?: string | null;
+}
+export function createConversation(db: Db, userId: number, agentId: number): AgentConversation {
+  const r = db.prepare('INSERT INTO agent_conversations (user_id, agent_id) VALUES (?, ?)').run(userId, agentId);
+  return db.prepare('SELECT * FROM agent_conversations WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as AgentConversation;
+}
+export function getConversation(db: Db, userId: number, agentId: number, conversationId: number): AgentConversation | null {
+  return (db.prepare('SELECT * FROM agent_conversations WHERE id = ? AND user_id = ? AND agent_id = ?')
+    .get(conversationId, userId, agentId) as unknown as AgentConversation) ?? null;
+}
+export function listConversations(db: Db, userId: number, agentId: number): AgentConversation[] {
+  return db.prepare(`
+    SELECT c.*,
+      (SELECT COUNT(*) FROM agent_messages m WHERE m.conversation_id = c.id) AS message_count,
+      (SELECT m.content FROM agent_messages m WHERE m.conversation_id = c.id AND m.role = 'user' ORDER BY m.id ASC LIMIT 1) AS preview
+    FROM agent_conversations c
+    WHERE c.user_id = ? AND c.agent_id = ?
+    ORDER BY c.id DESC`).all(userId, agentId) as unknown as AgentConversation[];
+}
+/** The conversation new messages go to: the latest one for (user, agent).
+ *  Lazily creates it and backfills pre-session messages (conversation_id
+ *  NULL) into the OLDEST conversation, so history from before this
+ *  feature existed stays intact and in order. Idempotent. */
+export function ensureActiveConversation(db: Db, userId: number, agentId: number): number {
+  const rows = db.prepare('SELECT id FROM agent_conversations WHERE user_id = ? AND agent_id = ? ORDER BY id ASC')
+    .all(userId, agentId) as unknown as Array<{ id: number }>;
+  if (!rows.length) {
+    const c = createConversation(db, userId, agentId);
+    db.prepare('UPDATE agent_messages SET conversation_id = ? WHERE user_id = ? AND agent_id = ? AND conversation_id IS NULL')
+      .run(c.id, userId, agentId);
+    return c.id;
+  }
+  db.prepare('UPDATE agent_messages SET conversation_id = ? WHERE user_id = ? AND agent_id = ? AND conversation_id IS NULL')
+    .run(rows[0].id, userId, agentId);
+  return rows[rows.length - 1].id;
+}
+export function listConversationMessages(db: Db, userId: number, agentId: number, conversationId: number, limit = 100): AgentMessage[] {
+  return db.prepare('SELECT * FROM agent_messages WHERE user_id = ? AND agent_id = ? AND conversation_id = ? ORDER BY id DESC LIMIT ?')
+    .all(userId, agentId, conversationId, limit) as unknown as AgentMessage[];
+}
+/** Deletes ONLY this conversation's messages and its row — scoped by
+ *  (user, agent, conversation). Returns false when it does not exist or
+ *  does not belong to this user+agent. Nothing else is touched. */
+export function deleteConversation(db: Db, userId: number, agentId: number, conversationId: number): boolean {
+  const c = getConversation(db, userId, agentId, conversationId);
+  if (!c) return false;
+  db.prepare('DELETE FROM agent_messages WHERE user_id = ? AND agent_id = ? AND conversation_id = ?')
+    .run(userId, agentId, conversationId);
+  db.prepare('DELETE FROM agent_conversations WHERE id = ? AND user_id = ? AND agent_id = ?')
+    .run(conversationId, userId, agentId);
+  return true;
 }
 
 

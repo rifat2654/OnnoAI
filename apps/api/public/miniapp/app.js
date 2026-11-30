@@ -71,7 +71,8 @@ function resolvedTheme() {
 function applyTheme() {
   const t = resolvedTheme();
   document.documentElement.dataset.theme = t;
-  document.getElementById('themeQuick').innerHTML = t === 'dark' ? ICONS.sun : ICONS.moon;
+  // #themeQuick holds both icons statically; CSS shows moon in dark mode
+  // and sun in light mode with a smooth rotate/scale morph.
   document.body.classList.toggle('reduce-motion', !!settings.reduceMotion);
   if (tg) { try { tg.setHeaderColor(t === 'dark' ? '#0b1026' : '#e2e8fb'); tg.setBackgroundColor(t === 'dark' ? '#070a18' : '#eef1fc'); } catch {} }
 }
@@ -569,6 +570,7 @@ async function agentChat(a) {
   if (state.view !== 'chat') return;
   if (!ok) { $app.innerHTML = ''; return errorView(t('couldNotLoadChat')); }
   state.chatMessages = data.messages; state.aiConfigured = !!data.aiConfigured;
+  state.chatConversationId = data.conversationId || null;
   chatView();
 }
 function chatView() {
@@ -578,7 +580,6 @@ function chatView() {
     <div style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
       <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
       <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
-      ${msgs.length ? `<button class="link-btn" id="clearChat" style="color:#ff8fa3">${t('clearChat')}</button>` : ''}
     </div>
     ${msgs.length
       ? `<div class="chat-list">${msgs.map((m) => `<div class="bubble ${m.role === 'user' ? 'me' : 'them'}">${esc(m.content)}</div>`).join('')}</div>`
@@ -588,6 +589,11 @@ function chatView() {
          <p class="form-msg" id="chatMsg"></p>`
       : `<div class="state" style="padding:16px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}`;
   window.scrollTo({ top: document.body.scrollHeight });
+  if (state.chatNotice) {
+    const n = document.getElementById('chatMsg');
+    if (n) { n.textContent = state.chatNotice.text; n.className = 'form-msg ' + (state.chatNotice.kind || ''); }
+    state.chatNotice = null;
+  }
   const send = async () => {
     const input = document.getElementById('chatInput');
     const text = input.value.trim();
@@ -596,7 +602,7 @@ function chatView() {
     state.chatMessages.push({ role: 'user', content: text });
     state.chatMessages.push({ role: 'assistant', content: t('thinking'), thinking: true });
     chatView();
-    const { ok, data } = await apiSend(`/api/agents/${a.id}/chat`, 'POST', { message: text });
+    const { ok, data } = await apiSend(`/api/agents/${a.id}/chat`, 'POST', { message: text, conversationId: state.chatConversationId });
     state.chatMessages = state.chatMessages.filter((m) => !m.thinking);
     if (!ok) {
       state.chatMessages.pop(); // remove the optimistic user bubble — nothing was stored
@@ -612,13 +618,6 @@ function chatView() {
   if (sendBtn) sendBtn.onclick = send;
   const input = document.getElementById('chatInput');
   if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
-  const clear = document.getElementById('clearChat');
-  if (clear) clear.onclick = async () => {
-    if (clear.dataset.armed !== '1') { clear.dataset.armed = '1'; clear.textContent = t('tapAgain'); return; }
-    await apiSend(`/api/agents/${a.id}/messages`, 'DELETE', {});
-    state.chatMessages = [];
-    chatView();
-  };
 }
 
 function accountView() {
@@ -967,6 +966,243 @@ document.querySelectorAll('.nav-btn').forEach((b) => b.addEventListener('click',
 document.getElementById('themeQuick').addEventListener('click', () => {
   settings.theme = resolvedTheme() === 'dark' ? 'light' : 'dark'; saveSettings(); applyTheme(); haptic('select');
   if (state.view === 'settings') settingsView();
+});
+
+/* ---------- Smart Header: scroll engine, progress, ⋮ menu, search ----------
+   Branding (logo + name in index.html) is untouched. This module adds:
+   - velocity-aware Smart Scroll hide/reveal for the fixed header
+   - the scroll progress line
+   - the chat-only ⋮ menu (New Chat / Chat History / Delete Current Chat)
+     backed by the conversation APIs — delete is scoped server-side to
+     (user, agent, conversation) and always asks for confirmation first
+   - global Quick Search over the EXISTING agents / products / sections
+   There is deliberately NO notifications button (no notification backend
+   exists — only a settings preference) and NO voice button (the Mini App
+   has no voice feature). Nothing fake is shown. */
+const topbar = document.getElementById('topbar');
+const progressEl = document.getElementById('scrollProgress');
+const chatMenuBtn = document.getElementById('chatMenuBtn');
+const chatMenu = document.getElementById('chatMenu');
+let hdrH = topbar.offsetHeight || 70;
+let hdrOffset = 0;
+let lastY = window.scrollY || 0;
+let lastVel = 0;
+let settleTimer = 0;
+let scrollRaf = 0;
+const motionOff = () => settings.reduceMotion || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+function paintHeader() {
+  topbar.style.transform = 'translateY(' + hdrOffset + 'px)';
+  const max = document.documentElement.scrollHeight - window.innerHeight;
+  const p = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+  progressEl.style.transform = 'scaleX(' + p + ')';
+  document.body.classList.toggle('scrolled', window.scrollY > 8);
+}
+function handleScroll() {
+  scrollRaf = 0;
+  const y = window.scrollY || 0;
+  const dy = y - lastY;
+  lastVel = Math.abs(dy);
+  if (motionOff() || y <= 2) hdrOffset = 0;
+  else hdrOffset = Math.max(-hdrH, Math.min(0, hdrOffset - dy));
+  topbar.style.transition = 'none';
+  paintHeader();
+  lastY = y;
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    if (motionOff()) return;
+    const dur = Math.max(120, Math.min(340, 300 - lastVel * 2)); // faster scroll → snappier settle
+    topbar.style.transition = 'transform ' + dur + 'ms cubic-bezier(.22,.9,.28,1)';
+    hdrOffset = hdrOffset < -hdrH * 0.35 ? -hdrH : 0;
+    paintHeader();
+  }, 130);
+}
+window.addEventListener('scroll', () => { if (!scrollRaf) scrollRaf = requestAnimationFrame(handleScroll); }, { passive: true });
+window.addEventListener('resize', () => { hdrH = topbar.offsetHeight || hdrH; paintHeader(); });
+function syncHeaderContext() {
+  document.body.classList.toggle('chat-open', state.view === 'chat');
+  if (state.view !== 'chat') closeChatMenu();
+  hdrOffset = 0; lastY = window.scrollY || 0;
+  topbar.style.transition = 'transform 200ms cubic-bezier(.22,.9,.28,1)';
+  paintHeader();
+}
+new MutationObserver(syncHeaderContext).observe($app, { childList: true });
+paintHeader();
+
+/* ----- chat ⋮ menu ----- */
+function closeChatMenu() { chatMenu.hidden = true; chatMenuBtn.setAttribute('aria-expanded', 'false'); }
+function openChatMenu() {
+  chatMenu.querySelector('[data-menu-label="new"]').textContent = t('menuNewChat');
+  chatMenu.querySelector('[data-menu-label="history"]').textContent = t('menuHistory');
+  chatMenu.querySelector('[data-menu-label="delete"]').textContent = t('menuDelete');
+  chatMenu.hidden = false;
+  chatMenuBtn.setAttribute('aria-expanded', 'true');
+}
+chatMenuBtn.addEventListener('click', (e) => {
+  e.stopPropagation(); haptic('select');
+  if (state.view !== 'chat') return;
+  chatMenu.hidden ? openChatMenu() : closeChatMenu();
+});
+document.addEventListener('click', (e) => {
+  if (!chatMenu.hidden && !chatMenu.contains(e.target) && e.target !== chatMenuBtn) closeChatMenu();
+});
+chatMenu.querySelectorAll('[data-menu]').forEach((b) => b.addEventListener('click', async () => {
+  const act = b.dataset.menu; closeChatMenu(); haptic('select');
+  const a = state.chatAgent; if (!a) return;
+  if (act === 'new') {
+    if ((state.chatMessages || []).length === 0) { chatView(); return; } // already a fresh chat
+    const { ok, data } = await apiSend(`/api/agents/${a.id}/conversations`, 'POST', {});
+    if (!ok) { state.chatNotice = { text: t('deleteFailed'), kind: 'err' }; chatView(); return; }
+    state.chatConversationId = data.conversation.id;
+    state.chatMessages = [];
+    chatView();
+  } else if (act === 'history') {
+    openHistorySheet(a);
+  } else if (act === 'delete') {
+    const cid = state.chatConversationId;
+    if (!cid) return;
+    openConfirm({
+      title: t('deleteChatTitle'), text: t('deleteChatText'), okLabel: t('deleteConfirmBtn'), errorText: t('deleteFailed'),
+      onOk: async () => {
+        const { ok } = await apiSend(`/api/agents/${a.id}/conversations/${cid}`, 'DELETE', {});
+        if (!ok) return false; // modal stays open with the error — never claim success
+        state.chatConversationId = null;
+        state.chatMessages = [];
+        state.chatNotice = { text: t('chatDeleted'), kind: 'ok' };
+        chatView();
+        return true;
+      },
+    });
+  }
+}));
+
+/* ----- generic confirm modal ----- */
+const confirmModal = document.getElementById('confirmModal');
+let confirmCb = null;
+function openConfirm({ title, text, okLabel, errorText, onOk }) {
+  document.getElementById('confirmTitle').textContent = title;
+  document.getElementById('confirmText').textContent = text;
+  document.getElementById('confirmOk').textContent = okLabel;
+  document.getElementById('confirmCancel').textContent = t('cancelBtn');
+  const err = document.getElementById('confirmErr');
+  err.textContent = ''; err.dataset.errorText = errorText || '';
+  confirmCb = onOk;
+  confirmModal.hidden = false;
+}
+function closeConfirm() { confirmModal.hidden = true; confirmCb = null; }
+document.getElementById('confirmCancel').addEventListener('click', closeConfirm);
+confirmModal.addEventListener('click', (e) => { if (e.target === confirmModal) closeConfirm(); });
+document.getElementById('confirmOk').addEventListener('click', async () => {
+  if (!confirmCb) return;
+  const btn = document.getElementById('confirmOk');
+  btn.disabled = true;
+  let okRes = false;
+  try { okRes = await confirmCb(); } catch { okRes = false; }
+  btn.disabled = false;
+  if (okRes) closeConfirm();
+  else document.getElementById('confirmErr').textContent = document.getElementById('confirmErr').dataset.errorText || t('deleteFailed');
+});
+
+/* ----- chat history sheet ----- */
+const sheetOverlay = document.getElementById('sheetOverlay');
+function closeSheet() { sheetOverlay.hidden = true; }
+document.getElementById('sheetClose').addEventListener('click', closeSheet);
+sheetOverlay.addEventListener('click', (e) => { if (e.target === sheetOverlay) closeSheet(); });
+async function openHistorySheet(a) {
+  document.getElementById('sheetTitle').textContent = t('menuHistory');
+  document.getElementById('sheetClose').textContent = t('cancelBtn');
+  const body = document.getElementById('sheetBody');
+  body.innerHTML = `<div class="skel" style="height:64px"></div>`;
+  sheetOverlay.hidden = false;
+  const { ok, data } = await apiGet(`/api/agents/${a.id}/conversations`);
+  if (!ok) { body.innerHTML = emptyState(t('wentWrong'), t('loadError')); return; }
+  const convs = data.conversations || [];
+  const meaningful = convs.filter((c) => c.messageCount > 0);
+  if (!meaningful.length) { body.innerHTML = emptyState(t('menuHistory'), t('historyEmpty')); return; }
+  body.innerHTML = convs.map((c) => `
+    <button class="conv-row" data-conv="${c.id}">
+      <span class="grow"><h4>${esc(c.preview || t('menuNewChat'))}</h4>
+      <p>${esc(String(c.updatedAt).slice(0, 10))} • ${c.messageCount} ${t('messagesWord')}${c.id === state.chatConversationId ? ' • ' + t('currentChat') : ''}</p></span>
+      <span class="chev">›</span>
+    </button>`).join('');
+  body.querySelectorAll('[data-conv]').forEach((b) => b.addEventListener('click', async () => {
+    const cid = Number(b.dataset.conv);
+    closeSheet(); haptic('select');
+    if (cid === state.chatConversationId) return;
+    const r = await apiGet(`/api/agents/${a.id}/conversations/${cid}/messages`);
+    if (!r.ok) { state.chatNotice = { text: t('loadError'), kind: 'err' }; chatView(); return; }
+    state.chatConversationId = cid;
+    state.chatMessages = r.data.messages;
+    chatView();
+  }));
+}
+
+/* ----- global quick search ----- */
+const searchOverlay = document.getElementById('searchOverlay');
+let searchData = null;
+function closeSearch() { searchOverlay.hidden = true; }
+document.getElementById('searchClose').addEventListener('click', closeSearch);
+searchOverlay.addEventListener('click', (e) => { if (e.target === searchOverlay) closeSearch(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closeSearch(); closeSheet(); closeConfirm(); closeChatMenu(); }
+});
+async function loadSearchData() {
+  const [agentsR, mR, bR] = await Promise.all([
+    fetch('/api/agents').then((r) => r.json()).catch(() => ({ agents: [] })),
+    fetch('/api/products?section=market').then((r) => r.json()).catch(() => ({ products: [] })),
+    fetch('/api/products?section=books').then((r) => r.json()).catch(() => ({ products: [] })),
+  ]);
+  searchData = {
+    agents: agentsR.agents || [],
+    products: [...(mR.products || []).map((p) => ({ ...p, section: 'market' })), ...(bR.products || []).map((p) => ({ ...p, section: 'books' }))],
+  };
+}
+function renderSearch(qRaw) {
+  const box = document.getElementById('searchResults');
+  const q = (qRaw || '').trim().toLowerCase();
+  const secs = (state.config.sections || []).filter((sec) => !q || (sec.title + ' ' + secL(sec).tagline).toLowerCase().includes(q));
+  const agents = searchData ? searchData.agents.filter((a) => !q || (a.name + ' ' + a.category + ' ' + (a.description || '')).toLowerCase().includes(q)) : [];
+  const products = searchData ? searchData.products.filter((p) => !q || (p.title + ' ' + (p.description || '') + ' ' + p.category).toLowerCase().includes(q)) : [];
+  if (q && !secs.length && !agents.length && !products.length) { box.innerHTML = emptyState(t('gSearchTitle'), t('gSearchEmpty')); return; }
+  const group = (label, rows) => rows.length ? `<div class="section-title" style="margin:14px 2px 9px"><h2 style="font-size:14px">${esc(label)}</h2></div>${rows.join('')}` : '';
+  box.innerHTML =
+    group(t('exploreTitle'), secs.map((sec) => `<button class="row-card" data-sr-section="${sec.id}"><span class="tile ${TILE[sec.id]}">${ICONS[sec.id]}</span><span><h3>${esc(sec.title)}</h3><p>${esc(secL(sec).tagline)}</p></span><span class="chev">›</span></button>`)) +
+    group(state.config.sections.find((x) => x.id === 'agents').title, agents.slice(0, 8).map((a) => `<button class="row-card" data-sr-agent="${a.id}"><span class="agent-icon" style="width:45px;height:45px;font-size:22px;border-radius:14px">${esc(a.icon)}</span><span><h3>${esc(a.name)}</h3><p>${esc(a.category)}</p></span><span class="chev">›</span></button>`)) +
+    group(t('productsWord'), products.slice(0, 8).map((p) => `<button class="row-card" data-sr-product="${p.id}" data-sr-psec="${p.section}" data-sr-ptitle="${esc(p.title)}"><span class="tile ${TILE[p.section]}">${ICONS[p.section]}</span><span><h3>${esc(p.title)}</h3><p>${esc(p.category)}</p></span><span class="chev">›</span></button>`));
+}
+document.getElementById('searchQuick').addEventListener('click', async () => {
+  haptic('select');
+  if (!state.config) return;
+  document.getElementById('searchTitle').textContent = t('gSearchTitle');
+  document.getElementById('searchClose').textContent = t('cancelBtn');
+  const input = document.getElementById('gq');
+  input.placeholder = t('gSearchPlaceholder');
+  input.value = '';
+  searchOverlay.hidden = false;
+  renderSearch('');
+  if (!searchData) { loadSearchData().then(() => renderSearch(input.value)); }
+  setTimeout(() => input.focus(), 60);
+});
+let searchDebounce = 0;
+document.getElementById('gq').addEventListener('input', (e) => {
+  clearTimeout(searchDebounce);
+  searchDebounce = setTimeout(() => renderSearch(e.target.value), 110);
+});
+document.getElementById('searchResults').addEventListener('click', (e) => {
+  const secBtn = e.target.closest('[data-sr-section]');
+  const agBtn = e.target.closest('[data-sr-agent]');
+  const prBtn = e.target.closest('[data-sr-product]');
+  if (secBtn) {
+    const id = secBtn.dataset.srSection; closeSearch(); haptic();
+    if (id === 'market' || id === 'books') openShop(id);
+    else if (id === 'agents') openAgents();
+    else openSection(id);
+  } else if (agBtn) {
+    closeSearch(); haptic(); agentDetail(Number(agBtn.dataset.srAgent));
+  } else if (prBtn) {
+    closeSearch(); haptic();
+    state.shopQuery = prBtn.dataset.srPtitle; state.shopCategory = 'All';
+    openShop(prBtn.dataset.srPsec);
+  }
 });
 
 /* ---------- boot ---------- */

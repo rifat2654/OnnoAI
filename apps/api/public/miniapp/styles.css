@@ -3,7 +3,7 @@
    Dark default, light supported, Telegram-aware, motion-safe. */
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 :root{
-  --radius:20px; --nav-h:70px;
+  --radius:20px; --nav-h:70px; --header-h:calc(70px + env(safe-area-inset-top, 0px));
   --purple:#7c6cff; --violet:#8b5cf6; --blue:#2f7bff; --cyan:#22d3ee;
   --grad:linear-gradient(120deg,var(--purple),var(--blue) 55%,var(--cyan));
   --ease:cubic-bezier(.22,.9,.28,1);
@@ -22,7 +22,7 @@ html[data-theme="light"]{
   --shadow:0 14px 30px rgba(60,70,160,.13); --glow:0 0 0 1px rgba(124,108,255,.10),0 10px 30px rgba(80,90,255,.12);
   --nav:rgba(255,255,255,.84); color-scheme:light;
 }
-body{font-family:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding:0 16px calc(var(--nav-h) + env(safe-area-inset-bottom) + 20px);transition:background .4s var(--ease),color .4s var(--ease);letter-spacing:.1px}
+body{font-family:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding:var(--header-h) 16px calc(var(--nav-h) + env(safe-area-inset-bottom) + 20px);transition:background .4s var(--ease),color .4s var(--ease);letter-spacing:.1px}
 /* ambient animated background: slow drifting light fields + fine dot pattern + depth vignette */
 .bg-glow{position:fixed;inset:-12%;z-index:-2;background:
   radial-gradient(620px 340px at 88% -40px,rgba(124,108,255,.30),transparent 65%),
@@ -35,9 +35,87 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
   background-image:radial-gradient(rgba(148,163,255,.13) 1px,transparent 1.4px);background-size:26px 26px;
   -webkit-mask-image:linear-gradient(180deg,rgba(0,0,0,.5),transparent 55%);mask-image:linear-gradient(180deg,rgba(0,0,0,.5),transparent 55%)}
 html[data-theme="light"] body::before{background-image:radial-gradient(rgba(38,48,110,.13) 1px,transparent 1.4px)}
-/* ---------- header ---------- */
-.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:14px 2px 12px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
-.topbar::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;background:linear-gradient(90deg,transparent,var(--border-strong),transparent)}
+/* ---------- header — Premium Aurora Glass + Smart Scroll ----------
+   The brand block (logo + name) is unchanged from the original design;
+   everything around it is the new system: fixed aurora-glass bar whose
+   transform is driven by the Smart Scroll engine in app.js (scroll-linked
+   hide/reveal with velocity-aware settle), an animated gradient border,
+   drifting light streaks and a few soft particles. All animation is
+   transform/opacity/background-position only (60fps-friendly) and the
+   global reduced-motion rules below switch it off. */
+#scrollProgress{position:fixed;top:0;left:0;right:0;height:3px;z-index:60;transform-origin:0 50%;transform:scaleX(0);
+  background:linear-gradient(90deg,var(--purple),var(--blue) 55%,var(--cyan));box-shadow:0 0 12px rgba(80,120,255,.55);pointer-events:none}
+html[dir="rtl"] #scrollProgress{transform-origin:100% 50%}
+.topbar{position:fixed;top:0;left:0;right:0;z-index:50;height:var(--header-h);display:flex;align-items:center;justify-content:space-between;
+  padding:calc(12px + env(safe-area-inset-top, 0px)) 18px 12px;overflow:hidden;isolation:isolate;
+  background:linear-gradient(115deg,rgba(124,108,255,.20),rgba(47,123,255,.10) 45%,rgba(34,211,238,.15)),var(--nav);
+  background-size:180% 180%,auto;animation:auroraShift 16s ease-in-out infinite alternate;
+  backdrop-filter:blur(18px) saturate(1.5);-webkit-backdrop-filter:blur(18px) saturate(1.5);
+  box-shadow:0 10px 30px rgba(2,4,16,.18);will-change:transform}
+body.scrolled .topbar{box-shadow:0 16px 38px rgba(2,4,16,.34)}
+.topbar::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background:linear-gradient(105deg,transparent 42%,rgba(255,255,255,.10) 50%,transparent 58%);
+  background-size:250% 100%;animation:streakMove 9s linear infinite}
+html[data-theme="light"] .topbar::before{opacity:.55}
+.topbar::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;opacity:.85;
+  background:linear-gradient(90deg,transparent,var(--purple),var(--cyan),var(--violet),transparent);
+  background-size:200% 100%;animation:borderFlow 7s linear infinite}
+@keyframes auroraShift{from{background-position:0% 40%,0 0}to{background-position:90% 60%,0 0}}
+@keyframes streakMove{from{background-position:130% 0}to{background-position:-130% 0}}
+@keyframes borderFlow{from{background-position:0 0}to{background-position:200% 0}}
+.topbar .particles{position:absolute;inset:0;z-index:-1;pointer-events:none}
+.topbar .particles i{position:absolute;width:4px;height:4px;border-radius:50%;background:radial-gradient(circle,#a5f3fc,rgba(34,211,238,0) 70%);opacity:.55;animation:particleFloat 7s ease-in-out infinite alternate}
+.topbar .particles i:nth-child(1){left:14%;top:16px;animation-duration:6s}
+.topbar .particles i:nth-child(2){left:34%;top:44px;animation-duration:8s;animation-delay:-2s;background:radial-gradient(circle,#ddd6fe,rgba(124,108,255,0) 70%)}
+.topbar .particles i:nth-child(3){left:52%;top:10px;animation-duration:7s;animation-delay:-4s}
+.topbar .particles i:nth-child(4){left:68%;top:40px;animation-duration:9s;animation-delay:-1s;background:radial-gradient(circle,#ddd6fe,rgba(124,108,255,0) 70%)}
+.topbar .particles i:nth-child(5){left:83%;top:18px;animation-duration:6.5s;animation-delay:-3s}
+.topbar .particles i:nth-child(6){left:93%;top:46px;animation-duration:8.5s;animation-delay:-5s;background:radial-gradient(circle,#a5f3fc,rgba(34,211,238,0) 70%)}
+@keyframes particleFloat{from{transform:translate3d(0,0,0);opacity:.25}to{transform:translate3d(6px,-7px,0);opacity:.65}}
+.top-actions{display:flex;align-items:center;gap:8px}
+body:not(.chat-open) #chatMenuBtn{display:none}
+/* premium theme button: moon in dark, sun in light, smooth morph */
+.theme-btn{position:relative;overflow:hidden;box-shadow:var(--glow)}
+.theme-btn .theme-ico{position:absolute;inset:0;display:grid;place-items:center;opacity:0;transition:opacity .35s var(--ease),transform .5s var(--ease);pointer-events:none}
+.theme-btn .theme-ico svg{width:20px;height:20px}
+.ico-moon{transform:rotate(-80deg) scale(.35)} .ico-sun{transform:rotate(80deg) scale(.35)}
+html[data-theme="dark"] .ico-moon{opacity:1;transform:none}
+html[data-theme="light"] .ico-sun{opacity:1;transform:none}
+html[data-theme="dark"] .theme-btn{color:#c7d2fe}
+html[data-theme="light"] .theme-btn{color:#b45309}
+/* chat ⋮ menu */
+.chat-menu{position:fixed;top:calc(var(--header-h) + 6px);right:12px;z-index:90;min-width:224px;padding:6px;border-radius:16px;
+  border:1px solid var(--border-strong);background:var(--nav);backdrop-filter:blur(22px) saturate(1.4);-webkit-backdrop-filter:blur(22px) saturate(1.4);
+  box-shadow:var(--shadow);transform-origin:top right;animation:menuIn .18s var(--ease)}
+html[dir="rtl"] .chat-menu{right:auto;left:12px;transform-origin:top left}
+@keyframes menuIn{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:none}}
+.chat-menu button{display:flex;align-items:center;gap:11px;width:100%;padding:12px 12px;border:0;border-radius:11px;background:transparent;color:var(--text);font:inherit;font-size:14px;font-weight:600;cursor:pointer;text-align:left}
+.chat-menu button:hover{background:var(--surface2)}
+.chat-menu button:active{transform:scale(.98)}
+.chat-menu button svg{width:19px;height:19px;fill:currentColor;flex:none}
+.chat-menu button.danger{color:#ff8fa3}
+/* overlays: global search / history sheet / confirm modal */
+[hidden]{display:none!important}
+.overlay{position:fixed;inset:0;z-index:95;display:flex;align-items:flex-start;justify-content:center;padding:calc(var(--header-h) + 10px) 14px 16px;
+  background:rgba(3,5,14,.55);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);animation:overlayIn .2s var(--ease)}
+.overlay.center{align-items:center}
+@keyframes overlayIn{from{opacity:0}to{opacity:1}}
+.overlay-panel{width:min(620px,100%);max-height:calc(100vh - var(--header-h) - 44px);overflow:auto;border:1px solid var(--border-strong);border-radius:22px;
+  background:var(--nav);backdrop-filter:blur(24px) saturate(1.4);-webkit-backdrop-filter:blur(24px) saturate(1.4);box-shadow:var(--shadow);padding:16px;animation:panelIn .24s var(--ease)}
+@keyframes panelIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.overlay-results{margin-top:4px}
+.confirm-panel{text-align:left}
+.confirm-panel h2{font-size:17px;margin-bottom:8px}
+.confirm-panel p{color:var(--muted);font-size:14px;line-height:1.6}
+.confirm-actions{display:flex;gap:10px;margin-top:18px}
+.confirm-actions .btn{flex:1;margin-top:0}
+.btn.danger{background:linear-gradient(120deg,#f43f5e,#ef4444);box-shadow:0 12px 26px rgba(244,63,94,.35)}
+.btn.ghosty{background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)}
+.conv-row{display:flex;gap:11px;align-items:center;width:100%;text-align:left;padding:13px 14px;border-radius:14px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;font:inherit;margin-bottom:9px}
+.conv-row:hover{border-color:var(--border-strong)}
+.conv-row .grow{flex:1;min-width:0}
+.conv-row h4{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conv-row p{font-size:12px;color:var(--muted);margin-top:2px}
 .brand{display:flex;align-items:center;gap:11px}
 .logo-mark{position:relative;display:grid;place-items:center;width:44px;height:44px;border-radius:14px;background:var(--surface);border:1px solid var(--border-strong);box-shadow:var(--glow)}
 .logo-mark::after{content:"";position:absolute;inset:-1px;border-radius:14px;padding:1px;background:var(--grad);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;opacity:.75}

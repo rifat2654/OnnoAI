@@ -11,15 +11,64 @@
 <body>
   <div class="bg-glow" aria-hidden="true"></div>
 
-  <header class="topbar">
+  <div id="scrollProgress" aria-hidden="true"></div>
+
+  <header class="topbar" id="topbar">
     <div class="brand">
       <span class="logo-mark" aria-hidden="true">
         <svg viewBox="0 0 48 48" width="30" height="30" fill="none"><defs><linearGradient id="lg" x1="0" y1="0" x2="48" y2="48"><stop stop-color="#7c6cff"/><stop offset=".55" stop-color="#2f7bff"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs><ellipse cx="24" cy="24" rx="21" ry="8.5" transform="rotate(-24 24 24)" stroke="url(#lg)" stroke-width="2.2"/><circle cx="24" cy="24" r="13" stroke="url(#lg)" stroke-width="3.6"/><circle cx="24" cy="24" r="4.6" fill="url(#lg)"/><circle cx="37.7" cy="12.5" r="2.7" fill="#22d3ee"/></svg>
       </span>
       <span class="brand-name">Onno <em>AI</em></span>
     </div>
-    <button id="themeQuick" class="icon-btn" aria-label="Toggle light or dark theme"></button>
+    <div class="top-actions">
+      <button id="searchQuick" class="icon-btn" aria-label="Search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2a8 8 0 1 0 4.9 14.3l5 5 1.5-1.5-5-5A8 8 0 0 0 10 2zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12z"/></svg>
+      </button>
+      <button id="chatMenuBtn" class="icon-btn" aria-label="Chat menu" aria-haspopup="menu" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg>
+      </button>
+      <button id="themeQuick" class="icon-btn theme-btn" aria-label="Toggle light or dark theme">
+        <span class="theme-ico ico-moon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.6 14.2A8.5 8.5 0 0 1 9.8 3.4a.6.6 0 0 0-.7-.8 10 10 0 1 0 12.3 12.3.6.6 0 0 0-.8-.7z"/></svg></span>
+        <span class="theme-ico ico-sun" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM11 2h2v3h-2zm0 17h2v3h-2zM2 11h3v2H2zm17 0h3v2h-3zM4.2 4.2l1.4-1.4 2.1 2.1-1.4 1.4zm12.1 12.1 1.4-1.4 2.1 2.1-1.4 1.4zm2.1-12.1 1.4 1.4-2.1 2.1-1.4-1.4zM6.3 17.7l1.4 1.4-2.1 2.1-1.4-1.4z"/></svg></span>
+      </button>
+    </div>
+    <span class="particles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
   </header>
+
+  <div id="chatMenu" class="chat-menu" role="menu" hidden>
+    <button data-menu="new" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg><span data-menu-label="new"></span></button>
+    <button data-menu="history" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 10 10h-2a8 8 0 1 1-2.3-5.6L20 8.6V3h-2v3.9l-2.5-2.5A10 10 0 0 0 12 2zm1 5h-2v6l5.2 3.1 1-1.7-4.2-2.5z"/></svg><span data-menu-label="history"></span></button>
+    <button data-menu="delete" role="menuitem" class="danger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l1 2h4v2H4V5h4zm-3 4h12l-1 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2z"/></svg><span data-menu-label="delete"></span></button>
+  </div>
+
+  <div id="searchOverlay" class="overlay" hidden>
+    <div class="overlay-panel">
+      <div class="section-title" style="margin-top:2px"><h2 id="searchTitle"></h2>
+        <button class="link-btn" id="searchClose"></button></div>
+      <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2a8 8 0 1 0 4.9 14.3l5 5 1.5-1.5-5-5A8 8 0 0 0 10 2zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12z"/></svg><input id="gq" type="search" autocomplete="off"></label>
+      <div id="searchResults" class="overlay-results"></div>
+    </div>
+  </div>
+
+  <div id="sheetOverlay" class="overlay" hidden>
+    <div class="overlay-panel">
+      <div class="section-title" style="margin-top:2px"><h2 id="sheetTitle"></h2>
+        <button class="link-btn" id="sheetClose"></button></div>
+      <div id="sheetBody" class="overlay-results"></div>
+    </div>
+  </div>
+
+  <div id="confirmModal" class="overlay center" hidden>
+    <div class="overlay-panel confirm-panel">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmText"></p>
+      <p class="form-msg err" id="confirmErr"></p>
+      <div class="confirm-actions">
+        <button class="btn ghosty" id="confirmCancel"></button>
+        <button class="btn danger" id="confirmOk"></button>
+      </div>
+    </div>
+  </div>
 
   <main id="app" tabindex="-1" aria-live="polite"></main>
 
