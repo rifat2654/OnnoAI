@@ -1,5 +1,5 @@
 'use strict';
-/* ONNO AI Mini App — real functional SPA. Data comes from /api/config and
+/* Onno AI Mini App — real functional SPA. Data comes from /api/config and
    verified Telegram auth (/api/auth/telegram). No fake stats or balances. */
 
 const tg = (window.Telegram && window.Telegram.WebApp) || null;
@@ -55,7 +55,7 @@ function loadingView() {
 }
 function errorView(msg) {
   $app.innerHTML = `<div class="state"><div class="big">${ICONS.empty}</div>
-    <h3>Something went wrong</h3><p>${esc(msg || 'Could not load ONNO AI. Check your connection and try again.')}</p>
+    <h3>Something went wrong</h3><p>${esc(msg || 'Could not load Onno AI. Check your connection and try again.')}</p>
     <button class="btn" id="retryBtn">Try again</button></div>`;
   document.getElementById('retryBtn').onclick = () => { haptic(); init(); };
 }
@@ -173,13 +173,13 @@ function authShell(inner) {
 function registerView(note) {
   state.view = 'register';
   if (!state.user) {
-    authShell(`<h1>Create your account</h1><p class="sub">Accounts are created inside Telegram, so your ONNO AI account stays linked to your verified Telegram identity.</p>
-      <p class="form-msg err">Please open ONNO AI from the Telegram bot first, then tap “Open ONNO AI App”.</p>
+    authShell(`<h1>Create your account</h1><p class="sub">Accounts are created inside Telegram, so your Onno AI account stays linked to your verified Telegram identity.</p>
+      <p class="form-msg err">Please open Onno AI from the Telegram bot first, then tap “Open ONNO AI App”.</p>
       <button class="btn" style="width:100%" onclick="location.reload()">Reload</button>`);
     return;
   }
   authShell(`
-    <h1>Welcome to ONNO AI ✨</h1>
+    <h1>Welcome to Onno AI ✨</h1>
     <p class="sub">Create your account to finish setting up. It will be linked to your Telegram — ${esc(displayName())}.</p>
     ${note ? `<p class="form-msg err">${esc(note)}</p>` : ''}
     <div class="field"><label for="rEmail">Gmail / Email</label><input id="rEmail" type="email" autocomplete="email" placeholder="you@gmail.com"></div>
@@ -213,7 +213,7 @@ function verifyView(email, note) {
     ${note ? `<p class="form-msg ok">${esc(note)}</p>` : ''}
     <div class="field"><label for="vCode">Verification code</label><input id="vCode" class="code-input" inputmode="numeric" maxlength="6" placeholder="••••••"></div>
     <p class="form-msg" id="vMsg"></p>
-    <button class="btn" id="vBtn" style="width:100%">Verify & enter ONNO AI</button>
+    <button class="btn" id="vBtn" style="width:100%">Verify & enter Onno AI</button>
     <div class="link-row"><button class="link-btn" id="vBack">← Back</button><button class="link-btn" id="vResend">Resend code</button></div>`);
   document.getElementById('vBack').onclick = () => registerView();
   document.getElementById('vResend').onclick = async () => {
@@ -237,7 +237,7 @@ function loginView(note) {
   state.view = 'login';
   authShell(`
     <h1>Welcome back 👋</h1>
-    <p class="sub">Log in with your ONNO AI email and password.</p>
+    <p class="sub">Log in with your Onno AI email and password.</p>
     ${note ? `<p class="form-msg err">${esc(note)}</p>` : ''}
     <div class="field"><label for="lEmail">Email</label><input id="lEmail" type="email" autocomplete="email" placeholder="you@gmail.com"></div>
     <div class="field"><label for="lPw">Password</label><input id="lPw" type="password" autocomplete="current-password" placeholder="••••••••"></div>
@@ -255,7 +255,7 @@ function loginView(note) {
       return formMsg(msg, data.error || 'Login failed.');
     }
     if (state.user && data.telegramId && data.telegramId !== state.user.telegram_id)
-      return formMsg(msg, 'This email belongs to a different Telegram account. Open ONNO AI from that Telegram account.');
+      return formMsg(msg, 'This email belongs to a different Telegram account. Open Onno AI from that Telegram account.');
     state.sessionToken = data.token; localStorage.setItem('onno-session', data.token);
     state.account = data.account;
     haptic(); navigate('account');
@@ -301,18 +301,18 @@ function homeView() {
   const secs = state.config.sections;
   const roleChip = state.user
     ? `<span class="chip"><span class="dot"></span>${state.isOwner ? 'Owner account' : 'Registered member'}</span>`
-    : `<span class="chip"><span class="dot"></span>ONNO AI member</span>`;
+    : `<span class="chip"><span class="dot"></span>Onno AI member</span>`;
   $app.innerHTML = `
     <section class="hero"><div class="profile">${avatarHtml()}
       <div><h1>Welcome, ${esc(displayName())} 👋</h1>
       <p class="sub">Your all-in-one AI platform — agents, automation, studio, market, books & academy.</p>
       ${roleChip}</div></div></section>
-    <div class="section-title"><h2>Explore ONNO AI</h2><span>${secs.length} sections</span></div>
+    <div class="section-title"><h2>Explore Onno AI</h2><span>${secs.length} sections</span></div>
     <div class="grid">${secs.map(cardHtml).join('')}</div>
     <div class="section-title"><h2>Need anything?</h2></div>
     <div class="quick">
       <button data-goto="help">${ICONS.help} Help & FAQ</button>
-      <button data-goto="about">${ICONS.info} About ONNO AI</button>
+      <button data-goto="about">${ICONS.info} About Onno AI</button>
     </div>`;
   bindCards($app);
   bindGoto($app);
@@ -347,7 +347,7 @@ function accountView() {
   }
   if (!state.user) {
     $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>My Account</h2></div>` +
-      emptyState('Open from Telegram', 'Your account appears when you open ONNO AI from the Telegram bot, so we can verify it is really you.') +
+      emptyState('Open from Telegram', 'Your account appears when you open Onno AI from the Telegram bot, so we can verify it is really you.') +
       `<button class="btn" id="toLogin" style="width:100%">Log in with email</button>`;
     document.getElementById('toLogin').onclick = () => loginView();
     return;
@@ -357,7 +357,7 @@ function accountView() {
   $app.innerHTML = `
     <section class="hero"><div class="profile">${avatarHtml()}
       <div><h1>${esc(u.first_name)}${u.last_name ? ' ' + esc(u.last_name) : ''}</h1>
-      <p class="sub">${u.username ? '@' + esc(u.username) : 'ONNO AI member'}</p>
+      <p class="sub">${u.username ? '@' + esc(u.username) : 'Onno AI member'}</p>
       <span class="chip"><span class="dot"></span>${state.isOwner ? 'Owner' : 'Customer'} • Registered</span></div></div></section>
     <div class="section-title"><h2>Account details</h2></div>
     <div class="list">
@@ -383,7 +383,7 @@ function accountView() {
       <p class="form-msg" id="cMsg"></p>
       <button class="btn" id="cSave" style="width:100%">Change password</button>
     </div>` : `
-    <button class="btn" id="toRegister" style="width:100%;margin-top:16px">Create your ONNO AI account</button>`}`;
+    <button class="btn" id="toRegister" style="width:100%;margin-top:16px">Create your Onno AI account</button>`}`;
   if (acc) {
     document.getElementById('pSave').onclick = async () => {
       const msg = document.getElementById('pMsg');
@@ -420,9 +420,9 @@ function settingsView() {
     <p style="color:var(--muted);font-size:13px;margin:18px 2px 8px">Support</p>
     <div class="quick" style="margin-top:0">
       <button data-goto="help">${ICONS.help} Help & FAQ</button>
-      <button data-goto="about">${ICONS.info} About ONNO AI</button>
+      <button data-goto="about">${ICONS.info} About Onno AI</button>
     </div>
-    <p style="text-align:center;color:var(--muted);font-size:12px;margin-top:22px">ONNO AI • Version ${esc(state.config.appVersion || '')} • Foundation</p>`;
+    <p style="text-align:center;color:var(--muted);font-size:12px;margin-top:22px">Onno AI • Version ${esc(state.config.appVersion || '')} • Foundation</p>`;
   $app.querySelectorAll('[data-theme]').forEach((b) => b.addEventListener('click', () => { settings.theme = b.dataset.theme; saveSettings(); applyTheme(); settingsView(); haptic('select'); }));
   const bindSwitch = (id, key) => { const el = document.getElementById(id); el.addEventListener('click', () => { settings[key] = !settings[key]; saveSettings(); el.setAttribute('aria-checked', settings[key]); applyTheme(); haptic('select'); }); };
   bindSwitch('swHaptics', 'haptics'); bindSwitch('swMotion', 'reduceMotion');
@@ -430,9 +430,9 @@ function settingsView() {
 }
 function helpView() {
   const faq = [
-    ['What is ONNO AI?', 'ONNO AI is an all-in-one AI platform inside Telegram: AI agents, automations, a content studio, a digital market, books and an academy — launching step by step.'],
+    ['What is Onno AI?', 'Onno AI is an all-in-one AI platform inside Telegram: AI agents, automations, a content studio, a digital market, books and an academy — launching step by step.'],
     ['Why does everything say Coming Soon?', 'The foundation is live first so your account and the platform are ready. Each section will open one by one, and launches will be announced in the bot.'],
-    ['How do I open the Mini App?', 'In the ONNO AI bot, tap the “Open ONNO AI App” button in the menu, or the menu button beside the message box.'],
+    ['How do I open the Mini App?', 'In the Onno AI bot, tap the “Open ONNO AI App” button in the menu, or the menu button beside the message box.'],
     ['Is my account free?', 'Yes. Registration is free, and this foundation has no payments or sales.'],
     ['How do I change the theme?', 'Go to Settings and choose Auto, Dark or Light. Auto follows your Telegram theme.'],
   ];
@@ -442,8 +442,8 @@ function helpView() {
 function aboutView() {
   $app.innerHTML = `
     <div class="detail-hero"><span class="tile" style="background:var(--grad)">${ICONS.info}</span>
-      <h1>About ONNO AI</h1>
-      <p>ONNO AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.</p></div>
+      <h1>About Onno AI</h1>
+      <p>Onno AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.</p></div>
     <div class="section-title"><h2>What is coming</h2></div>
     <ul class="feat">${state.config.sections.map((s) => `<li>${ICONS.check}<span><b>${esc(s.title)}</b> — ${esc(s.tagline)}</span></li>`).join('')}</ul>
     <p style="text-align:center;color:var(--muted);font-size:12px;margin-top:16px">Version ${esc(state.config.appVersion || '')} • Foundation release</p>`;
@@ -507,7 +507,7 @@ async function init() {
         else { localStorage.removeItem('onno-session'); state.sessionToken = null; }
       } catch { /* stay guest */ }
     }
-    // First-entry gate: a verified Telegram user without an ONNO AI account
+    // First-entry gate: a verified Telegram user without an Onno AI account
     // creates one first; an unverified account finishes email verification.
     if (state.user && !state.account) return registerView();
     if (state.user && state.account && !state.account.emailVerified) return verifyView(state.account.email);

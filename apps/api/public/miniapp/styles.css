@@ -41,7 +41,7 @@ html[data-theme="light"] body::before{background-image:radial-gradient(rgba(38,4
 .brand{display:flex;align-items:center;gap:11px}
 .logo-mark{position:relative;display:grid;place-items:center;width:44px;height:44px;border-radius:14px;background:var(--surface);border:1px solid var(--border-strong);box-shadow:var(--glow)}
 .logo-mark::after{content:"";position:absolute;inset:-1px;border-radius:14px;padding:1px;background:var(--grad);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;opacity:.75}
-.brand-name{font-size:20.5px;font-weight:800;letter-spacing:1.2px}
+.brand-name{font-size:20.5px;font-weight:800;letter-spacing:.2px}
 .brand-name em{font-style:normal;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 .icon-btn{width:41px;height:41px;border-radius:13px;border:1px solid var(--border);background:var(--surface);color:var(--text);display:grid;place-items:center;cursor:pointer;transition:transform .18s var(--ease),border-color .18s,box-shadow .18s;backdrop-filter:blur(10px)}
 .icon-btn:hover{border-color:var(--border-strong);box-shadow:var(--glow)}
