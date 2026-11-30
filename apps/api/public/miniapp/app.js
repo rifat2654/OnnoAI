@@ -422,12 +422,30 @@ function agentsView() {
         : emptyState(t('noAgentsTitle'), t('noAgentsText'))}`;
   } else {
     const mine = state.myAgents || [];
-    body = mine.length ? `<div class="grid">${mine.map((a) => `
-        <button class="card" data-agent="${a.id}" style="text-align:left">
-          <span class="agent-icon" style="width:52px;height:52px;font-size:27px;border-radius:14px">${esc(a.icon)}</span>
-          <h3 style="margin-top:10px">${esc(a.name)}</h3><p>${esc(a.description.slice(0, 70))}${a.description.length > 70 ? '…' : ''}</p>
-          <span class="badge">${a.visibility === 'public' ? esc(a.approval).toUpperCase() : 'PRIVATE'}</span></button>`).join('')}</div>`
-      : emptyState(t('myAgents'), t('noMyAgentsText'));
+    const statusLabel = (a) => a.visibility === 'private' ? t('statusPrivate')
+      : a.approval === 'pending' ? t('statusPending') : a.approval === 'rejected' ? t('statusRejected') : t('statusPublic');
+    body = `
+      <div style="display:flex;gap:9px;margin-bottom:14px">
+        <button class="btn" id="createAgentBtn" style="flex:1">＋ ${t('createAgentBtn')}</button>
+        <button class="btn" id="templatesBtn" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('templatesBtn')}</button>
+      </div>
+      ${mine.length ? mine.map((a) => `
+      <div class="prod" style="cursor:default">
+        <span class="agent-icon" style="width:52px;height:52px;font-size:27px;border-radius:14px">${esc(a.icon)}</span>
+        <div class="info"><h3>${esc(a.name)}</h3><p>${esc(a.description || '')}</p>
+          <p style="margin-top:5px"><span class="badge">${statusLabel(a)}</span> <span class="badge">${esc(a.category).toUpperCase()}</span></p>
+          <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px">
+            <button class="chip" data-mchat="${a.id}" style="cursor:pointer">${t('chatBtn')}</button>
+            <button class="chip" data-medit="${a.id}" style="cursor:pointer">${t('editBtn')}</button>
+            ${a.visibility === 'private' || a.approval === 'rejected'
+              ? `<button class="chip" data-msubmit="${a.id}" style="cursor:pointer">${t('submitPublicBtn')}</button>`
+              : `<button class="chip" data-mwithdraw="${a.id}" style="cursor:pointer">${t('withdrawBtn')}</button>`}
+            <button class="chip" data-mdelete="${a.id}" style="cursor:pointer;color:#ff8fa3">${t('deleteBtn')}</button>
+          </div>
+          <p class="form-msg" id="mm${a.id}"></p>
+        </div>
+      </div>`).join('')
+      : emptyState(t('myAgents'), t('noMyAgentsText'))}`;
   }
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>${esc(meta.title)}</h2><span>${(state.agents || []).length}</span></div>
@@ -441,6 +459,88 @@ function agentsView() {
   const input = document.getElementById('aq');
   if (input) input.addEventListener('input', () => { state.agentQuery = input.value; const pos = input.selectionStart; agentsView(); const n = document.getElementById('aq'); n.focus(); n.setSelectionRange(pos, pos); });
   $app.querySelectorAll('[data-agent]').forEach((el) => el.addEventListener('click', () => { haptic(); agentDetail(Number(el.dataset.agent)); }));
+  const cab = document.getElementById('createAgentBtn');
+  if (cab) cab.onclick = () => { haptic(); builderView(null, null); };
+  const tb = document.getElementById('templatesBtn');
+  if (tb) tb.onclick = () => { haptic(); templatesView(); };
+  const mine = state.myAgents || [];
+  const refreshMine = async () => { await openAgents(); state.agentTab = 'mine'; agentsView(); };
+  $app.querySelectorAll('[data-mchat]').forEach((b) => b.addEventListener('click', () => { const a = mine.find((x) => x.id === Number(b.dataset.mchat)); if (a) { haptic(); agentChat(a); } }));
+  $app.querySelectorAll('[data-medit]').forEach((b) => b.addEventListener('click', () => { const a = mine.find((x) => x.id === Number(b.dataset.medit)); if (a) { haptic(); builderView(a, null); } }));
+  $app.querySelectorAll('[data-msubmit]').forEach((b) => b.addEventListener('click', async () => {
+    const id = Number(b.dataset.msubmit);
+    const { ok, data } = await apiSend(`/api/me/agents/${id}/submit`, 'POST', {});
+    const m = document.getElementById('mm' + id);
+    if (ok) { if (m) formMsg(m, t('submittedMsg'), true); await refreshMine(); }
+    else if (m) formMsg(m, et(data.error) || t('couldNotSaveAgent'));
+  }));
+  $app.querySelectorAll('[data-mwithdraw]').forEach((b) => b.addEventListener('click', async () => {
+    const id = Number(b.dataset.mwithdraw);
+    const { ok } = await apiSend(`/api/me/agents/${id}/withdraw`, 'POST', {});
+    if (ok) await refreshMine();
+  }));
+  $app.querySelectorAll('[data-mdelete]').forEach((b) => b.addEventListener('click', async () => {
+    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = t('tapAgain'); return; }
+    const { ok } = await apiSend(`/api/me/agents/${Number(b.dataset.mdelete)}`, 'DELETE', {});
+    if (ok) await refreshMine();
+  }));
+}
+
+/* ---------- Agent Builder + Templates (Phase 3) ---------- */
+function builderView(existing, prefill) {
+  state.view = 'builder';
+  const v = existing || prefill || {};
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => { state.view = 'agents'; state.agentTab = 'mine'; agentsView(); }); }
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>${existing ? t('editAgentTitle') : t('createAgentTitle')}</h2></div>
+    <p class="sub" style="margin:0 2px 14px">${t('builderIntro')}</p>
+    <div class="field"><label for="bName">${t('fieldName')} *</label><input id="bName" maxlength="80" value="${esc(v.name || '')}"></div>
+    <div class="row2">
+      <div class="field"><label for="bIcon">${t('fieldIcon')}</label><input id="bIcon" maxlength="8" value="${esc(v.icon || '🤖')}"></div>
+      <div class="field"><label for="bCategory">${t('fieldCategory')}</label><input id="bCategory" maxlength="40" value="${esc(v.category || '')}"></div>
+    </div>
+    <div class="field"><label for="bDesc">${t('fieldDesc')}</label><textarea id="bDesc" maxlength="500" rows="2">${esc(v.description || '')}</textarea></div>
+    <div class="field"><label for="bPrompt">${t('fieldPrompt')} *</label><textarea id="bPrompt" maxlength="8000" rows="7">${esc(v.systemPrompt || v.system_prompt || '')}</textarea>
+    <p class="sub" style="margin:6px 2px 0">${t('promptHint')}</p></div>
+    <button class="btn" id="bSave" style="width:100%">${t('saveAgentBtn')}</button>
+    <p class="form-msg" id="bMsg"></p>
+    <button class="btn" id="bBack" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:10px">${t('backToAgents')}</button>`;
+  document.getElementById('bBack').onclick = () => { state.view = 'agents'; state.agentTab = 'mine'; agentsView(); };
+  document.getElementById('bSave').onclick = async () => {
+    const body = { name: document.getElementById('bName').value, icon: document.getElementById('bIcon').value,
+      category: document.getElementById('bCategory').value, description: document.getElementById('bDesc').value,
+      systemPrompt: document.getElementById('bPrompt').value };
+    const m = document.getElementById('bMsg');
+    const { ok, data } = existing
+      ? await apiSend(`/api/me/agents/${existing.id}`, 'PUT', body)
+      : await apiSend('/api/me/agents', 'POST', body);
+    if (!ok) { formMsg(m, et(data.error) || t('couldNotSaveAgent')); return; }
+    haptic('success');
+    await openAgents(); state.agentTab = 'mine'; agentsView();
+  };
+  window.scrollTo({ top: 0 });
+}
+async function templatesView() {
+  state.view = 'templates';
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => { state.view = 'agents'; state.agentTab = 'mine'; agentsView(); }); }
+  $app.innerHTML = `<div class="skel" style="height:200px"></div>`;
+  let templates = [];
+  try { const r = await fetch('/api/agent-templates'); if (r.ok) templates = (await r.json()).templates || []; } catch {}
+  if (state.view !== 'templates') return;
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>${t('templatesTitle')}</h2><span>${templates.length}</span></div>
+    <p class="sub" style="margin:0 2px 14px">${t('templatesIntro')}</p>
+    <div class="grid">${templates.map((tp, i) => `
+      <button class="card" data-tpl="${i}" style="text-align:left">
+        <span class="agent-icon" style="width:52px;height:52px;font-size:27px;border-radius:14px">${esc(tp.icon)}</span>
+        <h3 style="margin-top:10px">${esc(tp.name)}</h3><p>${esc(tp.description)}</p>
+        <span class="badge">${esc(tp.category).toUpperCase()}</span></button>`).join('')}</div>`;
+  $app.querySelectorAll('[data-tpl]').forEach((el) => el.addEventListener('click', () => {
+    const tp = templates[Number(el.dataset.tpl)];
+    haptic();
+    builderView(null, { name: tp.name, icon: tp.icon, category: tp.category, description: tp.description, systemPrompt: tp.systemPrompt });
+  }));
+  window.scrollTo({ top: 0 });
 }
 async function agentDetail(id) {
   let a = [...(state.agents || []), ...(state.myAgents || [])].find((x) => x.id === id);

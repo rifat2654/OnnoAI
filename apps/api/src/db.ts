@@ -335,6 +335,23 @@ export function listAgentsByOwner(db: Db, ownerUserId: number): Agent[] {
   return db.prepare('SELECT * FROM agents WHERE owner_user_id = ? ORDER BY updated_at DESC')
     .all(ownerUserId) as unknown as Agent[];
 }
+/** Sensible abuse cap for user-built agents (Phase 4 wires plan-based limits). */
+export const MAX_USER_AGENTS = 20;
+export function countAgentsByOwner(db: Db, ownerUserId: number): number {
+  const row = db.prepare('SELECT COUNT(*) AS c FROM agents WHERE owner_user_id = ?').get(ownerUserId) as unknown as { c: number };
+  return row.c;
+}
+export function setAgentPublication(db: Db, id: number, visibility: 'private' | 'public', approval: Agent['approval']): Agent | undefined {
+  db.prepare(`UPDATE agents SET visibility = ?, approval = ?, updated_at = datetime('now') WHERE id = ?`).run(visibility, approval, id);
+  return getAgent(db, id);
+}
+export interface AgentSubmission extends Agent { owner_name: string | null; owner_username: string | null }
+export function listPendingSubmissions(db: Db): AgentSubmission[] {
+  return db.prepare(`SELECT a.*, u.first_name AS owner_name, u.username AS owner_username
+    FROM agents a LEFT JOIN users u ON u.id = a.owner_user_id
+    WHERE a.owner_user_id IS NOT NULL AND a.visibility = 'public' AND a.approval = 'pending'
+    ORDER BY a.updated_at ASC`).all() as unknown as AgentSubmission[];
+}
 /** Who may open/chat with an agent: anyone for public+approved+published;
  *  the creator for their own; official agents are owner_user_id NULL. */
 export function canAccessAgent(a: Agent, userId: number | null): boolean {

@@ -111,6 +111,13 @@ textarea{min-height:84px;resize:vertical}
       <p class="msg" id="agMsg"></p>
     </div>
 
+    <div class="card">
+      <h2>🛂 Agent approval queue</h2>
+      <p class="sub">User agents submitted for public listing. Approve = appears in the public catalog for everyone. Reject = stays out (the creator can edit and resubmit). You can also Hide any published agent from the list below at any time.</p>
+      <div id="subList"></div>
+      <p class="sub" id="subEmpty">No agents are waiting for approval.</p>
+    </div>
+
     <h2>🤖 Your agents</h2>
     <div id="agList"></div>
     <p class="sub" id="agEmpty">No agents yet. Create your first official agent above — it stays a draft until you publish it. (User-created agents appear in the Mini App under My Agents; public publishing needs your approval — moderation arrives with the Builder phase.)</p>
@@ -281,6 +288,7 @@ async function loadAgents() {
       ? 'AI status: ✅ connected (Gemini) — agents can reply in chat.'
       : 'AI status: ⚠️ NOT connected — add GEMINI_API_KEY in Railway Variables so agents can reply. Until then the Mini App honestly shows "AI is not connected yet".';
     renderAgents();
+    loadSubmissions();
   } catch { $('agAiState').textContent = 'AI status: could not load agents.'; }
 }
 function renderAgents() {
@@ -328,6 +336,28 @@ $('agSave').addEventListener('click', async () => {
     resetAgentForm(); loadAgents();
   } catch (e) { $('agMsg').textContent = '❌ ' + (e.message || 'Could not save the agent.'); $('agMsg').className = 'msg err'; }
 });
+async function loadSubmissions() {
+  try {
+    const d = await api('/api/owner/agent-submissions', { headers: headers() });
+    const subs = d.submissions || [];
+    $('subEmpty').style.display = subs.length ? 'none' : '';
+    $('subList').innerHTML = subs.map((a) => `
+      <div class="card" style="margin-top:10px">
+        <span class="pill draft">⏳ Pending approval</span> <span class="pill">${esc(a.category)}</span>
+        <h3 style="margin-top:8px">${esc(a.icon)} ${esc(a.name)}</h3>
+        <p class="sub">By ${esc(a.ownerName || 'a user')}${a.ownerUsername ? ' (@' + esc(a.ownerUsername) + ')' : ''} — ${esc(a.description || '')}</p>
+        <p class="sub" style="white-space:pre-wrap;margin-top:8px"><b>Instructions:</b> ${esc((a.systemPrompt || '').slice(0, 400))}${(a.systemPrompt || '').length > 400 ? '…' : ''}</p>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button class="btn ghost" onclick="subAct('approve', ${a.id})">✅ Approve & publish</button>
+          <button class="btn ghost" onclick="subAct('reject', ${a.id})">❌ Reject</button>
+        </div>
+      </div>`).join('');
+  } catch { /* queue is best-effort UI; the agents list below still loads */ }
+}
+async function subAct(kind, id) {
+  try { await api(`/api/owner/agents/${id}/${kind}`, { method: 'POST', headers: headers() }); loadAgents(); }
+  catch (e) { alert(e.message || 'Action failed'); }
+}
 async function agentAct(kind, id) {
   try {
     if (kind === 'delete') {
