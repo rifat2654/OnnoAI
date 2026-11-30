@@ -71,7 +71,7 @@ textarea{min-height:84px;resize:vertical}
       <input type="hidden" id="fId">
       <label>Product name *</label><input id="fTitle" maxlength="200" placeholder="e.g. My eBook name">
       <div class="row">
-        <div><label>Section *</label><select id="fSection"><option value="market">🛒 ONNO Market</option><option value="books">📚 ONNO Books</option></select></div>
+        <div><label>Section *</label><select id="fSection"><option value="market">🛒 Onno Market</option><option value="books">📚 Onno Books</option></select></div>
         <div><label>Category *</label><select id="fCategory"></select></div>
       </div>
       <label>Description</label><textarea id="fDesc" placeholder="What is this product? What will the buyer get?"></textarea>
@@ -233,7 +233,7 @@ $('cancelEditBtn').addEventListener('click', resetForm);
 function showPreview(p) {
   $('previewBox').innerHTML = `
     ${p.hasCover ? `<img id="pvImg" alt="">` : ''}
-    <div class="body"><span class="pill draft">${p.section === 'books' ? '📚 ONNO BOOKS' : '🛒 ONNO MARKET'} • ${esc(p.category)}</span>
+    <div class="body"><span class="pill draft">${p.section === 'books' ? '📚 Onno Books' : '🛒 Onno Market'} • ${esc(p.category)}</span>
     <h3 style="margin-top:10px">${esc(p.title)}</h3><p>${esc(p.description || '')}</p>
     <p style="margin-top:10px">${priceHtml(p)}</p>
     <button class="buy">${p.isFree ? 'Download Free' : 'Buy Now'}</button>

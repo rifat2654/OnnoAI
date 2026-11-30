@@ -3,6 +3,7 @@ import request from 'supertest';
 import { openDb, registerUser, countUsers, type Db } from '../db.js';
 import { SECTIONS } from '../sections.js';
 import { createApp } from '../app.js';
+import { BTN, mainKeyboard } from '../bot.js';
 import { verifyInitData } from '../telegramVerify.js';
 import { createHmac } from 'node:crypto';
 
@@ -14,6 +15,19 @@ describe('ONNO AI foundation', () => {
     expect(SECTIONS).toHaveLength(6);
     expect(SECTIONS.map(s => s.title)).toEqual(['Onno Agents','Onno Flow','Onno Studio','Onno Market','Onno Books','Onno Academy']);
     expect(SECTIONS.every(s => s.status === 'coming_soon')).toBe(true);
+  });
+
+  it('bot keyboard labels match the section config exactly (button routing stays intact)', () => {
+    // The bot routes presses by matching BTN text, and LABEL_TO_SECTION derives
+    // from BTN — so BTN must equal "<emoji> <title>" from the shared config.
+    for (const s of SECTIONS) {
+      expect((BTN as any)[s.id]).toBe(`${s.emoji} ${s.title}`);
+    }
+    expect(BTN.about).toBe('ℹ️ About Onno AI');
+    const texts = (mainKeyboard() as any).keyboard.flat().map((b: any) => b.text);
+    for (const s of SECTIONS) expect(texts).toContain(`${s.emoji} ${s.title}`);
+    expect(texts).toContain('ℹ️ About Onno AI');
+    expect(texts).not.toContain('🎬 ONNO Studio');
   });
 
   it('registers a customer and is idempotent', () => {
