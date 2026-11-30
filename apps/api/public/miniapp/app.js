@@ -110,13 +110,15 @@ function cardHtml(s) {
   return `<button class="card" data-section="${s.id}" aria-label="${esc(s.title)}">
     <span class="tile ${TILE[s.id]}">${ICONS[s.id]}</span>
     <h3>${esc(s.title)}</h3><p>${esc(L.tagline)}</p>
-    <span class="badge">${t('comingSoon')}</span></button>`;
+    <span class="badge">${s.status === 'live' ? t('badgeLive') : t('comingSoon')}</span></button>`;
 }
 function bindCards(root) {
   root.querySelectorAll('[data-section]').forEach((el) => el.addEventListener('click', () => {
     haptic();
     const id = el.dataset.section;
-    if (id === 'market' || id === 'books') openShop(id); else openSection(id);
+    if (id === 'market' || id === 'books') openShop(id);
+    else if (id === 'agents') openAgents();
+    else openSection(id);
   }));
 }
 function priceText(p) {
@@ -377,6 +379,146 @@ async function apiSend(path, method, body) {
   if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
   const r = await fetch(path, { method, headers, body: JSON.stringify({ initData: tg ? tg.initData : '', ...(body || {}) }) });
   return { ok: r.ok, data: await r.json().catch(() => ({})) };
+}
+
+
+/* ---------- Onno Agents: catalog, my agents, chat ---------- */
+async function openAgents() {
+  state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home';
+  state.view = 'agents'; state.agents = null; state.myAgents = null; state.agentTab = state.agentTab || 'explore';
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('is-active'));
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView)); }
+  $app.innerHTML = `<div class="skel" style="height:46px;margin-bottom:12px"></div><div class="grid">${'<div class="skel" style="height:170px"></div>'.repeat(4)}</div>`;
+  window.scrollTo({ top: 0 });
+  try {
+    const r = await fetch('/api/agents');
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    state.agents = d.agents; state.aiConfigured = !!d.aiConfigured;
+  } catch { state.agents = []; $app.innerHTML = ''; errorView(t('couldNotLoadAgents')); return; }
+  if (state.user || state.sessionToken) {
+    try { const d = await apiGet('/api/me/agents'); if (d.ok) { state.myAgents = d.data.agents; } } catch { state.myAgents = []; }
+  }
+  agentsView();
+}
+function agentsView() {
+  const meta = state.config.sections.find((x) => x.id === 'agents');
+  const tab = state.agentTab;
+  let body = '';
+  if (tab === 'explore') {
+    const all = state.agents || [];
+    const cats = ['All', ...new Set(all.map((a) => a.category))];
+    const q = (state.agentQuery || '').trim().toLowerCase();
+    const items = all.filter((a) => (state.agentCategory || 'All') === 'All' || a.category === state.agentCategory)
+      .filter((a) => !q || (a.name + ' ' + a.description + ' ' + a.category).toLowerCase().includes(q));
+    body = `
+      <label class="search">${ICONS.search}<input id="aq" type="search" placeholder="${t('searchAgents')}" value="${esc(state.agentQuery || '')}" aria-label="${t('searchAgents')}"></label>
+      <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:14px">${cats.map((c) => `<button data-acat="${esc(c)}" class="chip" style="cursor:pointer;${(state.agentCategory || 'All') === c ? 'background:var(--grad);color:#fff;border-color:transparent' : ''}">${esc(c === 'All' ? t('all') : c)}</button>`).join('')}</div>
+      ${items.length ? `<div class="grid">${items.map((a) => `
+        <button class="card" data-agent="${a.id}" style="text-align:left">
+          <span class="agent-icon" style="width:52px;height:52px;font-size:27px;border-radius:14px">${esc(a.icon)}</span>
+          <h3 style="margin-top:10px">${esc(a.name)}</h3><p>${esc(a.description.slice(0, 70))}${a.description.length > 70 ? '…' : ''}</p>
+          <span class="badge">${esc(a.category).toUpperCase()}</span></button>`).join('')}</div>`
+        : emptyState(t('noAgentsTitle'), t('noAgentsText'))}`;
+  } else {
+    const mine = state.myAgents || [];
+    body = mine.length ? `<div class="grid">${mine.map((a) => `
+        <button class="card" data-agent="${a.id}" style="text-align:left">
+          <span class="agent-icon" style="width:52px;height:52px;font-size:27px;border-radius:14px">${esc(a.icon)}</span>
+          <h3 style="margin-top:10px">${esc(a.name)}</h3><p>${esc(a.description.slice(0, 70))}${a.description.length > 70 ? '…' : ''}</p>
+          <span class="badge">${a.visibility === 'public' ? esc(a.approval).toUpperCase() : 'PRIVATE'}</span></button>`).join('')}</div>`
+      : emptyState(t('myAgents'), t('noMyAgentsText'));
+  }
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>${esc(meta.title)}</h2><span>${(state.agents || []).length}</span></div>
+    <div class="seg" role="group" style="margin-bottom:14px">
+      <button data-atab="explore" aria-pressed="${tab === 'explore'}">${t('exploreAgents')}</button>
+      <button data-atab="mine" aria-pressed="${tab === 'mine'}">${t('myAgents')}</button>
+    </div>
+    ${body}`;
+  $app.querySelectorAll('[data-atab]').forEach((b) => b.addEventListener('click', () => { state.agentTab = b.dataset.atab; haptic('select'); agentsView(); }));
+  $app.querySelectorAll('[data-acat]').forEach((b) => b.addEventListener('click', () => { state.agentCategory = b.dataset.acat; haptic('select'); agentsView(); }));
+  const input = document.getElementById('aq');
+  if (input) input.addEventListener('input', () => { state.agentQuery = input.value; const pos = input.selectionStart; agentsView(); const n = document.getElementById('aq'); n.focus(); n.setSelectionRange(pos, pos); });
+  $app.querySelectorAll('[data-agent]').forEach((el) => el.addEventListener('click', () => { haptic(); agentDetail(Number(el.dataset.agent)); }));
+}
+async function agentDetail(id) {
+  let a = [...(state.agents || []), ...(state.myAgents || [])].find((x) => x.id === id);
+  if (!a) { try { const r = await fetch('/api/agents/' + id, { headers: tg ? { 'x-init-data': tg.initData } : {} }); if (r.ok) { const d = await r.json(); a = d.agent; state.aiConfigured = !!d.aiConfigured; } } catch {} }
+  if (!a) return errorView(t('couldNotLoadAgents'));
+  state.view = 'agentDetail';
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => { state.view = 'agents'; agentsView(); }); }
+  $app.innerHTML = `
+    <div class="detail-hero"><span class="agent-icon" style="margin:0 auto">${esc(a.icon)}</span>
+      <h1 style="margin-top:10px">${esc(a.name)}</h1><span class="badge">${esc(a.category).toUpperCase()}</span>
+      <p>${esc(a.description || '')}</p></div>
+    ${state.aiConfigured
+      ? `<button class="btn" id="startChatBtn" style="width:100%">${t('startChat')}</button>`
+      : `<div class="state" style="padding:18px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}
+    <button class="btn" id="backAgents" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:12px">${t('backToAgents')}</button>`;
+  const sc = document.getElementById('startChatBtn');
+  if (sc) sc.onclick = () => { haptic(); agentChat(a); };
+  document.getElementById('backAgents').onclick = () => { haptic(); state.view = 'agents'; agentsView(); };
+  window.scrollTo({ top: 0 });
+}
+async function agentChat(a) {
+  state.view = 'chat'; state.chatAgent = a; state.chatMessages = null;
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => agentDetail(a.id)); }
+  $app.innerHTML = `<div class="skel" style="height:60px;margin-bottom:12px"></div><div class="skel" style="height:200px"></div>`;
+  const { ok, data } = await apiGet(`/api/agents/${a.id}/messages`);
+  if (state.view !== 'chat') return;
+  if (!ok) { $app.innerHTML = ''; return errorView(t('couldNotLoadChat')); }
+  state.chatMessages = data.messages; state.aiConfigured = !!data.aiConfigured;
+  chatView();
+}
+function chatView() {
+  const a = state.chatAgent;
+  const msgs = state.chatMessages || [];
+  $app.innerHTML = `
+    <div style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
+      <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
+      <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
+      ${msgs.length ? `<button class="link-btn" id="clearChat" style="color:#ff8fa3">${t('clearChat')}</button>` : ''}
+    </div>
+    ${msgs.length
+      ? `<div class="chat-list">${msgs.map((m) => `<div class="bubble ${m.role === 'user' ? 'me' : 'them'}">${esc(m.content)}</div>`).join('')}</div>`
+      : emptyState(t('chatEmptyTitle'), t('chatEmptyText'))}
+    ${state.aiConfigured
+      ? `<div class="chat-bar"><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off"><button class="btn" id="chatSend" style="padding:12px 18px">${t('sendBtn')}</button></div>
+         <p class="form-msg" id="chatMsg"></p>`
+      : `<div class="state" style="padding:16px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}`;
+  window.scrollTo({ top: document.body.scrollHeight });
+  const send = async () => {
+    const input = document.getElementById('chatInput');
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    state.chatMessages.push({ role: 'user', content: text });
+    state.chatMessages.push({ role: 'assistant', content: t('thinking'), thinking: true });
+    chatView();
+    const { ok, data } = await apiSend(`/api/agents/${a.id}/chat`, 'POST', { message: text });
+    state.chatMessages = state.chatMessages.filter((m) => !m.thinking);
+    if (!ok) {
+      state.chatMessages.pop(); // remove the optimistic user bubble — nothing was stored
+      chatView();
+      const msg = document.getElementById('chatMsg');
+      if (msg) formMsg(msg, data.code === 'AI_NOT_CONNECTED' ? t('aiNotConnectedText') : (et(data.error) || t('couldNotSend')));
+      return;
+    }
+    state.chatMessages.push({ role: 'assistant', content: data.reply });
+    chatView();
+  };
+  const sendBtn = document.getElementById('chatSend');
+  if (sendBtn) sendBtn.onclick = send;
+  const input = document.getElementById('chatInput');
+  if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+  const clear = document.getElementById('clearChat');
+  if (clear) clear.onclick = async () => {
+    if (clear.dataset.armed !== '1') { clear.dataset.armed = '1'; clear.textContent = t('tapAgain'); return; }
+    await apiSend(`/api/agents/${a.id}/messages`, 'DELETE', {});
+    state.chatMessages = [];
+    chatView();
+  };
 }
 
 function accountView() {

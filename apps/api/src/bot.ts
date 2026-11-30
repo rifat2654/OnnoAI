@@ -1,7 +1,7 @@
 import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { config, isOwner } from './config.js';
 import { SECTIONS, getSection } from './sections.js';
-import { registerUser, getUser, countUsers, countPublished, type Db } from './db.js';
+import { registerUser, getUser, countUsers, countPublished, countPublishedAgents, type Db } from './db.js';
 import { getAccountSummary } from './accountInfo.js';
 import { recordReferral } from './referrals.js';
 import { importTelegramPhoto } from './telegramPhoto.js';
@@ -53,9 +53,9 @@ function accountText(db: Db, telegramId: number): string {
 }
 
 export const ABOUT_TEXT = `ℹ️ <b>About Onno AI</b>\n\nOnno AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.\n\nWe are building step by step. The six sections are launching soon, one by one.`;
-export const HELP_TEXT = `❓ <b>Help</b>\n\n• Tap any menu button below to explore Onno AI\n• All six sections are <b>Coming Soon</b> right now\n• 🌐 <b>Open ONNO AI App</b> opens the Mini App\n• Use /menu anytime to see the main menu\n• Use /account to see your registration\n\nNeed human help? Stay in this chat — support will be announced soon.`;
+export const HELP_TEXT = `❓ <b>Help</b>\n\n• Tap any menu button below to explore Onno AI\n• Agents, Market and Books are <b>live</b>; the other sections are Coming Soon\n• 🌐 <b>Open ONNO AI App</b> opens the Mini App\n• Use /menu anytime to see the main menu\n• Use /account to see your registration\n\nNeed human help? Stay in this chat — support will be announced soon.`;
 export function welcomeText(firstName: string): string {
-  return `👋 Welcome to <b>Onno AI</b>, ${firstName}!\n\nYour all-in-one AI platform — right inside Telegram.\n\n🤖 Agents  •  ⚡ Flow  •  🛠️ Studio\n🛒 Market  •  📚 Books  •  🎓 Academy\n\nAll sections are <b>Coming Soon</b> 🚧 — choose a section below to explore.`;
+  return `👋 Welcome to <b>Onno AI</b>, ${firstName}!\n\nYour all-in-one AI platform — right inside Telegram.\n\n🤖 Agents  •  ⚡ Flow  •  🛠️ Studio\n🛒 Market  •  📚 Books  •  🎓 Academy\n\n🤖 Agents, 🛒 Market and 📚 Books are <b>live</b> ✅ — the rest are Coming Soon 🚧. Choose a section below to explore.`;
 }
 
 export function createBot(db: Db): Bot {
@@ -94,6 +94,18 @@ export function createBot(db: Db): Bot {
   bot.hears(Object.keys(LABEL_TO_SECTION), async (ctx) => {
     ensure(ctx);
     const id = LABEL_TO_SECTION[ctx.message!.text!];
+    if (id === 'agents') {
+      const s = getSection(id)!;
+      const n = countPublishedAgents(db);
+      const text = n > 0
+        ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n} agent${n === 1 ? '' : 's'} available</b> — open the Mini App to meet them and start chatting.`
+        : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>Onno Agents is live</b> — no agents have been published yet. New agents will appear in the Mini App as soon as they are published.`;
+      const kb = new InlineKeyboard();
+      if (config.webAppUrl) kb.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
+      kb.text('⬅️ Back to Menu', 'menu');
+      await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+      return;
+    }
     if (id === 'market' || id === 'books') {
       const s = getSection(id)!;
       const n = countPublished(db, id);

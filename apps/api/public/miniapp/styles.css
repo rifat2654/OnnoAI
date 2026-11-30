@@ -167,3 +167,14 @@ details.faq p{color:var(--muted);font-size:13.5px;line-height:1.6;margin-top:9px
 .link-row{display:flex;justify-content:space-between;gap:10px;margin-top:17px;font-size:13px}
 .link-btn{background:none;border:0;color:var(--cyan);font:inherit;font-size:13px;cursor:pointer;padding:4px;font-weight:600}
 .code-input{text-align:center;font-size:22px!important;letter-spacing:8px;font-weight:700}
+
+/* ---------- agents chat ---------- */
+.chat-list{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.bubble{max-width:84%;padding:10px 13px;border-radius:16px;font-size:14px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.bubble.them{align-self:flex-start;background:var(--surface2);border:1px solid var(--border);border-bottom-left-radius:6px}
+.bubble.me{align-self:flex-end;background:var(--grad);color:#fff;border-bottom-right-radius:6px}
+.bubble.thinking{opacity:.65;font-style:italic}
+.chat-bar{display:flex;gap:8px;margin-top:14px}
+.chat-bar input{flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px 13px;color:var(--text);font-size:14px;outline:none}
+.chat-bar input:focus{border-color:var(--accent)}
+.agent-icon{font-size:34px;line-height:1;display:flex;align-items:center;justify-content:center;width:64px;height:64px;border-radius:18px;background:var(--surface2);border:1px solid var(--border)}

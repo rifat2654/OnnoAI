@@ -158,6 +158,38 @@ export function migrate(db: Db): void {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     paid_at TEXT
   );
+  -- Onno Agents: Owner-managed AI agent catalog + per-user chat history.
+  -- The catalog starts EMPTY — only the Owner creates agents (Owner Dashboard).
+  CREATE TABLE IF NOT EXISTS agents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    icon TEXT NOT NULL DEFAULT '🤖',
+    category TEXT NOT NULL DEFAULT 'General',
+    description TEXT NOT NULL DEFAULT '',
+    system_prompt TEXT NOT NULL DEFAULT '',
+    model TEXT,
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published')),
+    -- Ownership model (main-chat decision 2026-11-30): owner_user_id NULL =
+    -- official Owner-created agent. Users create PRIVATE agents; an agent
+    -- becomes public only as visibility='public' AND approval='approved'
+    -- (Marketplace publishing requires Owner approval).
+    owner_user_id INTEGER REFERENCES users(id),
+    visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('private','public')),
+    approval TEXT NOT NULL DEFAULT 'approved' CHECK (approval IN ('pending','approved','rejected')),
+    created_by INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_agents_public ON agents(status);
+  CREATE TABLE IF NOT EXISTS agent_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    agent_id INTEGER NOT NULL REFERENCES agents(id),
+    role TEXT NOT NULL CHECK (role IN ('user','assistant')),
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_agent_messages_pair ON agent_messages(user_id, agent_id, id);
   `);
   // users.referral_code: added after launch, so add + backfill for existing DBs.
   const cols = db.prepare('PRAGMA table_info(users)').all() as unknown as Array<{ name: string }>;
@@ -272,4 +304,89 @@ export function getUser(db: Db, telegramId: number): User | undefined {
 export function countUsers(db: Db): number {
   const row = db.prepare('SELECT COUNT(*) AS c FROM users').get() as unknown as { c: number };
   return row.c;
+}
+
+/* ---------- Onno Agents ---------- */
+export interface Agent {
+  id: number; name: string; icon: string; category: string; description: string;
+  system_prompt: string; model: string | null; status: 'draft' | 'published';
+  owner_user_id: number | null; visibility: 'private' | 'public'; approval: 'pending' | 'approved' | 'rejected';
+  created_by: number | null; created_at: string; updated_at: string;
+}
+export type AgentInput = {
+  name: string; icon?: string; category?: string; description?: string;
+  systemPrompt: string; model?: string | null;
+};
+
+export function createAgent(db: Db, input: AgentInput, createdBy?: number): Agent {
+  const r = db.prepare(`INSERT INTO agents (name, icon, category, description, system_prompt, model, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(input.name, input.icon || '🤖', input.category || 'General', input.description ?? '', input.systemPrompt, input.model ?? null, createdBy ?? null);
+  return db.prepare('SELECT * FROM agents WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as Agent;
+}
+/** A user-created agent: private by default; public listing needs Owner approval. */
+export function createUserAgent(db: Db, ownerUserId: number, input: AgentInput): Agent {
+  const r = db.prepare(`INSERT INTO agents (name, icon, category, description, system_prompt, model, status, owner_user_id, visibility, approval, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, 'published', ?, 'private', 'approved', ?)`)
+    .run(input.name, input.icon || '🤖', input.category || 'General', input.description ?? '', input.systemPrompt, input.model ?? null, ownerUserId, ownerUserId);
+  return db.prepare('SELECT * FROM agents WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as Agent;
+}
+export function listAgentsByOwner(db: Db, ownerUserId: number): Agent[] {
+  return db.prepare('SELECT * FROM agents WHERE owner_user_id = ? ORDER BY updated_at DESC')
+    .all(ownerUserId) as unknown as Agent[];
+}
+/** Who may open/chat with an agent: anyone for public+approved+published;
+ *  the creator for their own; official agents are owner_user_id NULL. */
+export function canAccessAgent(a: Agent, userId: number | null): boolean {
+  if (a.status === 'published' && a.visibility === 'public' && a.approval === 'approved') return true;
+  return userId != null && a.owner_user_id === userId;
+}
+export function updateAgent(db: Db, id: number, input: AgentInput): Agent | undefined {
+  db.prepare(`UPDATE agents SET name=?, icon=?, category=?, description=?, system_prompt=?, model=?, updated_at=datetime('now') WHERE id=?`)
+    .run(input.name, input.icon || '🤖', input.category || 'General', input.description ?? '', input.systemPrompt, input.model ?? null, id);
+  return getAgent(db, id);
+}
+export function getAgent(db: Db, id: number): Agent | undefined {
+  return db.prepare('SELECT * FROM agents WHERE id = ?').get(id) as unknown as Agent | undefined;
+}
+export function setAgentStatus(db: Db, id: number, status: 'draft' | 'published'): Agent | undefined {
+  db.prepare(`UPDATE agents SET status=?, updated_at=datetime('now') WHERE id=?`).run(status, id);
+  return getAgent(db, id);
+}
+export function deleteAgent(db: Db, id: number): boolean {
+  db.prepare('DELETE FROM agent_messages WHERE agent_id = ?').run(id);
+  const r = db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+  return Number(r.changes) > 0;
+}
+export function listAgents(db: Db, opts: { publishedOnly?: boolean; publicOnly?: boolean; category?: string; q?: string } = {}): Agent[] {
+  const where: string[] = []; const args: unknown[] = [];
+  if (opts.publishedOnly) where.push(`status='published'`);
+  if (opts.publicOnly) where.push(`status='published' AND visibility='public' AND approval='approved'`);
+  if (opts.category) { where.push('category=?'); args.push(opts.category); }
+  if (opts.q) { where.push('(name LIKE ? OR description LIKE ?)'); args.push(`%${opts.q}%`, `%${opts.q}%`); }
+  const sql = `SELECT * FROM agents ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC`;
+  return db.prepare(sql).all(...(args as never[])) as unknown as Agent[];
+}
+export function countPublishedAgents(db: Db): number {
+  const row = db.prepare(`SELECT COUNT(*) AS c FROM agents WHERE status='published' AND visibility='public' AND approval='approved'`).get() as unknown as { c: number };
+  return row.c;
+}
+
+export interface AgentMessage { id: number; user_id: number; agent_id: number; role: 'user' | 'assistant'; content: string; created_at: string }
+export function addAgentMessage(db: Db, userId: number, agentId: number, role: 'user' | 'assistant', content: string): AgentMessage {
+  const r = db.prepare('INSERT INTO agent_messages (user_id, agent_id, role, content) VALUES (?, ?, ?, ?)')
+    .run(userId, agentId, role, content);
+  return db.prepare('SELECT * FROM agent_messages WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as AgentMessage;
+}
+export function listAgentMessages(db: Db, userId: number, agentId: number, limit = 100): AgentMessage[] {
+  return db.prepare('SELECT * FROM agent_messages WHERE user_id = ? AND agent_id = ? ORDER BY id DESC LIMIT ?')
+    .all(userId, agentId, limit) as unknown as AgentMessage[];
+}
+export function countAgentMessages(db: Db, userId: number, agentId: number): number {
+  const row = db.prepare('SELECT COUNT(*) AS c FROM agent_messages WHERE user_id = ? AND agent_id = ?')
+    .get(userId, agentId) as unknown as { c: number };
+  return row.c;
+}
+export function clearAgentMessages(db: Db, userId: number, agentId: number): void {
+  db.prepare('DELETE FROM agent_messages WHERE user_id = ? AND agent_id = ?').run(userId, agentId);
 }

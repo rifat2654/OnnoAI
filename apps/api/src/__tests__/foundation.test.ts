@@ -11,10 +11,11 @@ let db: Db;
 beforeEach(() => { db = openDb(':memory:'); });
 
 describe('ONNO AI foundation', () => {
-  it('has exactly six sections, all Coming Soon', () => {
+  it('has exactly six sections; Agents/Market/Books live, the rest Coming Soon', () => {
     expect(SECTIONS).toHaveLength(6);
     expect(SECTIONS.map(s => s.title)).toEqual(['Onno Agents','Onno Flow','Onno Studio','Onno Market','Onno Books','Onno Academy']);
-    expect(SECTIONS.every(s => s.status === 'coming_soon')).toBe(true);
+    const live = Object.fromEntries(SECTIONS.map((s) => [s.id, s.status]));
+    expect(live).toEqual({ agents: 'live', flow: 'coming_soon', studio: 'coming_soon', market: 'live', books: 'live', academy: 'coming_soon' });
   });
 
   it('bot keyboard labels match the section config exactly (button routing stays intact)', () => {

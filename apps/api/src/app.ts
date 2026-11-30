@@ -11,8 +11,11 @@ import { PRODUCT_SECTIONS, PRODUCT_CATEGORIES, isValidCategory } from './categor
 import {
   getUser, registerUser, countUsers,
   createProduct, updateProduct, getProduct, setProductStatus, setProductFiles, deleteProduct, listProducts,
-  type Db, type Product,
+  createAgent, updateAgent, getAgent, setAgentStatus, deleteAgent, listAgents, listAgentsByOwner, canAccessAgent,
+  addAgentMessage, listAgentMessages, countAgentMessages, clearAgentMessages,
+  type Db, type Product, type Agent,
 } from './db.js';
+import { getChatProvider, aiConfigured } from './chatProvider.js';
 import { verifyInitData } from './telegramVerify.js';
 import {
   validEmail, validPassword, getAccountByEmail, getAccountByUserId, createAccount, publicAccount,
@@ -40,6 +43,33 @@ function publicProduct(p: Product) {
     hasFile: !!p.digital_file, fileName: p.digital_file_name, fileSize: p.digital_file_size,
     createdAt: p.created_at, updatedAt: p.updated_at,
   };
+}
+
+/** Public agent shape — NEVER includes the system prompt (Owner-only data). */
+function publicAgent(a: Agent) {
+  return { id: a.id, name: a.name, icon: a.icon, category: a.category, description: a.description, status: a.status };
+}
+function ownerAgent(a: Agent) {
+  return {
+    ...publicAgent(a), systemPrompt: a.system_prompt, model: a.model,
+    ownerUserId: a.owner_user_id, visibility: a.visibility, approval: a.approval,
+    mine: a.owner_user_id != null, createdAt: a.created_at, updatedAt: a.updated_at,
+  };
+}
+function validateAgentBody(body: Record<string, unknown>): { error?: string; value?: { name: string; icon?: string; category?: string; description?: string; systemPrompt: string; model?: string | null } } {
+  const name = typeof body?.name === 'string' ? body.name.trim() : '';
+  const systemPrompt = typeof body?.systemPrompt === 'string' ? body.systemPrompt.trim() : '';
+  const icon = typeof body?.icon === 'string' ? body.icon.trim() : '';
+  const category = typeof body?.category === 'string' ? body.category.trim() : '';
+  const description = typeof body?.description === 'string' ? body.description.trim() : '';
+  const model = typeof body?.model === 'string' ? body.model.trim() : '';
+  if (name.length < 1 || name.length > 80) return { error: 'Agent name is required (1-80 characters).' };
+  if (systemPrompt.length < 1 || systemPrompt.length > 8000) return { error: 'System prompt is required (1-8000 characters).' };
+  if (icon.length > 8) return { error: 'Icon is too long (use one emoji).' };
+  if (category.length > 40) return { error: 'Category is too long (max 40 characters).' };
+  if (description.length > 500) return { error: 'Description is too long (max 500 characters).' };
+  if (model.length > 60) return { error: 'Model name is too long (max 60 characters).' };
+  return { value: { name, icon: icon || undefined, category: category || undefined, description, systemPrompt, model: model || null } };
 }
 
 function validateProductBody(body: any): { error?: string; value?: { section: string; category: string; title: string; description: string; priceTaka: number; discountPriceTaka: number | null } } {
@@ -494,6 +524,106 @@ export function createApp(db: Db) {
     if (p.cover_file) { const f = join(config.uploadsDir, 'covers', p.cover_file); if (existsSync(f)) unlinkSync(f); }
     if (p.digital_file) { const f = join(config.uploadsDir, 'files', p.digital_file); if (existsSync(f)) unlinkSync(f); }
     deleteProduct(db, id);
+    return res.json({ ok: true });
+  });
+
+
+  /* ---------- Onno Agents: public catalog + chat ---------- */
+  app.get('/api/agents', (_req, res) => {
+    return res.json({ agents: listAgents(db, { publicOnly: true }).map(publicAgent), aiConfigured: aiConfigured() });
+  });
+
+  app.get('/api/agents/:id', (req, res) => {
+    const a = getAgent(db, Number(req.params.id));
+    const u = anyUser(req);
+    if (!a || !canAccessAgent(a, u?.id ?? null)) return res.status(404).json({ error: 'Agent not found' });
+    return res.json({ agent: publicAgent(a), aiConfigured: aiConfigured() });
+  });
+
+  /** The signed-in user's OWN agents (private + any public ones they made). */
+  app.get('/api/me/agents', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ agents: listAgentsByOwner(db, u.id).map(ownerAgent), aiConfigured: aiConfigured() });
+  });
+
+  app.get('/api/agents/:id/messages', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    const messages = listAgentMessages(db, u.id, a.id, 100).reverse()
+      .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at }));
+    return res.json({ messages, messageCount: countAgentMessages(db, u.id, a.id), aiConfigured: aiConfigured() });
+  });
+
+  app.post('/api/agents/:id/chat', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (message.length < 1 || message.length > 4000) return res.status(400).json({ error: 'Please write a message (1-4000 characters).' });
+    const provider = getChatProvider();
+    if (!provider.isConfigured()) {
+      // Honest state: nothing is stored, nothing is faked — the AI simply
+      // is not connected yet (no provider key on the server).
+      return res.status(503).json({ error: 'AI is not connected yet', code: 'AI_NOT_CONNECTED' });
+    }
+    const history = listAgentMessages(db, u.id, a.id, 20).reverse()
+      .map((m) => ({ role: m.role, content: m.content }));
+    let reply: string;
+    try {
+      reply = await provider.complete({ systemPrompt: a.system_prompt, history, message, model: a.model });
+    } catch (e) {
+      console.error('[agents] provider error:', e instanceof Error ? e.message : e);
+      return res.status(502).json({ error: 'The AI service could not answer just now. Please try again.' });
+    }
+    addAgentMessage(db, u.id, a.id, 'user', message);
+    const saved = addAgentMessage(db, u.id, a.id, 'assistant', reply);
+    return res.json({ reply, messageId: saved.id, messageCount: countAgentMessages(db, u.id, a.id) });
+  });
+
+  app.delete('/api/agents/:id/messages', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    clearAgentMessages(db, u.id, a.id);
+    return res.json({ ok: true });
+  });
+
+  /* ---------- Onno Agents: owner management ---------- */
+  app.get('/api/owner/agents', ownerOnly, (_req, res) => {
+    return res.json({ agents: listAgents(db).map(ownerAgent), aiConfigured: aiConfigured() });
+  });
+  app.post('/api/owner/agents', ownerOnly, (req, res) => {
+    const { error, value } = validateAgentBody(req.body ?? {});
+    if (error) return res.status(400).json({ error });
+    const a = createAgent(db, value!, Number(req.header('x-telegram-id')) || undefined);
+    return res.status(201).json({ agent: ownerAgent(a) });
+  });
+  app.put('/api/owner/agents/:id', ownerOnly, (req, res) => {
+    const id = Number(req.params.id);
+    if (!getAgent(db, id)) return res.status(404).json({ error: 'Agent not found' });
+    const { error, value } = validateAgentBody(req.body ?? {});
+    if (error) return res.status(400).json({ error });
+    return res.json({ agent: ownerAgent(updateAgent(db, id, value!)!) });
+  });
+  app.post('/api/owner/agents/:id/publish', ownerOnly, (req, res) => {
+    const a = setAgentStatus(db, Number(req.params.id), 'published');
+    if (!a) return res.status(404).json({ error: 'Agent not found' });
+    return res.json({ agent: ownerAgent(a) });
+  });
+  app.post('/api/owner/agents/:id/unpublish', ownerOnly, (req, res) => {
+    const a = setAgentStatus(db, Number(req.params.id), 'draft');
+    if (!a) return res.status(404).json({ error: 'Agent not found' });
+    return res.json({ agent: ownerAgent(a) });
+  });
+  app.delete('/api/owner/agents/:id', ownerOnly, (req, res) => {
+    const id = Number(req.params.id);
+    if (!getAgent(db, id)) return res.status(404).json({ error: 'Agent not found' });
+    deleteAgent(db, id);
     return res.json({ ok: true });
   });
 

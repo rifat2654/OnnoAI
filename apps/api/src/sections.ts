@@ -16,7 +16,7 @@ export const SECTIONS: Section[] = [
     tagline: 'AI agents that work for you',
     description: 'Smart AI agents that can research, write, plan and complete tasks for you — right inside Telegram.',
     features: ['Personal AI assistants', 'Task automation agents', 'Business & study agents'],
-    status: 'coming_soon',
+    status: 'live',
   },
   {
     id: 'flow', title: 'Onno Flow', emoji: '⚡',
@@ -37,14 +37,14 @@ export const SECTIONS: Section[] = [
     tagline: 'Digital products & services',
     description: 'A marketplace for quality digital products and services from Onno AI and trusted creators.',
     features: ['Digital products', 'Creator services', 'Secure in-app purchases'],
-    status: 'coming_soon',
+    status: 'live',
   },
   {
     id: 'books', title: 'Onno Books', emoji: '📚',
     tagline: 'E-books & learning resources',
     description: 'Practical e-books and guides on AI, business, skills and technology — in Bangla and English.',
     features: ['AI & technology e-books', 'Business & skill guides', 'Bangla + English library'],
-    status: 'coming_soon',
+    status: 'live',
   },
   {
     id: 'academy', title: 'Onno Academy', emoji: '🎓',

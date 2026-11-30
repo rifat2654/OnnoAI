@@ -93,6 +93,27 @@ textarea{min-height:84px;resize:vertical}
     <h2>📦 Your products</h2>
     <div id="list"></div>
     <p class="sub" id="emptyNote">No products yet. Add your first product above — it stays a draft until you publish it.</p>
+
+    <div class="card">
+      <h2>🤖 Onno Agents — official agents</h2>
+      <p class="sub" id="agAiState">AI status: checking…</p>
+      <input type="hidden" id="agId">
+      <label>Agent name *</label><input id="agName" maxlength="80" placeholder="e.g. Study Helper">
+      <div class="row">
+        <div><label>Icon (one emoji)</label><input id="agIcon" maxlength="8" placeholder="🤖"></div>
+        <div><label>Category</label><input id="agCategory" maxlength="40" placeholder="e.g. Education"></div>
+      </div>
+      <label>Short description</label><textarea id="agDesc" maxlength="500" placeholder="What does this agent do? Shown on its card."></textarea>
+      <label>System prompt / instructions *</label><textarea id="agPrompt" maxlength="8000" placeholder="You are a helpful study assistant…" style="min-height:110px"></textarea>
+      <label>Model (optional — blank = default)</label><input id="agModel" maxlength="60" placeholder="gemini-2.0-flash">
+      <button class="btn" id="agSave">Save agent (as draft)</button>
+      <button class="btn ghost hidden" id="agCancel">Cancel edit</button>
+      <p class="msg" id="agMsg"></p>
+    </div>
+
+    <h2>🤖 Your agents</h2>
+    <div id="agList"></div>
+    <p class="sub" id="agEmpty">No agents yet. Create your first official agent above — it stays a draft until you publish it. (User-created agents appear in the Mini App under My Agents; public publishing needs your approval — moderation arrives with the Builder phase.)</p>
   </div>
 </div>
 
@@ -249,6 +270,77 @@ $('previewBtn').addEventListener('click', () => {
     isFree: Number($('fDiscount').value === '' ? ($('fPrice').value || 0) : $('fDiscount').value) === 0, hasCover: !!$('fId').value });
 });
 $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) $('modal').classList.remove('open'); });
+
+/* ---------- Onno Agents (official) ---------- */
+let AGENTS = [];
+async function loadAgents() {
+  try {
+    const d = await api('/api/owner/agents', { headers: headers() });
+    AGENTS = d.agents || [];
+    $('agAiState').textContent = d.aiConfigured
+      ? 'AI status: ✅ connected (Gemini) — agents can reply in chat.'
+      : 'AI status: ⚠️ NOT connected — add GEMINI_API_KEY in Railway Variables so agents can reply. Until then the Mini App honestly shows "AI is not connected yet".';
+    renderAgents();
+  } catch { $('agAiState').textContent = 'AI status: could not load agents.'; }
+}
+function renderAgents() {
+  $('agEmpty').style.display = AGENTS.length ? 'none' : '';
+  $('agList').innerHTML = AGENTS.map((a) => `
+    <div class="card" style="margin-top:10px">
+      <span class="pill ${a.status === 'published' ? '' : 'draft'}">${a.status === 'published' ? '✅ Published' : '📝 Draft'}</span>
+      ${a.mine ? '<span class="pill draft">👤 User agent</span>' : '<span class="pill">👑 Official</span>'}
+      <span class="pill draft">${esc(a.visibility)} / ${esc(a.approval)}</span>
+      <h3 style="margin-top:8px">${esc(a.icon)} ${esc(a.name)}</h3>
+      <p class="sub">${esc(a.category)} — ${esc(a.description || '')}</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn ghost" onclick="editAgent(${a.id})">✏️ Edit</button>
+        ${a.status === 'published'
+          ? `<button class="btn ghost" onclick="agentAct('unpublish', ${a.id})">🙈 Hide</button>`
+          : `<button class="btn ghost" onclick="agentAct('publish', ${a.id})">🚀 Publish</button>`}
+        <button class="btn ghost" onclick="agentAct('delete', ${a.id})">🗑 Delete</button>
+      </div>
+    </div>`).join('');
+}
+function editAgent(id) {
+  const a = AGENTS.find((x) => x.id === id); if (!a) return;
+  $('agId').value = a.id; $('agName').value = a.name; $('agIcon').value = a.icon;
+  $('agCategory').value = a.category; $('agDesc').value = a.description;
+  $('agPrompt').value = a.systemPrompt || ''; $('agModel').value = a.model || '';
+  $('agSave').textContent = 'Save changes'; $('agCancel').classList.remove('hidden');
+  window.scrollTo({ top: $('agName').offsetTop - 80, behavior: 'smooth' });
+}
+function resetAgentForm() {
+  $('agId').value = ''; $('agName').value = ''; $('agIcon').value = ''; $('agCategory').value = '';
+  $('agDesc').value = ''; $('agPrompt').value = ''; $('agModel').value = '';
+  $('agSave').textContent = 'Save agent (as draft)'; $('agCancel').classList.add('hidden');
+}
+$('agCancel').addEventListener('click', resetAgentForm);
+$('agSave').addEventListener('click', async () => {
+  const body = { name: $('agName').value, icon: $('agIcon').value, category: $('agCategory').value,
+    description: $('agDesc').value, systemPrompt: $('agPrompt').value, model: $('agModel').value };
+  const id = $('agId').value;
+  try {
+    const d = id
+      ? await api('/api/owner/agents/' + id, { method: 'PUT', headers: headers(), body: JSON.stringify(body) })
+      : await api('/api/owner/agents', { method: 'POST', headers: headers(), body: JSON.stringify(body) });
+    $('agMsg').textContent = '✅ Agent saved' + (d.agent.status === 'draft' ? ' as draft — publish it from the list below.' : '.');
+    $('agMsg').className = 'msg ok';
+    resetAgentForm(); loadAgents();
+  } catch (e) { $('agMsg').textContent = '❌ ' + (e.message || 'Could not save the agent.'); $('agMsg').className = 'msg err'; }
+});
+async function agentAct(kind, id) {
+  try {
+    if (kind === 'delete') {
+      if (!confirm('Delete this agent permanently? Its chat histories are deleted too.')) return;
+      await api('/api/owner/agents/' + id, { method: 'DELETE', headers: headers() });
+    } else {
+      await api(`/api/owner/agents/${id}/${kind}`, { method: 'POST', headers: headers() });
+    }
+    loadAgents();
+  } catch (e) { alert(e.message || 'Action failed'); }
+}
+$('loadBtn').addEventListener('click', () => setTimeout(loadAgents, 400));
+if (SECRET) setTimeout(loadAgents, 400);
 </script>
 </body>
 </html>
