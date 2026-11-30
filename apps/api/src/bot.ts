@@ -4,6 +4,7 @@ import { SECTIONS, getSection } from './sections.js';
 import { registerUser, getUser, countUsers, countPublished, type Db } from './db.js';
 import { getAccountSummary } from './accountInfo.js';
 import { recordReferral } from './referrals.js';
+import { importTelegramPhoto } from './telegramPhoto.js';
 
 export const BTN = {
   agents: '🤖 Onno Agents', flow: '⚡ Onno Flow', studio: '🛠️ Onno Studio',
@@ -72,6 +73,7 @@ export function createBot(db: Db): Bot {
     // Referral deep links look like /start ref_<code>: attribute NEW users only.
     const isNew = ctx.from ? !getUser(db, ctx.from.id) : false;
     const u = ensure(ctx);
+    if (u) void importTelegramPhoto(db, u); // registration: cache the Telegram photo as the default avatar
     const payload = typeof ctx.match === 'string' ? ctx.match.trim() : '';
     if (isNew && u && payload.startsWith('ref_')) recordReferral(db, payload.slice(4), u.id);
     await ctx.reply(welcomeText(ctx.from?.first_name ?? 'friend'), { parse_mode: 'HTML', reply_markup: mainKeyboard() });
