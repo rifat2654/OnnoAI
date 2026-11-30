@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 132">
+  <rect width="600" height="132" rx="24" fill="#FFFFFF"/>
+  <g transform="translate(14,18)">
+  <defs>
+    <linearGradient id="g" x1="8" y1="8" x2="88" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#A78BFA"/>
+      <stop offset=".45" stop-color="#7C6CFF"/>
+      <stop offset=".78" stop-color="#2F7BFF"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+  </defs>
+  <!-- orbit, back pass (behind the nucleus, dimmer) -->
+  <path fill="none" d="M 15.7 58.5 A 34 23 -18 0 1 80.3 37.5" stroke="url(#g)" stroke-width="3.6" opacity=".5" stroke-linecap="round"/>
+  <!-- nucleus O -->
+  <circle cx="48" cy="48" r="15.5" stroke="url(#g)" stroke-width="6.6"/>
+  <!-- core -->
+  <circle cx="48" cy="48" r="5" fill="url(#g)"/>
+  <!-- orbit, front pass (in front of the nucleus, brighter) -->
+  <path fill="none" d="M 80.3 37.5 A 34 23 -18 0 1 15.7 58.5" stroke="url(#g)" stroke-width="4.4" stroke-linecap="round"/>
+  <!-- satellites -->
+  <circle cx="72.4" cy="28" r="5.2" fill="#22D3EE" opacity=".22"/>
+  <circle cx="72.4" cy="28" r="3.3" fill="#38E1FF"/>
+  <circle cx="15.7" cy="58.5" r="6.4" fill="#7C6CFF" opacity=".22"/>
+  <circle cx="15.7" cy="58.5" r="4.1" fill="#8B7CFF"/>
+  <circle cx="60.6" cy="67.8" r="2.4" fill="#2F7BFF"/>
+</g>
+  <text x="130" y="82" font-family="'Noto Sans','Inter','Segoe UI',Arial,sans-serif" font-weight="800" font-size="52" letter-spacing="2"><tspan fill="#11162E">ONNO</tspan><tspan dx="7" fill="#2F9DFF">AI</tspan></text>
+  <text x="132" y="110" font-family="'Noto Sans','Inter',Arial,sans-serif" font-size="14.5" letter-spacing="4.5" fill="#5A648C">YOUR AI ECOSYSTEM</text>
+</svg>
