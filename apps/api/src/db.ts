@@ -253,8 +253,8 @@ export function registerUser(db: Db, input: {
     INSERT INTO users (telegram_id, username, first_name, last_name, language_code, role)
     VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(telegram_id) DO UPDATE SET
-      username=excluded.username, first_name=excluded.first_name,
-      last_name=excluded.last_name, language_code=excluded.language_code,
+      username=COALESCE(excluded.username, users.username), first_name=excluded.first_name,
+      last_name=COALESCE(excluded.last_name, users.last_name), language_code=COALESCE(excluded.language_code, users.language_code),
       role=excluded.role, updated_at=datetime('now'), last_seen_at=datetime('now')
   `).run(input.telegramId, input.username ?? null, input.firstName, input.lastName ?? null, input.languageCode ?? null, role);
   const user = db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(input.telegramId) as unknown as User & { referral_code?: string };

@@ -467,7 +467,6 @@ function renderAccount(s) {
       ${sessionRows}
     </div>
     ${acc ? '<button class="btn" id="logoutAllBtn" style="width:100%;margin-top:12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">Log out all web sessions</button><p class="form-msg" id="sMsg"></p>' : ''}
-    ${state.sessionToken ? '<button class="btn" id="logoutBtn" style="width:100%;margin-top:10px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">Log out of this device</button>' : ''}
     <div class="list" style="margin-top:14px">
       ${s.deletionRequest
         ? `<div class="item"><span class="k">Account deletion</span><span class="v" style="font-weight:500">Requested ${esc(String(s.deletionRequest.createdAt).slice(0, 10))} — pending owner review</span></div>`
@@ -484,7 +483,8 @@ function renderAccount(s) {
       <div class="field" style="margin-top:0"><label for="repText">Report a Problem</label><input id="repText" placeholder="Describe the problem in a few words…"></div>
       <p class="form-msg" id="repMsg"></p>
       <button class="btn" id="repBtn" style="width:100%">Send report</button>
-    </div>`;
+    </div>
+    <button class="btn" id="logoutBtn" style="width:100%;margin-top:22px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">Log out</button>`;
   bindGoto($app);
 
   const saveSettingsMsg = async (body) => { await apiSend('/api/me/settings', 'PUT', body); };
@@ -577,9 +577,18 @@ function renderAccount(s) {
   };
   const logoutBtn = document.getElementById('logoutBtn');
   if (logoutBtn) logoutBtn.onclick = async () => {
-    await fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + state.sessionToken } }).catch(() => {});
-    localStorage.removeItem('onno-session'); state.sessionToken = null; state.account = null; state.user = null;
-    navigate('home');
+    if (state.sessionToken) {
+      await fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + state.sessionToken } }).catch(() => {});
+      localStorage.removeItem('onno-session'); state.sessionToken = null;
+      state.account = null; state.user = null; state.avatarUrl = null;
+      loginView('You have been logged out.');
+    } else {
+      // Telegram identity signs back in automatically on the next open (by
+      // design) — this signs out of the app screens for this session.
+      state.account = null; state.user = null; state.avatarUrl = null;
+      loginView('You have been logged out. Reopen Onno AI from Telegram anytime — you will be signed in automatically.');
+    }
+    haptic();
   };
   const delBtn = document.getElementById('delReqBtn');
   if (delBtn) delBtn.onclick = async () => {

@@ -99,12 +99,12 @@ export function createApp(db: Db) {
   // Resolves the verified Telegram user behind a request (Mini App initData, or dev user locally).
   const telegramUser = (req: express.Request) => {
     if (config.allowDevAuth && req.body?.devUser) {
-      return registerUser(db, { telegramId: Number(req.body.devUser.id), username: req.body.devUser.username, firstName: req.body.devUser.first_name ?? 'Dev' });
+      return registerUser(db, { telegramId: Number(req.body.devUser.id), username: req.body.devUser.username, firstName: req.body.devUser.first_name ?? 'Dev', lastName: req.body.devUser.last_name });
     }
     const initData: string = req.body?.initData ?? req.header('x-init-data') ?? '';
     const verified = verifyInitData(initData, config.botToken);
     if (!verified) return null;
-    return registerUser(db, { telegramId: verified.id, username: verified.username, firstName: verified.first_name });
+    return registerUser(db, { telegramId: verified.id, username: verified.username, firstName: verified.first_name, lastName: verified.last_name });
   };
   const withAccount = (u: ReturnType<typeof registerUser>) => {
     const acc = getAccountByUserId(db, u.id);

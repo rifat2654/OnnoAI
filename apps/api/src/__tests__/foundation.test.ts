@@ -30,6 +30,17 @@ describe('ONNO AI foundation', () => {
     expect(texts).not.toContain('🎬 ONNO Studio');
   });
 
+  it('never wipes a stored last name when a later registration omits it', () => {
+    // The bot sends first+last; the Mini App auth path once omitted last_name
+    // and silently erased it on every open (the "F" vs "F H" bug).
+    registerUser(db, { telegramId: 222, firstName: 'F', lastName: 'H' });
+    const after = registerUser(db, { telegramId: 222, firstName: 'F' });
+    expect(after.first_name).toBe('F');
+    expect(after.last_name).toBe('H');
+    const renamed = registerUser(db, { telegramId: 222, firstName: 'F', lastName: 'Hasan' });
+    expect(renamed.last_name).toBe('Hasan');
+  });
+
   it('registers a customer and is idempotent', () => {
     const u1 = registerUser(db, { telegramId: 111, username: 'rifat', firstName: 'Rifat' });
     expect(u1.role).toBe('customer');
