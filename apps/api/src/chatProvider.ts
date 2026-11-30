@@ -69,6 +69,25 @@ export function isTemporaryAiError(e: unknown): boolean {
   return e instanceof GeminiError && (e.status === 503 || e.status === 429);
 }
 
+/** Human-meaningful classification of a provider failure (diagnostics UI). */
+export function classifyAiError(e: unknown): string {
+  if (e instanceof GeminiError) {
+    if (e.status === 503) return 'temporary_capacity';
+    if (e.status === 429) return 'quota_or_rate_limit';
+    if (e.status === 404) return 'model_unavailable';
+    if (e.status === 400 || e.status === 403) return 'key_problem';
+    if (e.status >= 500) return 'provider_error';
+    return 'provider_error';
+  }
+  return 'network_or_unknown';
+}
+
+/** Attempt record of the most recent provider call (either outcome).
+ *  Contains ONLY model ids, statuses and latencies — never keys or content.
+ *  Used by the Owner diagnostics endpoint; does not affect call logic. */
+let lastAttempts: Attempt[] = [];
+export function getLastAttempts(): Attempt[] { return lastAttempts; }
+
 type FailKind = 'retryable' | 'model_unavailable' | 'key' | 'fatal';
 function classify(e: unknown): FailKind {
   if (e instanceof GeminiError) {
@@ -267,6 +286,7 @@ export const geminiProvider: ChatProvider = {
             console.log(`[chat] switched to key #${idx + 1} of ${keys.length}`);
             workingKeyIndex = idx;
           }
+          lastAttempts = attempts;
           console.log(`[chat] gemini request ok attempts=${attempts.length} latency=${Date.now() - startedAt}ms`);
           return out;
         } catch (e) {
@@ -280,6 +300,7 @@ export const geminiProvider: ChatProvider = {
       }
       throw lastError;
     } catch (e) {
+      lastAttempts = attempts;
       if (e instanceof GeminiError) e.attempts = attempts;
       console.log(`[chat] gemini request FAILED attempts=${attempts.length} latency=${Date.now() - startedAt}ms error=${e instanceof Error ? e.message.slice(0, 160) : String(e)}`);
       throw e;

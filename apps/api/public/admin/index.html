@@ -99,6 +99,7 @@ textarea{min-height:84px;resize:vertical}
       <p class="sub" id="agAiState">AI status: checking…</p>
       <button class="btn ghost" id="aiTestBtn" style="margin-top:8px">🔌 Test AI connection (real Gemini call)</button>
       <p class="msg" id="aiTestMsg"></p>
+      <div id="aiDiag"></div>
       <input type="hidden" id="agId">
       <label>Agent name *</label><input id="agName" maxlength="80" placeholder="e.g. Study Helper">
       <div class="row">
@@ -371,13 +372,49 @@ async function agentAct(kind, id) {
     loadAgents();
   } catch (e) { alert(e.message || 'Action failed'); }
 }
+const AI_CLASS_LABELS = {
+  temporary_capacity: 'Temporary capacity — Google-side high demand (not a key or quota problem)',
+  quota_or_rate_limit: 'Quota / rate limit reached for this key/project',
+  model_unavailable: 'Model unavailable for this key (retired or not eligible)',
+  key_problem: 'API key problem (invalid, disabled or restricted)',
+  provider_error: 'Provider error (Google-side 5xx)',
+  network_or_unknown: 'Network error or timeout',
+};
+function renderAiDiag(d) {
+  const box = $('aiDiag');
+  const attempts = Array.isArray(d.attempts) ? d.attempts : [];
+  const totalMs = attempts.reduce((a, x) => a + (x.latencyMs || 0), 0);
+  let prevModel = null;
+  const rows = attempts.map((a, i) => {
+    const decision = i === 0 ? 'Primary model' : (a.model === prevModel ? 'Retry (same model)' : 'Fallback → alternative model');
+    prevModel = a.model;
+    const okA = a.status === 200;
+    return `<div style="display:flex;gap:8px;flex-wrap:wrap;padding:7px 10px;border:1px solid rgba(148,163,255,.16);border-radius:10px;margin-top:6px;font-size:13px">
+      <span><b>#${i + 1}</b></span><span>${esc(a.model)}</span>
+      <span style="color:${okA ? '#7ee2a8' : '#ff8fa3'}"><b>HTTP ${esc(a.status)}</b></span>
+      <span>${esc(a.latencyMs)} ms</span><span style="opacity:.75">${esc(decision)}</span></div>`;
+  }).join('');
+  box.innerHTML = `
+    <div style="margin-top:10px;font-size:13.5px;line-height:1.55">
+      <p><b>${d.ok ? '✅ Connection OK' : '❌ Connection failed'}</b> — provider: ${esc(d.provider || 'gemini')},
+      keys configured: ${esc(d.keys ?? 1)}, total attempts: <b>${attempts.length}</b>,
+      total time: ${esc(d.latencyMs ?? totalMs)} ms</p>
+      ${rows}
+      ${d.classification ? `<p style="margin-top:10px"><b>Final classification:</b> ${esc(AI_CLASS_LABELS[d.classification] || d.classification)}</p>` : ''}
+      ${d.ok ? `<p style="margin-top:6px"><b>Reply:</b> “${esc(d.reply || '')}”</p>` : ''}
+      ${!d.ok && d.error ? `<p style="margin-top:6px;color:#ff8fa3"><b>Final error:</b> ${esc(d.error)}</p>` : ''}
+      <p style="opacity:.65;margin-top:8px">Diagnostics show model IDs, statuses and timings only — never API keys or message content.</p>
+    </div>`;
+}
 $('aiTestBtn').addEventListener('click', async () => {
   const m = $('aiTestMsg');
-  m.textContent = 'Testing — making a real call to Gemini…'; m.className = 'msg';
+  m.textContent = 'Testing — making a real call to Gemini (with retries, this can take up to a minute)…'; m.className = 'msg';
+  $('aiDiag').innerHTML = '';
   try {
     const d = await api('/api/owner/ai-test', { headers: headers() });
-    if (d.ok) { m.textContent = `✅ AI works! Provider: ${d.provider}, keys configured: ${d.keys ?? 1}, reply: "${d.reply}", took ${d.latencyMs}ms.`; m.className = 'msg ok'; }
-    else { m.textContent = '❌ ' + (d.error || 'AI test failed.'); m.className = 'msg err'; }
+    if (d.ok) { m.textContent = '✅ AI works!'; m.className = 'msg ok'; }
+    else { m.textContent = '❌ AI test failed — full diagnostics below.'; m.className = 'msg err'; }
+    renderAiDiag(d);
   } catch (e) { m.textContent = '❌ ' + (e.message || 'AI test failed.'); m.className = 'msg err'; }
 });
 $('loadBtn').addEventListener('click', () => setTimeout(loadAgents, 400));
