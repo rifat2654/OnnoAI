@@ -28,7 +28,7 @@ const settings = Object.assign(
 );
 function saveSettings() { localStorage.setItem('onno-settings', JSON.stringify(settings)); }
 
-const state = { config: null, user: null, isOwner: false, view: 'home', detail: null, prevView: 'home', query: '', shopSection: 'market', shopQuery: '', shopCategory: 'All', products: null };
+const state = { config: null, user: null, isOwner: false, account: null, sessionToken: localStorage.getItem('onno-session') || null, view: 'home', detail: null, prevView: 'home', query: '', shopSection: 'market', shopQuery: '', shopCategory: 'All', products: null };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function haptic(type) {
@@ -157,6 +157,133 @@ async function productView(id) {
   window.scrollTo({ top: 0 });
 }
 
+/* ---------- auth (registration / login / verify / recovery) ---------- */
+async function apiPost(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  return { ok: r.ok, status: r.status, data: d };
+}
+function formMsg(el, text, ok) { el.textContent = text; el.className = 'form-msg ' + (ok ? 'ok' : 'err'); }
+function authShell(inner) {
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('is-active'));
+  if (tg && tg.BackButton) tg.BackButton.hide();
+  $app.innerHTML = `<div class="form-card">${inner}</div>`;
+  window.scrollTo({ top: 0 });
+}
+function registerView(note) {
+  state.view = 'register';
+  if (!state.user) {
+    authShell(`<h1>Create your account</h1><p class="sub">Accounts are created inside Telegram, so your ONNO AI account stays linked to your verified Telegram identity.</p>
+      <p class="form-msg err">Please open ONNO AI from the Telegram bot first, then tap “Open ONNO AI App”.</p>
+      <button class="btn" style="width:100%" onclick="location.reload()">Reload</button>`);
+    return;
+  }
+  authShell(`
+    <h1>Welcome to ONNO AI ✨</h1>
+    <p class="sub">Create your account to finish setting up. It will be linked to your Telegram — ${esc(displayName())}.</p>
+    ${note ? `<p class="form-msg err">${esc(note)}</p>` : ''}
+    <div class="field"><label for="rEmail">Gmail / Email</label><input id="rEmail" type="email" autocomplete="email" placeholder="you@gmail.com"></div>
+    <div class="field"><label for="rPw">Password (min 8 characters)</label><input id="rPw" type="password" autocomplete="new-password" placeholder="••••••••"></div>
+    <div class="field"><label for="rPw2">Confirm password</label><input id="rPw2" type="password" autocomplete="new-password" placeholder="••••••••"></div>
+    <p class="form-msg" id="rMsg"></p>
+    <button class="btn" id="rBtn" style="width:100%">Create account</button>
+    <div class="link-row"><span style="color:var(--muted)">Already registered?</span><button class="link-btn" id="goLogin">Log in</button></div>`);
+  document.getElementById('goLogin').onclick = () => loginView();
+  document.getElementById('rBtn').onclick = async () => {
+    const email = document.getElementById('rEmail').value.trim();
+    const pw = document.getElementById('rPw').value, pw2 = document.getElementById('rPw2').value;
+    const msg = document.getElementById('rMsg');
+    if (pw !== pw2) return formMsg(msg, 'Passwords do not match.');
+    const { ok, data } = await apiPost('/api/auth/register', { initData: tg ? tg.initData : '', email, password: pw });
+    if (!ok) return formMsg(msg, data.error || 'Registration failed.');
+    state.account = data.account;
+    verifyView(email, data.emailSent
+      ? '✅ Account created! We emailed you a 6-digit verification code.'
+      : '✅ Account created! The owner is still setting up email delivery, so your verification code cannot be emailed yet — please try again later or contact the owner.');
+  };
+}
+function verifyView(email, note) {
+  state.view = 'verify';
+  authShell(`
+    <h1>Verify your email 📩</h1>
+    <p class="sub">Enter the 6-digit code sent to <b>${esc(email)}</b>. It expires in 15 minutes.</p>
+    ${note ? `<p class="form-msg ok">${esc(note)}</p>` : ''}
+    <div class="field"><label for="vCode">Verification code</label><input id="vCode" class="code-input" inputmode="numeric" maxlength="6" placeholder="••••••"></div>
+    <p class="form-msg" id="vMsg"></p>
+    <button class="btn" id="vBtn" style="width:100%">Verify & enter ONNO AI</button>
+    <div class="link-row"><button class="link-btn" id="vBack">← Back</button><span></span></div>`);
+  document.getElementById('vBack').onclick = () => registerView();
+  document.getElementById('vBtn').onclick = async () => {
+    const msg = document.getElementById('vMsg');
+    const { ok, data } = await apiPost('/api/auth/verify-email', { email, code: document.getElementById('vCode').value });
+    if (!ok) return formMsg(msg, data.error || 'Verification failed.');
+    state.account = data.account;
+    haptic(); navigate('home');
+  };
+}
+function loginView(note) {
+  state.view = 'login';
+  authShell(`
+    <h1>Welcome back 👋</h1>
+    <p class="sub">Log in with your ONNO AI email and password.</p>
+    ${note ? `<p class="form-msg err">${esc(note)}</p>` : ''}
+    <div class="field"><label for="lEmail">Email</label><input id="lEmail" type="email" autocomplete="email" placeholder="you@gmail.com"></div>
+    <div class="field"><label for="lPw">Password</label><input id="lPw" type="password" autocomplete="current-password" placeholder="••••••••"></div>
+    <p class="form-msg" id="lMsg"></p>
+    <button class="btn" id="lBtn" style="width:100%">Log in</button>
+    <div class="link-row"><button class="link-btn" id="goForgot">Forgot password?</button><button class="link-btn" id="goRegister">Create account</button></div>`);
+  document.getElementById('goRegister').onclick = () => registerView();
+  document.getElementById('goForgot').onclick = () => forgotView();
+  document.getElementById('lBtn').onclick = async () => {
+    const email = document.getElementById('lEmail').value.trim();
+    const msg = document.getElementById('lMsg');
+    const { ok, status, data } = await apiPost('/api/auth/login', { email, password: document.getElementById('lPw').value });
+    if (!ok) {
+      if (data.needsVerification) return verifyView(email, 'Your email is not verified yet — enter the code we sent you.');
+      return formMsg(msg, data.error || 'Login failed.');
+    }
+    if (state.user && data.telegramId && data.telegramId !== state.user.telegram_id)
+      return formMsg(msg, 'This email belongs to a different Telegram account. Open ONNO AI from that Telegram account.');
+    state.sessionToken = data.token; localStorage.setItem('onno-session', data.token);
+    state.account = data.account;
+    haptic(); navigate('account');
+  };
+}
+function forgotView() {
+  state.view = 'forgot';
+  authShell(`
+    <h1>Reset password 🔑</h1>
+    <p class="sub">Enter your registered email — we will send a 6-digit reset code.</p>
+    <div class="field"><label for="fEmail">Email</label><input id="fEmail" type="email" autocomplete="email" placeholder="you@gmail.com"></div>
+    <p class="form-msg" id="fMsg"></p>
+    <button class="btn" id="fBtn" style="width:100%">Send reset code</button>
+    <div class="link-row"><button class="link-btn" id="fBack">← Back to login</button><span></span></div>`);
+  document.getElementById('fBack').onclick = () => loginView();
+  document.getElementById('fBtn').onclick = async () => {
+    const email = document.getElementById('fEmail').value.trim();
+    const msg = document.getElementById('fMsg');
+    const { ok, data } = await apiPost('/api/auth/forgot', { email });
+    if (!ok) return formMsg(msg, 'Something went wrong. Try again.');
+    resetView(email, data.emailSent ? '✅ Reset code sent — check your email.' : 'If this email is registered, a code will be sent once email delivery is on. (The owner is still setting up email delivery.)');
+  };
+}
+function resetView(email, note) {
+  state.view = 'reset';
+  authShell(`
+    <h1>Set a new password</h1>
+    <p class="sub">${esc(note || '')}</p>
+    <div class="field"><label for="xCode">Reset code</label><input id="xCode" class="code-input" inputmode="numeric" maxlength="6" placeholder="••••••"></div>
+    <div class="field"><label for="xPw">New password (min 8 characters)</label><input id="xPw" type="password" autocomplete="new-password" placeholder="••••••••"></div>
+    <p class="form-msg" id="xMsg"></p>
+    <button class="btn" id="xBtn" style="width:100%">Save new password</button>`);
+  document.getElementById('xBtn').onclick = async () => {
+    const msg = document.getElementById('xMsg');
+    const { ok, data } = await apiPost('/api/auth/reset', { email, code: document.getElementById('xCode').value, newPassword: document.getElementById('xPw').value });
+    if (!ok) return formMsg(msg, data.error || 'Reset failed.');
+    loginView(); formMsg(document.getElementById('lMsg'), '✅ Password changed — please log in.', true);
+  };
+}
+
 /* ---------- views ---------- */
 function homeView() {
   const secs = state.config.sections;
@@ -195,12 +322,26 @@ function exploreView() {
   bindCards($app);
 }
 function accountView() {
+  if (!state.user && state.sessionToken && state.account) {
+    $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>My Account</h2></div>
+      <div class="list">
+        <div class="item"><span class="k">Email</span><span class="v">${esc(state.account.email)}</span></div>
+        <div class="item"><span class="k">Email verified</span><span class="v">${state.account.emailVerified ? 'Yes ✅' : 'No'}</span></div>
+        <div class="item"><span class="k">Signed in via</span><span class="v">Email login</span></div>
+      </div>
+      <button class="btn" id="logoutBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">Log out</button>`;
+    document.getElementById('logoutBtn').onclick = () => { localStorage.removeItem('onno-session'); state.sessionToken = null; state.account = null; navigate('home'); };
+    return;
+  }
   if (!state.user) {
     $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>My Account</h2></div>` +
-      emptyState('Open from Telegram', 'Your account appears when you open ONNO AI from the Telegram bot, so we can verify it is really you.');
+      emptyState('Open from Telegram', 'Your account appears when you open ONNO AI from the Telegram bot, so we can verify it is really you.') +
+      `<button class="btn" id="toLogin" style="width:100%">Log in with email</button>`;
+    document.getElementById('toLogin').onclick = () => loginView();
     return;
   }
   const u = state.user;
+  const acc = state.account;
   $app.innerHTML = `
     <section class="hero"><div class="profile">${avatarHtml()}
       <div><h1>${esc(u.first_name)}${u.last_name ? ' ' + esc(u.last_name) : ''}</h1>
@@ -211,8 +352,44 @@ function accountView() {
       <div class="item"><span class="k">Telegram ID</span><span class="v">${u.telegram_id}</span></div>
       <div class="item"><span class="k">Role</span><span class="v">${state.isOwner ? 'Owner' : 'Customer'}</span></div>
       <div class="item"><span class="k">Member since</span><span class="v">${esc(String(u.created_at).slice(0, 10))}</span></div>
+      <div class="item"><span class="k">Email</span><span class="v">${acc ? esc(acc.email) : 'Not linked yet'}</span></div>
+      <div class="item"><span class="k">Email verified</span><span class="v">${acc ? (acc.emailVerified ? 'Yes ✅' : 'Not yet') : '—'}</span></div>
       <div class="item"><span class="k">Status</span><span class="v">Active</span></div>
-    </div>`;
+    </div>
+    ${acc ? `
+    <div class="section-title"><h2>Profile settings</h2></div>
+    <div class="form-card" style="margin-top:0;max-width:none">
+      <div class="field" style="margin-top:0"><label for="pFirst">First name</label><input id="pFirst" value="${esc(u.first_name)}"></div>
+      <div class="field"><label for="pLast">Last name</label><input id="pLast" value="${esc(u.last_name || '')}"></div>
+      <p class="form-msg" id="pMsg"></p>
+      <button class="btn" id="pSave" style="width:100%">Save profile</button>
+    </div>
+    <div class="section-title"><h2>Change password</h2></div>
+    <div class="form-card" style="margin-top:0;max-width:none">
+      <div class="field" style="margin-top:0"><label for="cCur">Current password</label><input id="cCur" type="password" autocomplete="current-password"></div>
+      <div class="field"><label for="cNew">New password (min 8 characters)</label><input id="cNew" type="password" autocomplete="new-password"></div>
+      <p class="form-msg" id="cMsg"></p>
+      <button class="btn" id="cSave" style="width:100%">Change password</button>
+    </div>` : `
+    <button class="btn" id="toRegister" style="width:100%;margin-top:16px">Create your ONNO AI account</button>`}`;
+  if (acc) {
+    document.getElementById('pSave').onclick = async () => {
+      const msg = document.getElementById('pMsg');
+      const r = await fetch('/api/auth/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: tg ? tg.initData : '', firstName: document.getElementById('pFirst').value, lastName: document.getElementById('pLast').value }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) return formMsg(msg, d.error || 'Could not save.');
+      state.user = d.user; formMsg(msg, '✅ Profile saved.', true); setTimeout(accountView, 700);
+    };
+    document.getElementById('cSave').onclick = async () => {
+      const msg = document.getElementById('cMsg');
+      const { ok, data } = await apiPost('/api/auth/change-password', { initData: tg ? tg.initData : '', currentPassword: document.getElementById('cCur').value, newPassword: document.getElementById('cNew').value });
+      if (!ok) return formMsg(msg, data.error || 'Could not change password.');
+      formMsg(msg, '✅ Password changed.', true);
+      document.getElementById('cCur').value = ''; document.getElementById('cNew').value = '';
+    };
+  } else {
+    document.getElementById('toRegister').onclick = () => registerView();
+  }
 }
 function settingsView() {
   const t = settings.theme;
@@ -308,9 +485,20 @@ async function init() {
     if (tg && tg.initData) {
       try {
         const r = await fetch('/api/auth/telegram', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: tg.initData }) });
-        if (r.ok) { const d = await r.json(); state.user = d.user; state.isOwner = !!d.isOwner; }
+        if (r.ok) { const d = await r.json(); state.user = d.user; state.isOwner = !!d.isOwner; state.account = d.account || null; }
       } catch { /* account view shows the open-from-Telegram state */ }
     }
+    if (!state.user && state.sessionToken) {
+      try {
+        const r = await fetch('/api/auth/session', { headers: { Authorization: 'Bearer ' + state.sessionToken } });
+        if (r.ok) { const d = await r.json(); state.account = d.account; state.user = d.user; state.isOwner = !!d.isOwner; }
+        else { localStorage.removeItem('onno-session'); state.sessionToken = null; }
+      } catch { /* stay guest */ }
+    }
+    // First-entry gate: a verified Telegram user without an ONNO AI account
+    // creates one first; an unverified account finishes email verification.
+    if (state.user && !state.account) return registerView();
+    if (state.user && state.account && !state.account.emailVerified) return verifyView(state.account.email);
     navigate('home');
   } catch { errorView(); }
 }

@@ -19,6 +19,15 @@ export const config = {
   uploadsDir: process.env.UPLOADS_DIR ?? (dbPath === ':memory:' ? '/tmp/onno-uploads' : join(dirname(dbPath), 'uploads')),
   // Selling is NOT activated yet (owner's rule). When true later, paid downloads unlock via verified orders.
   paymentsEnabled: (process.env.PAYMENTS_ENABLED ?? 'false').toLowerCase() === 'true',
+  // Email sending (verification + password recovery). Set these in Railway when the
+  // owner chooses an email service. Until then the mailer honestly reports not-configured.
+  smtp: {
+    host: process.env.SMTP_HOST ?? '',
+    port: Number(process.env.SMTP_PORT ?? 587),
+    user: process.env.SMTP_USER ?? '',
+    pass: process.env.SMTP_PASS ?? '',
+    from: process.env.SMTP_FROM ?? '',
+  },
   // Secure Owner identification: numeric Telegram IDs from env ONLY. Never hardcode in code/chat.
   ownerTelegramIds: (process.env.OWNER_TELEGRAM_IDS ?? '')
     .split(',').map((s) => s.trim()).filter(Boolean).map(Number).filter((n) => Number.isFinite(n)),

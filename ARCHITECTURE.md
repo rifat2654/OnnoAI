@@ -18,6 +18,15 @@ TypeScript • grammY (Telegram Bot) • Express API • SQLite (node:sqlite, WA
 - Mini App auth verifies Telegram's HMAC signature server-side.
 - Production startup refuses to run without BOT_TOKEN, OWNER_TELEGRAM_IDS and a 16+ char ADMIN_SECRET, or with dev auth on.
 
+## User accounts & authentication (BUILT 2026-11-30)
+- Telegram identity is PRIMARY: Mini App auth verifies Telegram initData; returning verified users enter automatically
+- Email/password layer LINKED to the Telegram user: `accounts` (unique email, unique user_id — duplicates impossible at DB level), passwords hashed with scrypt + per-password salt, never stored/logged/returned in plaintext
+- Registration on first Mini App entry → 6-digit email verification code (15-min expiry, only its hash stored, new code invalidates old) → verified account
+- Login (email+password, requires verified email) issues a 30-day session; only the token hash is stored. Sessions power the future website login
+- Password recovery: generic-response forgot flow (no email enumeration) + hashed reset code; password change from Profile settings invalidates all sessions
+- Profile settings in My Account: display name edit, password change, email + verification status
+- Email SENDING is provider-ready (`src/mailer.ts`, SMTP env vars) but intentionally NOT configured yet, per the owner's explicit instruction — do not ask him for email credentials until sending setup becomes necessary. Until then the UI honestly says email delivery is being set up
+
 ## Product management (BUILT 2026-11-30, per owner's updated priority)
 - `products` table + `orders` table (orders prepared only — no rows until payments activate)
 - Owner Dashboard at `/admin` (login = ADMIN_SECRET, same pattern as ClickGrow): full CRUD, cover image upload (JPG/PNG/WebP), digital file upload (PDF/ZIP/EPUB/DOCX/TXT/MP3/MP4, 50MB), section (Market/Books) + category, regular + optional discount price (Taka, validated server-side), draft/published status, publish/hide anytime, customer-style preview, delete (removes files too)

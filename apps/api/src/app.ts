@@ -14,6 +14,11 @@ import {
   type Db, type Product,
 } from './db.js';
 import { verifyInitData } from './telegramVerify.js';
+import {
+  validEmail, validPassword, getAccountByEmail, getAccountByUserId, createAccount, publicAccount,
+  issueCode, consumeCode, createSession, getSessionAccount, setPassword, markEmailVerified, verifyPassword, updateProfileName,
+} from './auth.js';
+import { sendMail, codeEmail, mailerConfigured } from './mailer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -85,16 +90,122 @@ export function createApp(db: Db) {
     productCategories: PRODUCT_CATEGORIES, paymentsEnabled: config.paymentsEnabled,
   }));
 
-  app.post('/api/auth/telegram', (req, res) => {
-    const initData: string = req.body?.initData ?? '';
+  // Resolves the verified Telegram user behind a request (Mini App initData, or dev user locally).
+  const telegramUser = (req: express.Request) => {
     if (config.allowDevAuth && req.body?.devUser) {
-      const u = registerUser(db, { telegramId: Number(req.body.devUser.id), username: req.body.devUser.username, firstName: req.body.devUser.first_name ?? 'Dev' });
-      return res.json({ user: u, isOwner: isOwner(u.telegram_id) });
+      return registerUser(db, { telegramId: Number(req.body.devUser.id), username: req.body.devUser.username, firstName: req.body.devUser.first_name ?? 'Dev' });
     }
+    const initData: string = req.body?.initData ?? req.header('x-init-data') ?? '';
     const verified = verifyInitData(initData, config.botToken);
-    if (!verified) return res.status(401).json({ error: 'Invalid Telegram auth' });
-    const u = registerUser(db, { telegramId: verified.id, username: verified.username, firstName: verified.first_name });
-    return res.json({ user: u, isOwner: isOwner(u.telegram_id) });
+    if (!verified) return null;
+    return registerUser(db, { telegramId: verified.id, username: verified.username, firstName: verified.first_name });
+  };
+  const withAccount = (u: ReturnType<typeof registerUser>) => {
+    const acc = getAccountByUserId(db, u.id);
+    return { user: u, isOwner: isOwner(u.telegram_id), account: acc ? publicAccount(acc) : null };
+  };
+
+  app.post('/api/auth/telegram', (req, res) => {
+    const u = telegramUser(req);
+    if (!u) return res.status(401).json({ error: 'Invalid Telegram auth' });
+    return res.json(withAccount(u));
+  });
+
+  /* ---------- Email/password accounts (linked to verified Telegram identity) ---------- */
+  app.post('/api/auth/register', async (req, res) => {
+    const u = telegramUser(req);
+    if (!u) return res.status(401).json({ error: 'Open ONNO AI from Telegram to create your account.' });
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    if (!validEmail(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
+    if (!validPassword(password)) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    if (getAccountByUserId(db, u.id)) return res.status(409).json({ error: 'This Telegram account already has an ONNO AI account.' });
+    if (getAccountByEmail(db, email)) return res.status(409).json({ error: 'This email is already registered. Please log in instead.' });
+    const acc = createAccount(db, u.id, email, password);
+    const code = issueCode(db, acc.id, 'verify');
+    const mail = codeEmail('verify', code);
+    const sent = await sendMail(email, mail.subject, mail.text);
+    return res.status(201).json({
+      account: publicAccount(acc), emailSent: sent, emailServiceConfigured: mailerConfigured(),
+      ...(config.allowDevAuth ? { devCode: code } : {}),
+    });
+  });
+
+  app.post('/api/auth/verify-email', (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const acc = getAccountByEmail(db, email);
+    if (!acc) return res.status(404).json({ error: 'Account not found.' });
+    if (acc.email_verified_at) return res.json({ account: publicAccount(acc) });
+    if (!consumeCode(db, acc.id, 'verify', String(req.body?.code ?? ''))) return res.status(400).json({ error: 'Invalid or expired code. Please check the code or register again for a new one.' });
+    markEmailVerified(db, acc.id);
+    return res.json({ account: publicAccount(getAccountByEmail(db, email)!) });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const acc = getAccountByEmail(db, email);
+    if (!acc || !verifyPassword(String(req.body?.password ?? ''), acc.password_hash))
+      return res.status(401).json({ error: 'Email or password is incorrect.' });
+    if (!acc.email_verified_at) return res.status(403).json({ error: 'Please verify your email first.', needsVerification: true });
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(acc.user_id) as unknown as ReturnType<typeof getUser>;
+    const token = createSession(db, acc.id);
+    return res.json({ token, account: publicAccount(acc), telegramId: user?.telegram_id ?? null });
+  });
+
+  app.get('/api/auth/session', (req, res) => {
+    const token = (req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
+    const acc = getSessionAccount(db, token);
+    if (!acc) return res.status(401).json({ error: 'Session expired. Please log in again.' });
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(acc.user_id) as unknown as ReturnType<typeof getUser>;
+    return res.json({ account: publicAccount(acc), user: user ?? null, isOwner: user ? isOwner(user.telegram_id) : false });
+  });
+
+  app.post('/api/auth/forgot', async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const acc = getAccountByEmail(db, email);
+    let devCode: string | undefined; let sent = false;
+    if (acc) {
+      const code = issueCode(db, acc.id, 'reset');
+      const mail = codeEmail('reset', code);
+      sent = await sendMail(email, mail.subject, mail.text);
+      if (config.allowDevAuth) devCode = code;
+    }
+    // Generic response either way — never reveals whether an email is registered.
+    return res.json({ ok: true, emailSent: sent, emailServiceConfigured: mailerConfigured(), ...(devCode ? { devCode } : {}) });
+  });
+
+  app.post('/api/auth/reset', (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const newPassword = String(req.body?.newPassword ?? '');
+    if (!validPassword(newPassword)) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    const acc = getAccountByEmail(db, email);
+    if (!acc || !consumeCode(db, acc.id, 'reset', String(req.body?.code ?? '')))
+      return res.status(400).json({ error: 'Invalid or expired code.' });
+    setPassword(db, acc.id, newPassword);
+    return res.json({ ok: true });
+  });
+
+  app.put('/api/auth/profile', (req, res) => {
+    const u = telegramUser(req);
+    if (!u) return res.status(401).json({ error: 'Invalid Telegram auth' });
+    const firstName = String(req.body?.firstName ?? '').trim();
+    if (!firstName || firstName.length > 60) return res.status(400).json({ error: 'Name is required (max 60 chars).' });
+    const lastName = String(req.body?.lastName ?? '').trim().slice(0, 60) || null;
+    updateProfileName(db, u.id, firstName, lastName);
+    return res.json(withAccount(getUser(db, u.telegram_id)!));
+  });
+
+  app.post('/api/auth/change-password', (req, res) => {
+    const u = telegramUser(req);
+    if (!u) return res.status(401).json({ error: 'Invalid Telegram auth' });
+    const acc = getAccountByUserId(db, u.id);
+    if (!acc) return res.status(404).json({ error: 'No email account linked yet.' });
+    if (!verifyPassword(String(req.body?.currentPassword ?? ''), acc.password_hash))
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    const newPassword = String(req.body?.newPassword ?? '');
+    if (!validPassword(newPassword)) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    setPassword(db, acc.id, newPassword);
+    return res.json({ ok: true });
   });
 
   app.get('/api/me', (req, res) => {
