@@ -21,7 +21,7 @@ import {
 } from './auth.js';
 import { getAccountSummary, saveSettings, type UserSettings } from './accountInfo.js';
 import { recordReferral, onEmailVerified, getReferralConfig, setReferralConfig, referralTotals } from './referrals.js';
-import { importTelegramPhoto } from './telegramPhoto.js';
+import { importTelegramPhoto, importTelegramPhotoBounded } from './telegramPhoto.js';
 import { sendMail, codeEmail, mailerConfigured } from './mailer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -112,7 +112,7 @@ export function createApp(db: Db) {
     return { user: u, isOwner: isOwner(u.telegram_id), account: acc ? publicAccount(acc) : null, avatarUrl: avatarFile ? `/api/avatars/${avatarFile}` : null };
   };
 
-  app.post('/api/auth/telegram', (req, res) => {
+  app.post('/api/auth/telegram', async (req, res) => {
     const u = telegramUser(req);
     if (!u) return res.status(401).json({ error: 'Invalid Telegram auth' });
     // Referral attribution (first-touch, new users only): the Mini App forwards
@@ -122,7 +122,14 @@ export function createApp(db: Db) {
       const ageMs = Date.now() - new Date(String(u.created_at).replace(' ', 'T') + 'Z').getTime();
       if (ageMs < 10 * 60 * 1000) recordReferral(db, sp.slice(4), u.id);
     }
-    void importTelegramPhoto(db, u); // background: keep the Telegram photo in sync
+    // First import is awaited (bounded) so the photo is already in THIS
+    // response; later opens refresh in the background when it changed.
+    if (!u.telegram_photo_file) {
+      await importTelegramPhotoBounded(db, u);
+      const fresh = getUser(db, u.telegram_id);
+      return res.json(withAccount(fresh ?? u));
+    }
+    void importTelegramPhoto(db, u);
     return res.json(withAccount(u));
   });
 
@@ -222,9 +229,16 @@ export function createApp(db: Db) {
     return (db.prepare('SELECT * FROM users WHERE id = ?').get(acc.user_id) as unknown as ReturnType<typeof getUser>) ?? null;
   };
 
-  app.get('/api/me/summary', (req, res) => {
-    const u = anyUser(req);
+  app.get('/api/me/summary', async (req, res) => {
+    let u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    // Self-healing: if the Telegram photo was never imported (e.g. the entry
+    // path skipped /api/auth/telegram), fetch it now — awaited, bounded — and
+    // answer with the fresh row so THIS response already carries the photo.
+    if (!u.telegram_photo_file) {
+      await importTelegramPhotoBounded(db, u);
+      u = getUser(db, u.telegram_id) ?? u;
+    }
     return res.json(getAccountSummary(db, u));
   });
 
@@ -297,7 +311,7 @@ export function createApp(db: Db) {
   });
   app.get('/api/avatars/:name', (req, res) => {
     const name = String(req.params.name);
-    if (!/^\d+-[A-Za-z0-9-]{8,48}\.(jpg|jpeg|png|webp)$/.test(name)) return res.status(404).json({ error: 'Not found' });
+    if (!/^\d+-[A-Za-z0-9_-]{8,48}\.(jpg|jpeg|png|webp)$/.test(name)) return res.status(404).json({ error: 'Not found' });
     const path = join(config.uploadsDir, 'avatars', name);
     if (!existsSync(path)) return res.status(404).json({ error: 'Not found' });
     return res.sendFile(path);

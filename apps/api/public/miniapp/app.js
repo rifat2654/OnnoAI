@@ -424,7 +424,7 @@ function renderAccount(s) {
         ${avatarHtml()}
         <div>
           <button class="btn" id="photoBtn" style="padding:9px 16px">📷 Change Photo</button>
-          ${p.avatarUrl ? '<button class="link-btn" id="photoRemove" style="display:block;margin-top:7px;color:#ff8fa3">Remove photo</button>' : ''}
+          ${p.hasCustomAvatar ? '<button class="link-btn" id="photoRemove" style="display:block;margin-top:7px;color:#ff8fa3">Remove photo</button>' : ''}
           <input type="file" id="photoInput" accept="image/jpeg,image/png,image/webp" style="display:none">
         </div>
       </div>

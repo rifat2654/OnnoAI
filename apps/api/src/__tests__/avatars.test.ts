@@ -95,11 +95,16 @@ describe('Custom profile photo', () => {
       .run(`${row.id}-tgABC123.jpg`, 'ABC123', row.id);
     let s = await request(app2).get('/api/me/summary').set(bearer);
     expect(s.body.profile.avatarUrl).toBe(`/api/avatars/${row.id}-tgABC123.jpg`);
+    expect(s.body.profile.hasCustomAvatar).toBe(false); // Telegram photo only → no "Remove photo"
     expect((await request(app2).get(s.body.profile.avatarUrl)).status).toBe(200);
+    // Telegram file_unique_ids can contain '_' and '-' — those files must serve too:
+    writeFileSync(`/tmp/onno-test-uploads-avatar/avatars/${row.id}-tgAB_C-12.jpg`, JPG);
+    expect((await request(app2).get(`/api/avatars/${row.id}-tgAB_C-12.jpg`)).status).toBe(200);
     // Custom upload wins; removing it reverts to the Telegram photo:
     const up = await request(app2).post('/api/me/avatar').set(bearer).attach('avatar', PNG, 'mine.png');
     s = await request(app2).get('/api/me/summary').set(bearer);
     expect(s.body.profile.avatarUrl).toBe(up.body.avatarUrl);
+    expect(s.body.profile.hasCustomAvatar).toBe(true);
     await request(app2).delete('/api/me/avatar').set(bearer);
     s = await request(app2).get('/api/me/summary').set(bearer);
     expect(s.body.profile.avatarUrl).toBe(`/api/avatars/${row.id}-tgABC123.jpg`);
