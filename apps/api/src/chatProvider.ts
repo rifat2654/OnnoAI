@@ -13,9 +13,16 @@
  * Model selection: the requested model is tried first; if Gemini answers
  * 404 (model not available on this API key — Google retires/rotates free-tier
  * models), the known fallback list is tried in order and the first model
- * that answers is remembered for the process lifetime. Non-404 errors
- * (invalid key 400, permission 403, quota 429) are NOT masked by retries —
- * they surface immediately so the real problem stays diagnosable.
+ * that answers is remembered for the process lifetime.
+ *
+ * MULTIPLE KEYS (rotation): keys are read from GEMINI_API_KEYS (comma
+ * separated) and/or GEMINI_API_KEY, GEMINI_API_KEY_2 … _5 — values only ever
+ * live in environment variables. Calls start from the last known-good key;
+ * when a key fails with a key-scoped error (400 invalid, 403 denied,
+ * 404 no model, 429 quota exhausted) the next key is tried, so one dead or
+ * exhausted key never takes chat down while another key still works. If
+ * every key fails, the LAST error surfaces unchanged (diagnosable, never
+ * masked). Key values are never logged — only their index ("key #2 of 3").
  */
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
 export interface ChatRequest {
@@ -78,37 +85,80 @@ async function geminiOnce(apiKey: string, model: string, req: ChatRequest): Prom
   return text;
 }
 
-export const geminiProvider: ChatProvider = {
-  name: 'gemini',
-  isConfigured: () => !!process.env.GEMINI_API_KEY,
-  async complete(req: ChatRequest): Promise<string> {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY is not configured');
-    const requested = req.model || workingModel || DEFAULT_MODEL;
-    try {
-      const out = await geminiOnce(apiKey, requested, req);
-      workingModel = requested;
-      return out;
-    } catch (e) {
-      if (e instanceof GeminiError && e.status === 404) {
-        // Model unavailable on this key — walk the fallback list once.
-        for (const model of FALLBACK_MODELS) {
-          if (model === requested) continue;
-          try {
-            const out = await geminiOnce(apiKey, model, req);
-            workingModel = model;
-            console.log(`[chat] model ${requested} unavailable; using ${model}`);
-            return out;
-          } catch (e2) {
-            if (e2 instanceof GeminiError && e2.status === 404) continue;
-            throw e2;
-          }
+/** All configured Gemini keys, in priority order, de-duplicated. */
+export function getGeminiKeys(): string[] {
+  const out: string[] = [];
+  const push = (v?: string) => {
+    for (const part of String(v || '').split(',')) {
+      const k = part.trim();
+      if (k && !out.includes(k)) out.push(k);
+    }
+  };
+  push(process.env.GEMINI_API_KEYS);
+  push(process.env.GEMINI_API_KEY);
+  for (let i = 2; i <= 5; i++) push(process.env[`GEMINI_API_KEY_${i}`]);
+  return out;
+}
+
+const KEY_SCOPED = new Set([400, 403, 404, 429]); // invalid / denied / no model / quota → try next key
+let workingKeyIndex = 0;
+
+async function completeWithModelFallback(apiKey: string, req: ChatRequest): Promise<string> {
+  const requested = req.model || workingModel || DEFAULT_MODEL;
+  try {
+    const out = await geminiOnce(apiKey, requested, req);
+    workingModel = requested;
+    return out;
+  } catch (e) {
+    if (e instanceof GeminiError && e.status === 404) {
+      for (const model of FALLBACK_MODELS) {
+        if (model === requested) continue;
+        try {
+          const out = await geminiOnce(apiKey, model, req);
+          workingModel = model;
+          console.log(`[chat] model ${requested} unavailable; using ${model}`);
+          return out;
+        } catch (e2) {
+          if (e2 instanceof GeminiError && e2.status === 404) continue;
+          throw e2;
         }
       }
-      throw e;
     }
+    throw e;
+  }
+}
+
+export const geminiProvider: ChatProvider = {
+  name: 'gemini',
+  isConfigured: () => getGeminiKeys().length > 0,
+  async complete(req: ChatRequest): Promise<string> {
+    const keys = getGeminiKeys();
+    if (!keys.length) throw new Error('GEMINI_API_KEY is not configured');
+    let lastError: unknown = null;
+    for (let n = 0; n < keys.length; n++) {
+      const idx = (workingKeyIndex + n) % keys.length;
+      try {
+        const out = await completeWithModelFallback(keys[idx], req);
+        if (idx !== workingKeyIndex) {
+          console.log(`[chat] switched to key #${idx + 1} of ${keys.length}`);
+          workingKeyIndex = idx;
+        }
+        return out;
+      } catch (e) {
+        lastError = e;
+        if (e instanceof GeminiError && KEY_SCOPED.has(e.status) && keys.length > 1) {
+          console.log(`[chat] key #${idx + 1} of ${keys.length} failed (${e.status}); trying next key`);
+          continue;
+        }
+        throw e;
+      }
+    }
+    throw lastError;
   },
 };
+
+/** Number of configured keys (count only — values never leave the env). */
+export function geminiKeyCount(): number { return getGeminiKeys().length; }
 
 let current: ChatProvider = geminiProvider;
 export function getChatProvider(): ChatProvider { return current; }

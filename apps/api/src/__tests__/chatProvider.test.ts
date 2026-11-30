@@ -45,3 +45,55 @@ describe('Gemini provider model fallback', () => {
     expect(geminiProvider.isConfigured()).toBe(false);
   });
 });
+
+describe('Gemini multi-key rotation', () => {
+  it('collects keys from GEMINI_API_KEYS + numbered vars, de-duplicated, in order', async () => {
+    const { getGeminiKeys } = await import('../chatProvider.js');
+    process.env.GEMINI_API_KEYS = 'k1, k2';
+    process.env.GEMINI_API_KEY = 'k2'; // duplicate of k2 — must appear once
+    process.env.GEMINI_API_KEY_2 = 'k3';
+    try {
+      expect(getGeminiKeys()).toEqual(['k1', 'k2', 'k3']);
+    } finally {
+      delete process.env.GEMINI_API_KEYS; delete process.env.GEMINI_API_KEY_2;
+    }
+  });
+
+  it('rotates to the next key on 429 and sticks to the working key', async () => {
+    const { geminiProvider } = await import('../chatProvider.js');
+    process.env.GEMINI_API_KEY = 'quotaKey';
+    process.env.GEMINI_API_KEY_2 = 'goodKey';
+    let quotaCalls = 0;
+    stubFetch((url) => {
+      if (url.includes('key=quotaKey')) { quotaCalls++; return { status: 429, body: { error: { message: 'quota exceeded' } } }; }
+      if (url.includes('key=goodKey')) return { status: 200, body: { candidates: [{ content: { parts: [{ text: 'reply via second key' }] } }] } };
+      return { status: 400, body: { error: { message: 'unexpected key' } } };
+    });
+    try {
+      const out = await geminiProvider.complete({ systemPrompt: '', history: [], message: 'hi' });
+      expect(out).toBe('reply via second key');
+      expect(quotaCalls).toBe(1);
+      // Next call starts at the working key — the exhausted key is not retried first.
+      const out2 = await geminiProvider.complete({ systemPrompt: '', history: [], message: 'again' });
+      expect(out2).toBe('reply via second key');
+      expect(quotaCalls).toBe(1);
+    } finally { delete process.env.GEMINI_API_KEY_2; }
+  });
+
+  it('surfaces the last error when every key fails', async () => {
+    const { geminiProvider } = await import('../chatProvider.js');
+    process.env.GEMINI_API_KEY = 'badOne';
+    process.env.GEMINI_API_KEY_2 = 'badTwo';
+    stubFetch((url) => url.includes('key=badOne')
+      ? { status: 429, body: { error: { message: 'quota A' } } }
+      : { status: 403, body: { error: { message: 'denied B' } } });
+    try {
+      // Start index is sticky from earlier tests, so either key may be tried
+      // last — what matters: BOTH are tried and a real key error surfaces.
+      let err: any = null;
+      try { await geminiProvider.complete({ systemPrompt: '', history: [], message: 'hi' }); } catch (e) { err = e; }
+      expect(err).toBeTruthy();
+      expect([403, 429]).toContain(err.status);
+    } finally { delete process.env.GEMINI_API_KEY_2; }
+  });
+});

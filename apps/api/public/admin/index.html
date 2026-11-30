@@ -376,7 +376,7 @@ $('aiTestBtn').addEventListener('click', async () => {
   m.textContent = 'Testing — making a real call to Gemini…'; m.className = 'msg';
   try {
     const d = await api('/api/owner/ai-test', { headers: headers() });
-    if (d.ok) { m.textContent = `✅ AI works! Provider: ${d.provider}, reply: "${d.reply}", took ${d.latencyMs}ms.`; m.className = 'msg ok'; }
+    if (d.ok) { m.textContent = `✅ AI works! Provider: ${d.provider}, keys configured: ${d.keys ?? 1}, reply: "${d.reply}", took ${d.latencyMs}ms.`; m.className = 'msg ok'; }
     else { m.textContent = '❌ ' + (d.error || 'AI test failed.'); m.className = 'msg err'; }
   } catch (e) { m.textContent = '❌ ' + (e.message || 'AI test failed.'); m.className = 'msg err'; }
 });
