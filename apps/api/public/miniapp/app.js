@@ -994,7 +994,7 @@ function paintHeader() {
   topbar.style.transform = 'translateY(' + hdrOffset + 'px)';
   const max = document.documentElement.scrollHeight - window.innerHeight;
   const p = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
-  progressEl.style.transform = 'scaleX(' + p + ')';
+  progressEl.style.transform = 'translateY(' + hdrOffset + 'px) scaleX(' + p + ')';
   document.body.classList.toggle('scrolled', window.scrollY > 8);
 }
 function handleScroll() {

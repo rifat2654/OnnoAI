@@ -3,7 +3,7 @@
    Dark default, light supported, Telegram-aware, motion-safe. */
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 :root{
-  --radius:20px; --nav-h:70px; --header-h:calc(70px + env(safe-area-inset-top, 0px));
+  --radius:20px; --nav-h:70px; --header-h:calc(56px + env(safe-area-inset-top, 0px));
   --purple:#7c6cff; --violet:#8b5cf6; --blue:#2f7bff; --cyan:#22d3ee;
   --grad:linear-gradient(120deg,var(--purple),var(--blue) 55%,var(--cyan));
   --ease:cubic-bezier(.22,.9,.28,1);
@@ -43,11 +43,11 @@ html[data-theme="light"] body::before{background-image:radial-gradient(rgba(38,4
    drifting light streaks and a few soft particles. All animation is
    transform/opacity/background-position only (60fps-friendly) and the
    global reduced-motion rules below switch it off. */
-#scrollProgress{position:fixed;top:0;left:0;right:0;height:3px;z-index:60;transform-origin:0 50%;transform:scaleX(0);
+#scrollProgress{position:fixed;top:calc(var(--header-h) - 2px);left:0;right:0;height:3px;z-index:60;transform-origin:0 50%;transform:scaleX(0);
   background:linear-gradient(90deg,var(--purple),var(--blue) 55%,var(--cyan));box-shadow:0 0 12px rgba(80,120,255,.55);pointer-events:none}
 html[dir="rtl"] #scrollProgress{transform-origin:100% 50%}
 .topbar{position:fixed;top:0;left:0;right:0;z-index:50;height:var(--header-h);display:flex;align-items:center;justify-content:space-between;
-  padding:calc(12px + env(safe-area-inset-top, 0px)) 18px 12px;overflow:hidden;isolation:isolate;
+  padding:calc(8px + env(safe-area-inset-top, 0px)) 16px 8px;overflow:hidden;isolation:isolate;
   background:linear-gradient(115deg,rgba(124,108,255,.20),rgba(47,123,255,.10) 45%,rgba(34,211,238,.15)),var(--nav);
   background-size:180% 180%,auto;animation:auroraShift 16s ease-in-out infinite alternate;
   backdrop-filter:blur(18px) saturate(1.5);-webkit-backdrop-filter:blur(18px) saturate(1.5);
@@ -66,11 +66,11 @@ html[data-theme="light"] .topbar::before{opacity:.55}
 .topbar .particles{position:absolute;inset:0;z-index:-1;pointer-events:none}
 .topbar .particles i{position:absolute;width:4px;height:4px;border-radius:50%;background:radial-gradient(circle,#a5f3fc,rgba(34,211,238,0) 70%);opacity:.55;animation:particleFloat 7s ease-in-out infinite alternate}
 .topbar .particles i:nth-child(1){left:14%;top:16px;animation-duration:6s}
-.topbar .particles i:nth-child(2){left:34%;top:44px;animation-duration:8s;animation-delay:-2s;background:radial-gradient(circle,#ddd6fe,rgba(124,108,255,0) 70%)}
+.topbar .particles i:nth-child(2){left:34%;top:32px;animation-duration:8s;animation-delay:-2s;background:radial-gradient(circle,#ddd6fe,rgba(124,108,255,0) 70%)}
 .topbar .particles i:nth-child(3){left:52%;top:10px;animation-duration:7s;animation-delay:-4s}
-.topbar .particles i:nth-child(4){left:68%;top:40px;animation-duration:9s;animation-delay:-1s;background:radial-gradient(circle,#ddd6fe,rgba(124,108,255,0) 70%)}
+.topbar .particles i:nth-child(4){left:68%;top:30px;animation-duration:9s;animation-delay:-1s;background:radial-gradient(circle,#ddd6fe,rgba(124,108,255,0) 70%)}
 .topbar .particles i:nth-child(5){left:83%;top:18px;animation-duration:6.5s;animation-delay:-3s}
-.topbar .particles i:nth-child(6){left:93%;top:46px;animation-duration:8.5s;animation-delay:-5s;background:radial-gradient(circle,#a5f3fc,rgba(34,211,238,0) 70%)}
+.topbar .particles i:nth-child(6){left:93%;top:34px;animation-duration:8.5s;animation-delay:-5s;background:radial-gradient(circle,#a5f3fc,rgba(34,211,238,0) 70%)}
 @keyframes particleFloat{from{transform:translate3d(0,0,0);opacity:.25}to{transform:translate3d(6px,-7px,0);opacity:.65}}
 .top-actions{display:flex;align-items:center;gap:8px}
 body:not(.chat-open) #chatMenuBtn{display:none}
@@ -117,11 +117,11 @@ html[dir="rtl"] .chat-menu{right:auto;left:12px;transform-origin:top left}
 .conv-row h4{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .conv-row p{font-size:12px;color:var(--muted);margin-top:2px}
 .brand{display:flex;align-items:center;gap:11px}
-.logo-mark{position:relative;display:grid;place-items:center;width:44px;height:44px;border-radius:14px;background:var(--surface);border:1px solid var(--border-strong);box-shadow:var(--glow)}
-.logo-mark::after{content:"";position:absolute;inset:-1px;border-radius:14px;padding:1px;background:var(--grad);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;opacity:.75}
+.logo-mark{position:relative;display:grid;place-items:center;width:40px;height:40px;border-radius:13px;background:var(--surface);border:1px solid var(--border-strong);box-shadow:var(--glow)}
+.logo-mark::after{content:"";position:absolute;inset:-1px;border-radius:13px;padding:1px;background:var(--grad);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;opacity:.75}
 .brand-name{font-size:20.5px;font-weight:800;letter-spacing:.2px}
 .brand-name em{font-style:normal;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
-.icon-btn{width:41px;height:41px;border-radius:13px;border:1px solid var(--border);background:var(--surface);color:var(--text);display:grid;place-items:center;cursor:pointer;transition:transform .18s var(--ease),border-color .18s,box-shadow .18s;backdrop-filter:blur(10px)}
+.icon-btn{width:38px;height:38px;border-radius:12px;border:1px solid var(--border);background:var(--surface);color:var(--text);display:grid;place-items:center;cursor:pointer;transition:transform .18s var(--ease),border-color .18s,box-shadow .18s;backdrop-filter:blur(10px)}
 .icon-btn:hover{border-color:var(--border-strong);box-shadow:var(--glow)}
 .icon-btn:active{transform:scale(.9)}
 .icon-btn svg{width:20px;height:20px;fill:currentColor}
