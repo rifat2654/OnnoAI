@@ -1,39 +1,47 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
 <title>ONNO AI</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<style>
-  *{box-sizing:border-box;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-  body{background:var(--tg-theme-bg-color,#0f1220);color:var(--tg-theme-text-color,#fff);padding:20px 16px 32px}
-  .logo{font-size:28px;font-weight:800;letter-spacing:.5px;text-align:center;margin-top:8px}
-  .logo span{color:#7c6cff}
-  .sub{text-align:center;opacity:.75;font-size:14px;margin:6px 0 22px}
-  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-  .card{background:var(--tg-theme-secondary-bg-color,#1b1f33);border:1px solid rgba(124,108,255,.35);border-radius:16px;padding:18px 14px;text-align:center}
-  .card .emoji{font-size:30px}
-  .card h3{font-size:15px;margin:8px 0 4px}
-  .card p{font-size:12px;opacity:.7;min-height:30px}
-  .badge{display:inline-block;margin-top:8px;font-size:11px;font-weight:700;color:#ffd76a;border:1px solid #ffd76a;border-radius:999px;padding:3px 10px}
-  .foot{text-align:center;opacity:.55;font-size:12px;margin-top:22px}
-</style>
+<link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <div class="logo">ONNO <span>AI</span></div>
-  <div class="sub">Your all-in-one AI platform</div>
-  <div class="grid" id="grid"></div>
-  <div class="foot">ONNO AI • All sections launching soon 🚧</div>
-<script>
-  const tg = window.Telegram && window.Telegram.WebApp; if (tg) { tg.ready(); tg.expand(); }
-  fetch('/api/config').then(r=>r.json()).then(cfg=>{
-    document.getElementById('grid').innerHTML = cfg.sections.map(s=>
-      `<div class="card"><div class="emoji">${s.emoji}</div><h3>${s.title}</h3><p>${s.tagline}</p><span class="badge">COMING SOON</span></div>`
-    ).join('');
-    // Foundation auth handshake (ready for future features — no sales/payments yet)
-    if (tg && tg.initData) fetch('/api/auth/telegram',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData:tg.initData})}).catch(()=>{});
-  }).catch(()=>{ document.getElementById('grid').innerHTML='<p>Could not load. Please reopen the app.</p>'; });
-</script>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="30" height="30" fill="none"><defs><linearGradient id="lg" x1="0" y1="0" x2="48" y2="48"><stop stop-color="#7c6cff"/><stop offset=".55" stop-color="#2f7bff"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs><circle cx="24" cy="24" r="19" stroke="url(#lg)" stroke-width="5"/><circle cx="24" cy="24" r="5.5" fill="url(#lg)"/></svg>
+      </span>
+      <span class="brand-name">ONNO <em>AI</em></span>
+    </div>
+    <button id="themeQuick" class="icon-btn" aria-label="Toggle light or dark theme"></button>
+  </header>
+
+  <main id="app" tabindex="-1" aria-live="polite"></main>
+
+  <nav class="bottom-nav" aria-label="Main navigation">
+    <button data-nav="home" class="nav-btn is-active">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1z" fill="currentColor"/></svg>
+      <span>Home</span>
+    </button>
+    <button data-nav="explore" class="nav-btn">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm3.7 6.3-2 5-5 2 2-5zM12 14.5A2.5 2.5 0 1 1 12 9.5a2.5 2.5 0 0 1 0 5z" fill="currentColor"/></svg>
+      <span>Explore</span>
+    </button>
+    <button data-nav="account" class="nav-btn">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0 2c-4.4 0-8 2.2-8 5v3h16v-3c0-2.8-3.6-5-8-5z" fill="currentColor"/></svg>
+      <span>My Account</span>
+    </button>
+    <button data-nav="settings" class="nav-btn">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13.5a8 8 0 0 0 0-3l2-1.6-2-3.4-2.4 1a8 8 0 0 0-2.6-1.5L14 2h-4l-.4 2.9A8 8 0 0 0 7 6.4l-2.4-1-2 3.4 2 1.6a8 8 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a8 8 0 0 0 2.6 1.5L10 22h4l.4-3a8 8 0 0 0 2.6-1.5l2.4 1 2-3.4zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z" fill="currentColor"/></svg>
+      <span>Settings</span>
+    </button>
+  </nav>
+
+<script src="./app.js"></script>
 </body>
 </html>

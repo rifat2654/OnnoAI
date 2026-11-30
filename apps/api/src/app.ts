@@ -18,7 +18,7 @@ export function createApp(db: Db) {
 
   // Public config for Mini App / future website — no secrets here.
   app.get('/api/config', (_req, res) => res.json({
-    brand: 'ONNO AI', botUsername: config.botUsername, sections: SECTIONS,
+    brand: 'ONNO AI', appVersion: '0.1.0', botUsername: config.botUsername, sections: SECTIONS,
   }));
 
   // Mini App auth: verified Telegram initData -> session info (foundation only, no sales).

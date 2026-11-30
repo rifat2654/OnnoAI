@@ -1,0 +1,247 @@
+'use strict';
+/* ONNO AI Mini App — real functional SPA. Data comes from /api/config and
+   verified Telegram auth (/api/auth/telegram). No fake stats or balances. */
+
+const tg = (window.Telegram && window.Telegram.WebApp) || null;
+const $app = document.getElementById('app');
+
+const ICONS = {
+  agents: '<svg viewBox="0 0 24 24"><path d="M12 2a2 2 0 0 1 2 2v1h3a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a4 4 0 0 1 4-4h3V4a2 2 0 0 1 2-2zM8.5 13.5A1.8 1.8 0 1 0 8.5 9.9a1.8 1.8 0 0 0 0 3.6zm7 0a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6zM8 18.5h8a3 3 0 0 0-3-1.6h-2A3 3 0 0 0 8 18.5z"/></svg>',
+  flow: '<svg viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11L9.8 22 19 9.8h-6.5z"/></svg>',
+  studio: '<svg viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm3 3 3 2.5L7 12zm5 0 3 2.5L12 12zm5 0 3 2.5L17 12zM10 16.5v-5l4.5 2.5z" fill-rule="evenodd"/></svg>',
+  market: '<svg viewBox="0 0 24 24"><path d="M3 3h3l2.7 12.4A2 2 0 0 0 10.7 17h7.9a2 2 0 0 0 2-1.6L22 7H6.1l-.5-2.5A1 1 0 0 0 4.6 3.7H3zm7 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm9 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/></svg>',
+  books: '<svg viewBox="0 0 24 24"><path d="M6 2h13a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 2a0 0 0 0 0 0 0v14h13V4zM7 7h9v2H7zm0 4h9v2H7z"/></svg>',
+  academy: '<svg viewBox="0 0 24 24"><path d="M12 3 1 8.5l11 5.5 9-4.5V15h2V8.5zm-6 8.6V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.4l-6 3z"/></svg>',
+  help: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm.1 17.3a1.7 1.7 0 1 1 0-3.4 1.7 1.7 0 0 1 0 3.4zM12 5.5c2 0 3.5 1.3 3.5 3 0 2.3-2.7 2.4-2.7 4h-2.1c0-2.5 2.6-2.7 2.6-4.1 0-.6-.5-1-1.2-1-.8 0-1.3.5-1.4 1.4H8.5C8.6 6.9 10 5.5 12 5.5z"/></svg>',
+  info: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm.1 15.5h-2.2V10h2.2zm0-9.7a1.8 1.8 0 1 1 0-3.6 1.8 1.8 0 0 1 0 3.6z"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M9.5 16.2 5.3 12l-1.8 1.8 6 6L21 8.4 19.2 6.6z"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><path d="M10 2a8 8 0 1 0 4.9 14.3l5 5 1.5-1.5-5-5A8 8 0 0 0 10 2zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12z"/></svg>',
+  empty: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM8 10.5h8V12H8zM8.5 15.5c1-1 2.2-1.4 3.5-1.4s2.5.4 3.5 1.4l-1 1.2c-.7-.6-1.5-.9-2.5-.9s-1.8.3-2.5.9z"/></svg>',
+  sun: '<svg viewBox="0 0 24 24"><path d="M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM11 2h2v3h-2zm0 17h2v3h-2zM2 11h3v2H2zm17 0h3v2h-3zM4.2 4.2l1.4-1.4 2.1 2.1-1.4 1.4zm12.1 12.1 1.4-1.4 2.1 2.1-1.4 1.4zm2.1-12.1 1.4 1.4-2.1 2.1-1.4-1.4zM6.3 17.7l1.4 1.4-2.1 2.1-1.4-1.4z"/></svg>',
+  moon: '<svg viewBox="0 0 24 24"><path d="M20.6 14.2A8.5 8.5 0 0 1 9.8 3.4a.6.6 0 0 0-.7-.8 10 10 0 1 0 12.3 12.3.6.6 0 0 0-.8-.7z"/></svg>',
+};
+const TILE = { agents: 't-agents', flow: 't-flow', studio: 't-studio', market: 't-market', books: 't-books', academy: 't-academy' };
+
+const settings = Object.assign(
+  { theme: 'auto', haptics: true, reduceMotion: false },
+  JSON.parse(localStorage.getItem('onno-settings') || '{}')
+);
+function saveSettings() { localStorage.setItem('onno-settings', JSON.stringify(settings)); }
+
+const state = { config: null, user: null, isOwner: false, view: 'home', detail: null, prevView: 'home', query: '' };
+
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function haptic(type) {
+  if (!settings.haptics || !tg || !tg.HapticFeedback) return;
+  try { type === 'select' ? tg.HapticFeedback.selectionChanged() : tg.HapticFeedback.impactOccurred('light'); } catch {}
+}
+function resolvedTheme() {
+  if (settings.theme !== 'auto') return settings.theme;
+  return (tg && tg.colorScheme) || 'dark';
+}
+function applyTheme() {
+  const t = resolvedTheme();
+  document.documentElement.dataset.theme = t;
+  document.getElementById('themeQuick').innerHTML = t === 'dark' ? ICONS.sun : ICONS.moon;
+  document.body.classList.toggle('reduce-motion', !!settings.reduceMotion);
+  if (tg) { try { tg.setHeaderColor(t === 'dark' ? '#0b1026' : '#e2e8fb'); tg.setBackgroundColor(t === 'dark' ? '#070a18' : '#eef1fc'); } catch {} }
+}
+
+/* ---------- states ---------- */
+function loadingView() {
+  $app.innerHTML = `<div class="skel" style="height:104px;border-radius:24px"></div>
+    <div class="skel" style="height:22px;width:45%;margin:24px 0 12px"></div>
+    <div class="grid">${'<div class="skel" style="height:158px"></div>'.repeat(4)}</div>`;
+}
+function errorView(msg) {
+  $app.innerHTML = `<div class="state"><div class="big">${ICONS.empty}</div>
+    <h3>Something went wrong</h3><p>${esc(msg || 'Could not load ONNO AI. Check your connection and try again.')}</p>
+    <button class="btn" id="retryBtn">Try again</button></div>`;
+  document.getElementById('retryBtn').onclick = () => { haptic(); init(); };
+}
+function emptyState(title, text) {
+  return `<div class="state"><div class="big">${ICONS.empty}</div><h3>${esc(title)}</h3><p>${esc(text)}</p></div>`;
+}
+
+/* ---------- shared pieces ---------- */
+function displayName() {
+  if (state.user) return state.user.first_name || 'friend';
+  const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+  return (u && u.first_name) || 'friend';
+}
+function avatarHtml(cls) {
+  const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+  if (u && u.photo_url) return `<img class="avatar ${cls || ''}" src="${esc(u.photo_url)}" alt="">`;
+  const initials = (displayName().trim()[0] || 'O').toUpperCase();
+  return `<div class="avatar avatar-fallback ${cls || ''}" aria-hidden="true">${esc(initials)}</div>`;
+}
+function cardHtml(s) {
+  return `<button class="card" data-section="${s.id}" aria-label="${esc(s.title)} — coming soon">
+    <span class="tile ${TILE[s.id]}">${ICONS[s.id]}</span>
+    <h3>${esc(s.title)}</h3><p>${esc(s.tagline)}</p>
+    <span class="badge">COMING SOON</span></button>`;
+}
+function bindCards(root) {
+  root.querySelectorAll('[data-section]').forEach((el) => el.addEventListener('click', () => { haptic(); openSection(el.dataset.section); }));
+}
+
+/* ---------- views ---------- */
+function homeView() {
+  const secs = state.config.sections;
+  const roleChip = state.user
+    ? `<span class="chip"><span class="dot"></span>${state.isOwner ? 'Owner account' : 'Registered member'}</span>`
+    : `<span class="chip"><span class="dot"></span>ONNO AI member</span>`;
+  $app.innerHTML = `
+    <section class="hero"><div class="profile">${avatarHtml()}
+      <div><h1>Welcome, ${esc(displayName())} 👋</h1>
+      <p class="sub">Your all-in-one AI platform — agents, automation, studio, market, books & academy.</p>
+      ${roleChip}</div></div></section>
+    <div class="section-title"><h2>Explore ONNO AI</h2><span>${secs.length} sections</span></div>
+    <div class="grid">${secs.map(cardHtml).join('')}</div>
+    <div class="section-title"><h2>Need anything?</h2></div>
+    <div class="quick">
+      <button data-goto="help">${ICONS.help} Help & FAQ</button>
+      <button data-goto="about">${ICONS.info} About ONNO AI</button>
+    </div>`;
+  bindCards($app);
+  bindGoto($app);
+}
+function exploreView() {
+  const q = state.query.trim().toLowerCase();
+  const secs = state.config.sections.filter((s) => !q || (s.title + ' ' + s.tagline + ' ' + s.description).toLowerCase().includes(q));
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>Explore</h2><span>${secs.length} of ${state.config.sections.length}</span></div>
+    <label class="search">${ICONS.search}<input id="q" type="search" placeholder="Search sections…" value="${esc(state.query)}" aria-label="Search sections"></label>
+    ${secs.length ? secs.map((s) => `<button class="row-card" data-section="${s.id}">
+        <span class="tile ${TILE[s.id]}">${ICONS[s.id]}</span>
+        <span><h3>${esc(s.title)}</h3><p>${esc(s.description)}</p></span>
+        <span class="badge" style="margin:0 0 0 auto">SOON</span></button>`).join('')
+      : emptyState('No sections found', 'Nothing matches your search yet. Try a different word.')}
+  `;
+  const input = document.getElementById('q');
+  input.addEventListener('input', () => { state.query = input.value; const pos = input.selectionStart; exploreView(); const n = document.getElementById('q'); n.focus(); n.setSelectionRange(pos, pos); });
+  bindCards($app);
+}
+function accountView() {
+  if (!state.user) {
+    $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>My Account</h2></div>` +
+      emptyState('Open from Telegram', 'Your account appears when you open ONNO AI from the Telegram bot, so we can verify it is really you.');
+    return;
+  }
+  const u = state.user;
+  $app.innerHTML = `
+    <section class="hero"><div class="profile">${avatarHtml()}
+      <div><h1>${esc(u.first_name)}${u.last_name ? ' ' + esc(u.last_name) : ''}</h1>
+      <p class="sub">${u.username ? '@' + esc(u.username) : 'ONNO AI member'}</p>
+      <span class="chip"><span class="dot"></span>${state.isOwner ? 'Owner' : 'Customer'} • Registered</span></div></div></section>
+    <div class="section-title"><h2>Account details</h2></div>
+    <div class="list">
+      <div class="item"><span class="k">Telegram ID</span><span class="v">${u.telegram_id}</span></div>
+      <div class="item"><span class="k">Role</span><span class="v">${state.isOwner ? 'Owner' : 'Customer'}</span></div>
+      <div class="item"><span class="k">Member since</span><span class="v">${esc(String(u.created_at).slice(0, 10))}</span></div>
+      <div class="item"><span class="k">Status</span><span class="v">Active</span></div>
+    </div>`;
+}
+function settingsView() {
+  const t = settings.theme;
+  const seg = (v, label) => `<button data-theme="${v}" aria-pressed="${t === v}">${label}</button>`;
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>Settings</h2></div>
+    <p style="color:var(--muted);font-size:13px;margin:0 2px 8px">Appearance</p>
+    <div class="seg" role="group" aria-label="Theme">${seg('auto', 'Auto')}${seg('dark', 'Dark')}${seg('light', 'Light')}</div>
+    <p style="color:var(--muted);font-size:13px;margin:18px 2px 8px">Experience</p>
+    <div class="list">
+      <div class="switch-row"><span>Haptic feedback<small>A gentle vibration on taps (Telegram only)</small></span>
+        <button class="switch" id="swHaptics" role="switch" aria-checked="${settings.haptics}" aria-label="Haptic feedback"></button></div>
+      <div class="switch-row"><span>Reduce animations<small>Calmer interface with minimal motion</small></span>
+        <button class="switch" id="swMotion" role="switch" aria-checked="${settings.reduceMotion}" aria-label="Reduce animations"></button></div>
+    </div>
+    <p style="color:var(--muted);font-size:13px;margin:18px 2px 8px">Support</p>
+    <div class="quick" style="margin-top:0">
+      <button data-goto="help">${ICONS.help} Help & FAQ</button>
+      <button data-goto="about">${ICONS.info} About ONNO AI</button>
+    </div>
+    <p style="text-align:center;color:var(--muted);font-size:12px;margin-top:22px">ONNO AI • Version ${esc(state.config.appVersion || '')} • Foundation</p>`;
+  $app.querySelectorAll('[data-theme]').forEach((b) => b.addEventListener('click', () => { settings.theme = b.dataset.theme; saveSettings(); applyTheme(); settingsView(); haptic('select'); }));
+  const bindSwitch = (id, key) => { const el = document.getElementById(id); el.addEventListener('click', () => { settings[key] = !settings[key]; saveSettings(); el.setAttribute('aria-checked', settings[key]); applyTheme(); haptic('select'); }); };
+  bindSwitch('swHaptics', 'haptics'); bindSwitch('swMotion', 'reduceMotion');
+  bindGoto($app);
+}
+function helpView() {
+  const faq = [
+    ['What is ONNO AI?', 'ONNO AI is an all-in-one AI platform inside Telegram: AI agents, automations, a content studio, a digital market, books and an academy — launching step by step.'],
+    ['Why does everything say Coming Soon?', 'The foundation is live first so your account and the platform are ready. Each section will open one by one, and launches will be announced in the bot.'],
+    ['How do I open the Mini App?', 'In the ONNO AI bot, tap the “Open ONNO AI App” button in the menu, or the menu button beside the message box.'],
+    ['Is my account free?', 'Yes. Registration is free, and this foundation has no payments or sales.'],
+    ['How do I change the theme?', 'Go to Settings and choose Auto, Dark or Light. Auto follows your Telegram theme.'],
+  ];
+  $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>Help & FAQ</h2></div>` +
+    faq.map(([q, a]) => `<details class="faq"><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('');
+}
+function aboutView() {
+  $app.innerHTML = `
+    <div class="detail-hero"><span class="tile" style="background:var(--grad)">${ICONS.info}</span>
+      <h1>About ONNO AI</h1>
+      <p>ONNO AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.</p></div>
+    <div class="section-title"><h2>What is coming</h2></div>
+    <ul class="feat">${state.config.sections.map((s) => `<li>${ICONS.check}<span><b>${esc(s.title)}</b> — ${esc(s.tagline)}</span></li>`).join('')}</ul>
+    <p style="text-align:center;color:var(--muted);font-size:12px;margin-top:16px">Version ${esc(state.config.appVersion || '')} • Foundation release</p>`;
+}
+function detailView(id) {
+  const s = state.config.sections.find((x) => x.id === id);
+  if (!s) return navigate(state.prevView);
+  $app.innerHTML = `
+    <div class="detail-hero"><span class="tile ${TILE[s.id]}">${ICONS[s.id]}</span>
+      <h1>${esc(s.title)}</h1><span class="badge">COMING SOON</span>
+      <p>${esc(s.description)}</p></div>
+    <div class="section-title"><h2>What it will include</h2></div>
+    <ul class="feat">${s.features.map((f) => `<li>${ICONS.check}<span>${esc(f)}</span></li>`).join('')}</ul>
+    <button class="btn" id="backBtn" style="width:100%">Back</button>`;
+  document.getElementById('backBtn').onclick = () => { haptic(); navigate(state.prevView); };
+}
+function bindGoto(root) {
+  root.querySelectorAll('[data-goto]').forEach((el) => el.addEventListener('click', () => { haptic(); state.prevView = state.view; navigate(el.dataset.goto); }));
+}
+
+/* ---------- navigation ---------- */
+const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView };
+function navigate(view) {
+  state.view = view; state.detail = null;
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.nav === view));
+  if (tg && tg.BackButton) tg.BackButton.hide();
+  (VIEWS[view] || homeView)();
+  window.scrollTo({ top: 0 });
+  $app.focus({ preventScroll: true });
+}
+function openSection(id) {
+  state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home';
+  state.detail = id;
+  detailView(id);
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView)); }
+  window.scrollTo({ top: 0 });
+}
+document.querySelectorAll('.nav-btn').forEach((b) => b.addEventListener('click', () => { haptic('select'); navigate(b.dataset.nav); }));
+document.getElementById('themeQuick').addEventListener('click', () => {
+  settings.theme = resolvedTheme() === 'dark' ? 'light' : 'dark'; saveSettings(); applyTheme(); haptic('select');
+  if (state.view === 'settings') settingsView();
+});
+
+/* ---------- boot ---------- */
+async function init() {
+  loadingView();
+  try {
+    const cfgRes = await fetch('/api/config');
+    if (!cfgRes.ok) throw new Error('Config failed');
+    state.config = await cfgRes.json();
+    if (tg && tg.initData) {
+      try {
+        const r = await fetch('/api/auth/telegram', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: tg.initData }) });
+        if (r.ok) { const d = await r.json(); state.user = d.user; state.isOwner = !!d.isOwner; }
+      } catch { /* account view shows the open-from-Telegram state */ }
+    }
+    navigate('home');
+  } catch { errorView(); }
+}
+applyTheme();
+if (tg) { try { tg.ready(); tg.expand(); } catch {} }
+init();
