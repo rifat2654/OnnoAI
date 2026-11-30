@@ -249,7 +249,7 @@ export function createApp(db: Db) {
     const next: UserSettings = {
       theme: ['auto', 'dark', 'light'].includes(req.body?.theme) ? req.body.theme : cur.theme,
       notifications: typeof req.body?.notifications === 'boolean' ? req.body.notifications : cur.notifications,
-      language: ['en', 'bn'].includes(req.body?.language) ? req.body.language : cur.language,
+      language: ['en', 'bn', 'hi', 'ar'].includes(req.body?.language) ? req.body.language : cur.language,
     };
     return res.json({ settings: saveSettings(db, u.id, next) });
   });

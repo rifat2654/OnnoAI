@@ -10,7 +10,8 @@ import { getReferralSummary, activePremiumExpiry } from './referrals.js';
  * yet (premium plans, referrals), the summary says so honestly instead of
  * inventing numbers.
  */
-export interface UserSettings { theme: 'auto' | 'dark' | 'light'; notifications: boolean; language: 'en' | 'bn' }
+export type AppLanguage = 'en' | 'bn' | 'hi' | 'ar';
+export interface UserSettings { theme: 'auto' | 'dark' | 'light'; notifications: boolean; language: AppLanguage }
 
 export function getSettings(db: Db, userId: number): UserSettings {
   const row = db.prepare('SELECT theme, notifications, language FROM user_settings WHERE user_id = ?')
@@ -19,7 +20,7 @@ export function getSettings(db: Db, userId: number): UserSettings {
   return {
     theme: (['auto', 'dark', 'light'].includes(row.theme) ? row.theme : 'auto') as UserSettings['theme'],
     notifications: !!row.notifications,
-    language: row.language === 'bn' ? 'bn' : 'en',
+    language: (['bn', 'hi', 'ar'].includes(row.language) ? row.language : 'en') as AppLanguage,
   };
 }
 
