@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ONNO AI — Owner Dashboard</title>
+<style>
+*{box-sizing:border-box;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+body{background:#070a18;color:#eef1ff;padding:18px 14px 48px}
+.wrap{max-width:860px;margin:0 auto}
+h1{font-size:22px} h1 em{font-style:normal;color:#7c6cff} h2{font-size:16px;margin:22px 0 10px}
+.sub{color:#9aa3c7;font-size:13px;margin-top:4px}
+.card{background:rgba(255,255,255,.045);border:1px solid rgba(148,163,255,.16);border-radius:16px;padding:16px;margin-top:14px}
+label{display:block;font-size:12.5px;color:#9aa3c7;margin:12px 0 5px}
+input,select,textarea{width:100%;padding:11px 12px;border-radius:11px;border:1px solid rgba(148,163,255,.25);background:rgba(255,255,255,.06);color:#eef1ff;font:inherit;font-size:14px}
+textarea{min-height:84px;resize:vertical}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:560px){.row{grid-template-columns:1fr}}
+.btn{padding:11px 18px;border:0;border-radius:11px;background:linear-gradient(120deg,#7c6cff,#2f7bff 55%,#22d3ee);color:#fff;font:inherit;font-weight:700;cursor:pointer;margin-top:14px}
+.btn.ghost{background:rgba(255,255,255,.08);border:1px solid rgba(148,163,255,.25)}
+.btn.danger{background:#3a1420;color:#ff8fa3;border:1px solid rgba(255,120,150,.4)}
+.btn.small{padding:8px 13px;margin-top:0;font-size:13px}
+.msg{margin-top:12px;font-size:13.5px}.ok{color:#34d399}.err{color:#ff8fa3}
+.prod{display:flex;gap:13px;padding:13px;border:1px solid rgba(148,163,255,.16);border-radius:14px;background:rgba(255,255,255,.04);margin-bottom:10px;align-items:flex-start}
+.prod img{width:64px;height:64px;object-fit:cover;border-radius:11px;background:rgba(255,255,255,.08);flex:none}
+.prod h3{font-size:15px}.prod p{font-size:12.5px;color:#9aa3c7;margin-top:3px;line-height:1.45}
+.pill{display:inline-block;font-size:10.5px;font-weight:800;letter-spacing:.5px;padding:3px 9px;border-radius:999px;margin-top:6px}
+.pill.pub{color:#34d399;border:1px solid rgba(52,211,153,.5)} .pill.draft{color:#ffd76a;border:1px solid rgba(255,215,106,.5)}
+.actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:9px}
+.price{font-weight:800}.strike{text-decoration:line-through;color:#9aa3c7;font-weight:400;margin-right:6px}
+.modal{position:fixed;inset:0;background:rgba(3,5,14,.75);display:none;place-items:center;padding:16px;z-index:50}
+.modal.open{display:grid}
+.preview{max-width:340px;width:100%;background:#0b1026;border:1px solid rgba(148,163,255,.25);border-radius:20px;overflow:hidden}
+.preview img{width:100%;height:180px;object-fit:cover;background:rgba(255,255,255,.06);display:block}
+.preview .body{padding:16px}.preview h3{font-size:17px}.preview p{color:#9aa3c7;font-size:13px;line-height:1.55;margin-top:6px}
+.buy{width:100%;margin-top:14px;padding:12px;border:0;border-radius:12px;background:linear-gradient(120deg,#7c6cff,#2f7bff 55%,#22d3ee);color:#fff;font-weight:700;font:inherit}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ONNO <em>AI</em> — Owner Dashboard 👑</h1>
+  <p class="sub">Only the Owner can add, edit, publish or remove products. The catalog starts empty — everything here is created by you.</p>
+
+  <div class="card" id="loginCard">
+    <label for="secret">ADMIN_SECRET (from Railway Variables — never share it)</label>
+    <input id="secret" type="password" autocomplete="off" placeholder="Paste your ADMIN_SECRET">
+    <button class="btn" id="loadBtn">Load dashboard</button>
+    <p class="msg" id="loginMsg"></p>
+  </div>
+
+  <div id="main" class="hidden">
+    <p class="sub" id="stats" style="margin-top:16px"></p>
+
+    <div class="card">
+      <h2 id="formTitle">➕ Add new product</h2>
+      <input type="hidden" id="fId">
+      <label>Product name *</label><input id="fTitle" maxlength="200" placeholder="e.g. My eBook name">
+      <div class="row">
+        <div><label>Section *</label><select id="fSection"><option value="market">🛒 ONNO Market</option><option value="books">📚 ONNO Books</option></select></div>
+        <div><label>Category *</label><select id="fCategory"></select></div>
+      </div>
+      <label>Description</label><textarea id="fDesc" placeholder="What is this product? What will the buyer get?"></textarea>
+      <div class="row">
+        <div><label>Regular price (Taka) * — 0 = Free</label><input id="fPrice" type="number" min="0" step="1" value="0"></div>
+        <div><label>Discount price (Taka) — optional</label><input id="fDiscount" type="number" min="0" step="1" placeholder="Leave empty for no discount"></div>
+      </div>
+      <div class="row">
+        <div><label>Cover image (JPG/PNG/WebP)</label><input id="fCover" type="file" accept=".jpg,.jpeg,.png,.webp"></div>
+        <div><label>Digital file (PDF/ZIP/EPUB/DOCX/TXT/MP3/MP4, max 50MB)</label><input id="fFile" type="file" accept=".pdf,.zip,.epub,.docx,.txt,.mp3,.mp4"></div>
+      </div>
+      <p class="sub" id="fileInfo"></p>
+      <button class="btn" id="saveBtn">Save product (as draft)</button>
+      <button class="btn ghost" id="previewBtn">👁 Preview</button>
+      <button class="btn ghost hidden" id="cancelEditBtn">Cancel edit</button>
+      <p class="msg" id="formMsg"></p>
+    </div>
+
+    <h2>📦 Your products</h2>
+    <div id="list"></div>
+    <p class="sub" id="emptyNote">No products yet. Add your first product above — it stays a draft until you publish it.</p>
+  </div>
+</div>
+
+<div class="modal" id="modal"><div class="preview" id="previewBox"></div></div>
+
+<script>
+'use strict';
+let SECRET = sessionStorage.getItem('onno-admin-secret') || '';
+let CATEGORIES = { market: [], books: [] };
+let PRODUCTS = [];
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const headers = () => ({ 'x-admin-secret': SECRET, 'Content-Type': 'application/json' });
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+}
+function fillCategories() {
+  const sec = $('fSection').value;
+  $('fCategory').innerHTML = CATEGORIES[sec].map((c) => `<option>${esc(c)}</option>`).join('');
+}
+$('fSection').addEventListener('change', fillCategories);
+
+async function load() {
+  SECRET = $('secret').value.trim() || SECRET;
+  if (!SECRET) { $('loginMsg').textContent = 'Please paste your ADMIN_SECRET.'; $('loginMsg').className = 'msg err'; return; }
+  try {
+    const cfg = await (await fetch('/api/config')).json();
+    CATEGORIES = cfg.productCategories || CATEGORIES;
+    const d = await api('/api/owner/products', { headers: headers() });
+    sessionStorage.setItem('onno-admin-secret', SECRET);
+    PRODUCTS = d.products;
+    $('main').classList.remove('hidden');
+    $('loginMsg').textContent = '✅ Dashboard loaded.'; $('loginMsg').className = 'msg ok';
+    fillCategories(); render();
+  } catch (e) { $('loginMsg').textContent = '❌ ' + e.message + ' — check the secret and try again.'; $('loginMsg').className = 'msg err'; }
+}
+$('loadBtn').addEventListener('click', load);
+if (SECRET) { $('secret').value = SECRET; load(); }
+
+async function coverSrc(p, img) {
+  if (!p.hasCover) { img.style.display = 'none'; return; }
+  try {
+    const r = await fetch(`/api/products/${p.id}/cover`, { headers: { 'x-admin-secret': SECRET } });
+    if (r.ok) img.src = URL.createObjectURL(await r.blob());
+  } catch {}
+}
+function priceHtml(p) {
+  if (p.isFree) return '<span class="price" style="color:#34d399">FREE</span>';
+  return (p.discountPriceTaka != null ? `<span class="strike">৳${p.priceTaka}</span>` : '') + `<span class="price">৳${p.effectivePriceTaka}</span>`;
+}
+function render() {
+  const pub = PRODUCTS.filter((p) => p.status === 'published').length;
+  $('stats').textContent = `Total products: ${PRODUCTS.length} • Published: ${pub} • Drafts: ${PRODUCTS.length - pub} • Payments: not open yet`;
+  $('emptyNote').style.display = PRODUCTS.length ? 'none' : 'block';
+  $('list').innerHTML = PRODUCTS.map((p) => `
+    <div class="prod"><img alt="" data-cover="${p.id}">
+      <div style="flex:1"><h3>${esc(p.title)}</h3>
+      <p>${p.section === 'books' ? '📚 Books' : '🛒 Market'} • ${esc(p.category)} • ${priceHtml(p)}${p.hasFile ? ' • 📎 ' + esc(p.fileName || 'file') : ' • ⚠️ no digital file yet'}</p>
+      <p>${esc(p.description)}</p>
+      <span class="pill ${p.status === 'published' ? 'pub' : 'draft'}">${p.status === 'published' ? '● PUBLISHED' : '○ DRAFT'}</span>
+      <div class="actions">
+        <button class="btn small ghost" data-act="edit" data-id="${p.id}">✏️ Edit</button>
+        <button class="btn small ghost" data-act="preview" data-id="${p.id}">👁 Preview</button>
+        ${p.status === 'published'
+          ? `<button class="btn small ghost" data-act="unpublish" data-id="${p.id}">🙈 Hide</button>`
+          : `<button class="btn small" data-act="publish" data-id="${p.id}">🚀 Publish</button>`}
+        <button class="btn small danger" data-act="del" data-id="${p.id}">🗑 Delete</button>
+      </div></div></div>`).join('');
+  $('list').querySelectorAll('img[data-cover]').forEach((img) => coverSrc(PRODUCTS.find((p) => p.id == img.dataset.cover), img));
+  $('list').querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => act(b.dataset.act, Number(b.dataset.id))));
+}
+async function act(kind, id) {
+  const p = PRODUCTS.find((x) => x.id === id);
+  try {
+    if (kind === 'edit') {
+      $('fId').value = p.id; $('fTitle').value = p.title; $('fSection').value = p.section; fillCategories(); $('fCategory').value = p.category;
+      $('fDesc').value = p.description; $('fPrice').value = p.priceTaka; $('fDiscount').value = p.discountPriceTaka ?? '';
+      $('fileInfo').textContent = (p.hasCover ? 'Has cover image. ' : '') + (p.hasFile ? `Has file: ${p.fileName}` : 'No digital file yet.') + ' — choose new files only if you want to replace them.';
+      $('formTitle').textContent = '✏️ Edit product'; $('cancelEditBtn').classList.remove('hidden');
+      window.scrollTo({ top: 0, behavior: 'smooth' }); return;
+    }
+    if (kind === 'preview') return showPreview(p);
+    if (kind === 'del' && !confirm(`Delete "${p.title}" permanently? This also deletes its files.`)) return;
+    if (kind === 'publish') await api(`/api/owner/products/${id}/publish`, { method: 'POST', headers: headers() });
+    if (kind === 'unpublish') await api(`/api/owner/products/${id}/unpublish`, { method: 'POST', headers: headers() });
+    if (kind === 'del') await api(`/api/owner/products/${id}`, { method: 'DELETE', headers: headers() });
+    await refresh();
+  } catch (e) { alert('Error: ' + e.message); }
+}
+async function refresh() { const d = await api('/api/owner/products', { headers: headers() }); PRODUCTS = d.products; render(); }
+
+$('saveBtn').addEventListener('click', async () => {
+  const body = { title: $('fTitle').value, section: $('fSection').value, category: $('fCategory').value, description: $('fDesc').value,
+    priceTaka: Number($('fPrice').value || 0), discountPriceTaka: $('fDiscount').value === '' ? null : Number($('fDiscount').value) };
+  $('formMsg').textContent = 'Saving…'; $('formMsg').className = 'msg';
+  try {
+    let p;
+    if ($('fId').value) { p = (await api(`/api/owner/products/${$('fId').value}`, { method: 'PUT', headers: headers(), body: JSON.stringify(body) })).product; }
+    else { p = (await api('/api/owner/products', { method: 'POST', headers: headers(), body: JSON.stringify(body) })).product; }
+    const up = async (input, path) => { if (input.files[0]) { const fd = new FormData(); fd.append(input.id === 'fCover' ? 'cover' : 'file', input.files[0]); await api(path, { method: 'POST', headers: { 'x-admin-secret': SECRET }, body: fd }); } };
+    await up($('fCover'), `/api/owner/products/${p.id}/cover`);
+    await up($('fFile'), `/api/owner/products/${p.id}/file`);
+    $('formMsg').textContent = '✅ Saved as draft. Publish it from the list below when you are ready.'; $('formMsg').className = 'msg ok';
+    resetForm(); await refresh();
+  } catch (e) { $('formMsg').textContent = '❌ ' + e.message; $('formMsg').className = 'msg err'; }
+});
+function resetForm() {
+  $('fId').value = ''; $('fTitle').value = ''; $('fDesc').value = ''; $('fPrice').value = 0; $('fDiscount').value = '';
+  $('fCover').value = ''; $('fFile').value = ''; $('fileInfo').textContent = '';
+  $('formTitle').textContent = '➕ Add new product'; $('cancelEditBtn').classList.add('hidden');
+}
+$('cancelEditBtn').addEventListener('click', resetForm);
+
+function showPreview(p) {
+  $('previewBox').innerHTML = `
+    ${p.hasCover ? `<img id="pvImg" alt="">` : ''}
+    <div class="body"><span class="pill draft">${p.section === 'books' ? '📚 ONNO BOOKS' : '🛒 ONNO MARKET'} • ${esc(p.category)}</span>
+    <h3 style="margin-top:10px">${esc(p.title)}</h3><p>${esc(p.description || '')}</p>
+    <p style="margin-top:10px">${priceHtml(p)}</p>
+    <button class="buy">${p.isFree ? 'Download Free' : 'Buy Now'}</button>
+    <button class="btn ghost" style="width:100%" onclick="document.getElementById('modal').classList.remove('open')">Close preview</button></div>`;
+  $('modal').classList.add('open');
+  const img = $('pvImg'); if (img) coverSrc(p, img);
+}
+$('previewBtn').addEventListener('click', () => {
+  showPreview({ id: Number($('fId').value || 0), title: $('fTitle').value || '(no title yet)', description: $('fDesc').value,
+    section: $('fSection').value, category: $('fCategory').value, priceTaka: Number($('fPrice').value || 0),
+    discountPriceTaka: $('fDiscount').value === '' ? null : Number($('fDiscount').value),
+    effectivePriceTaka: $('fDiscount').value === '' ? Number($('fPrice').value || 0) : Number($('fDiscount').value),
+    isFree: Number($('fDiscount').value === '' ? ($('fPrice').value || 0) : $('fDiscount').value) === 0, hasCover: !!$('fId').value });
+});
+$('modal').addEventListener('click', (e) => { if (e.target === $('modal')) $('modal').classList.remove('open'); });
+</script>
+</body>
+</html>

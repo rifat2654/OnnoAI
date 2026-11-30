@@ -38,6 +38,13 @@
 3. **My Account** চাপুন → আপনার নাম, ID, Role: Customer দেখাবে
 4. `/owner` লিখে পাঠান → Owner Panel আসবে (শুধু আপনার ID থেকেই আসবে, অন্য কারো আসবে না)
 
+## ধাপ ৭ — Owner Dashboard দিয়ে প্রোডাক্ট যোগ করা 👑
+1. ব্রাউজারে খুলুন: `<আপনার লিংক>/admin` (যেমন https://....up.railway.app/admin)
+2. **ADMIN_SECRET** (Railway Variables-এ যেটা বসিয়েছিলেন) দিয়ে **Load dashboard** চাপুন
+3. ফর্মে প্রোডাক্টের নাম, Section (Market/Books), Category, বিবরণ, দাম (0 = ফ্রি), চাইলে Discount দাম, Cover ছবি আর Digital ফাইল (PDF/ZIP ইত্যাদি) দিয়ে **Save** করুন — প্রথমে Draft থাকবে
+4. **👁 Preview** দিয়ে কাস্টমার কী দেখবে যাচাই করুন, তারপর তালিকা থেকে **🚀 Publish** চাপলেই কাস্টমাররা Mini App-এ দেখতে পাবে। **🙈 Hide** দিলে আবার লুকিয়ে যাবে
+5. ⚠️ পেমেন্ট এখনো চালু হয়নি — দামি প্রোডাক্টের Buy Now চাপলে কাস্টমার "payments are not open yet" দেখবে; ফ্রি প্রোডাক্টের ফাইল সরাসরি ডাউনলোড হবে
+
 ## সমস্যা হলে
 - বট জবাব না দিলে: Railway → Deployments → Logs দেখুন, অথবা আমাকে বলুন, আমি যাচাই করে দেবো।
 - Token ভুল করে কোথাও শেয়ার হয়ে গেলে: @BotFather → `/revoke` দিয়ে নতুন Token নিন, Railway Variables-এ বদলে দিন।

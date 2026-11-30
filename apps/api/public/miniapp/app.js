@@ -28,7 +28,7 @@ const settings = Object.assign(
 );
 function saveSettings() { localStorage.setItem('onno-settings', JSON.stringify(settings)); }
 
-const state = { config: null, user: null, isOwner: false, view: 'home', detail: null, prevView: 'home', query: '' };
+const state = { config: null, user: null, isOwner: false, view: 'home', detail: null, prevView: 'home', query: '', shopSection: 'market', shopQuery: '', shopCategory: 'All', products: null };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function haptic(type) {
@@ -82,7 +82,79 @@ function cardHtml(s) {
     <span class="badge">COMING SOON</span></button>`;
 }
 function bindCards(root) {
-  root.querySelectorAll('[data-section]').forEach((el) => el.addEventListener('click', () => { haptic(); openSection(el.dataset.section); }));
+  root.querySelectorAll('[data-section]').forEach((el) => el.addEventListener('click', () => {
+    haptic();
+    const id = el.dataset.section;
+    if (id === 'market' || id === 'books') openShop(id); else openSection(id);
+  }));
+}
+function priceText(p) {
+  if (p.isFree) return '<span style="color:#34d399;font-weight:800">FREE</span>';
+  return (p.discountPriceTaka != null ? `<span style="text-decoration:line-through;color:var(--muted);font-weight:400;margin-right:6px">৳${p.priceTaka}</span>` : '') + `<span style="font-weight:800">৳${p.effectivePriceTaka}</span>`;
+}
+async function openShop(section) {
+  state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home';
+  state.shopSection = section; state.view = 'shop'; state.products = null;
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('is-active'));
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView)); }
+  $app.innerHTML = `<div class="skel" style="height:46px;margin-bottom:12px"></div><div class="grid">${'<div class="skel" style="height:210px"></div>'.repeat(4)}</div>`;
+  window.scrollTo({ top: 0 });
+  try {
+    const r = await fetch(`/api/products?section=${section}`);
+    if (!r.ok) throw new Error();
+    state.products = (await r.json()).products;
+  } catch { state.products = []; $app.innerHTML = ''; errorView('Could not load products.'); return; }
+  shopView();
+}
+function shopView() {
+  const section = state.shopSection;
+  const meta = state.config.sections.find((s) => s.id === section);
+  const cats = ['All', ...(state.config.productCategories[section] || [])];
+  const q = state.shopQuery.trim().toLowerCase();
+  const items = (state.products || []).filter((p) =>
+    (state.shopCategory === 'All' || p.category === state.shopCategory) &&
+    (!q || (p.title + ' ' + p.description).toLowerCase().includes(q)));
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>${esc(meta.title)}</h2><span>${items.length} product${items.length === 1 ? '' : 's'}</span></div>
+    <label class="search">${ICONS.search}<input id="sq" type="search" placeholder="Search products…" value="${esc(state.shopQuery)}" aria-label="Search products"></label>
+    <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:14px">${cats.map((c) => `<button data-cat="${esc(c)}" class="chip" style="cursor:pointer;${state.shopCategory === c ? 'background:var(--grad);color:#fff;border-color:transparent' : ''}">${esc(c)}</button>`).join('')}</div>
+    ${items.length ? `<div class="grid">${items.map((p) => `
+      <button class="card" data-product="${p.id}" style="padding:0;overflow:hidden;text-align:left">
+        ${p.hasCover ? `<img src="${esc(p.coverUrl)}" alt="" style="width:100%;height:110px;object-fit:cover;display:block">` : `<span class="tile ${TILE[section]}" style="width:100%;height:110px;border-radius:0;margin:0">${ICONS[section]}</span>`}
+        <span style="display:block;padding:12px 13px 13px"><h3>${esc(p.title)}</h3>
+        <p style="min-height:30px">${esc(p.category)} • ${esc(p.description.slice(0, 60))}${p.description.length > 60 ? '…' : ''}</p>
+        <span style="display:block;margin-top:8px">${priceText(p)}</span></span></button>`).join('')}</div>`
+      : emptyState(section === 'books' ? 'No books yet' : 'No products yet', 'The Owner has not published anything here yet. New items will appear here as soon as they are published.')}
+  `;
+  const input = document.getElementById('sq');
+  input.addEventListener('input', () => { state.shopQuery = input.value; const pos = input.selectionStart; shopView(); const n = document.getElementById('sq'); n.focus(); n.setSelectionRange(pos, pos); });
+  $app.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => { state.shopCategory = b.dataset.cat; haptic('select'); shopView(); }));
+  $app.querySelectorAll('[data-product]').forEach((el) => el.addEventListener('click', () => { haptic(); productView(Number(el.dataset.product)); }));
+}
+async function productView(id) {
+  let p = (state.products || []).find((x) => x.id === id);
+  if (!p) { try { const r = await fetch(`/api/products/${id}`); if (r.ok) p = (await r.json()).product; } catch {} }
+  if (!p) return errorView('Product not found.');
+  state.prevShop = true;
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => { state.view = 'shop'; shopView(); }); }
+  const buyArea = p.isFree
+    ? (p.hasFile
+      ? `<a class="btn" style="display:block;text-align:center;text-decoration:none" href="/api/products/${p.id}/download">⬇ Download Free</a>`
+      : `<p style="text-align:center;color:var(--muted);font-size:13px;margin-top:14px">This free product's file will be available here once the Owner adds it.</p>`)
+    : `<button class="btn" id="buyBtn" style="width:100%">Buy Now — ৳${p.effectivePriceTaka}</button>
+       <p style="text-align:center;color:var(--muted);font-size:12.5px;margin-top:10px">Payments are not open yet — buying will start here as soon as the Owner launches sales.</p>`;
+  $app.innerHTML = `
+    ${p.hasCover ? `<img src="${esc(p.coverUrl)}" alt="" style="width:100%;height:210px;object-fit:cover;border-radius:20px;border:1px solid var(--border)">` : ''}
+    <div class="detail-hero" style="padding-top:16px"><span class="badge">${esc(p.category).toUpperCase()}</span>
+      <h1 style="margin-top:8px">${esc(p.title)}</h1>
+      <p>${esc(p.description || '')}</p>
+      <p style="font-size:19px;margin-top:12px">${priceText(p)}</p></div>
+    ${buyArea}
+    <button class="btn" id="backShop" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:12px">Back to ${state.shopSection === 'books' ? 'Books' : 'Market'}</button>`;
+  const bb = document.getElementById('backShop'); if (bb) bb.onclick = () => { haptic(); state.view = 'shop'; shopView(); };
+  const buy = document.getElementById('buyBtn');
+  if (buy) buy.onclick = () => { haptic(); const msg = 'Payments are not open yet. The Owner will announce when buying starts.'; if (tg && tg.showAlert) tg.showAlert(msg); else alert(msg); };
+  window.scrollTo({ top: 0 });
 }
 
 /* ---------- views ---------- */

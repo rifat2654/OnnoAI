@@ -1,4 +1,7 @@
 import 'dotenv/config';
+import { dirname, join } from 'node:path';
+
+const dbPath = process.env.DATABASE_PATH ?? './data/onno.db';
 
 function bool(v: string | undefined, fallback: boolean): boolean {
   if (v === undefined) return fallback;
@@ -11,7 +14,11 @@ export const config = {
   webAppUrl: process.env.WEBAPP_URL ?? '',
   // Railway injects PORT — it must win, otherwise health-check fails.
   port: Number(process.env.PORT ?? process.env.API_PORT ?? 8080),
-  databasePath: process.env.DATABASE_PATH ?? './data/onno.db',
+  databasePath: dbPath,
+  // Uploaded covers + digital files live beside the DB (on Railway: inside /data, so they survive redeploys).
+  uploadsDir: process.env.UPLOADS_DIR ?? (dbPath === ':memory:' ? '/tmp/onno-uploads' : join(dirname(dbPath), 'uploads')),
+  // Selling is NOT activated yet (owner's rule). When true later, paid downloads unlock via verified orders.
+  paymentsEnabled: (process.env.PAYMENTS_ENABLED ?? 'false').toLowerCase() === 'true',
   // Secure Owner identification: numeric Telegram IDs from env ONLY. Never hardcode in code/chat.
   ownerTelegramIds: (process.env.OWNER_TELEGRAM_IDS ?? '')
     .split(',').map((s) => s.trim()).filter(Boolean).map(Number).filter((n) => Number.isFinite(n)),

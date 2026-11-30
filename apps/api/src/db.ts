@@ -49,9 +49,104 @@ export function migrate(db: Db): void {
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
-  -- NOTE (foundation scope): no products / orders / payments tables yet —
-  -- they will be added as new migrations when sales features are approved.
+  CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    section TEXT NOT NULL CHECK (section IN ('market','books')),
+    category TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    price_taka INTEGER NOT NULL DEFAULT 0 CHECK (price_taka >= 0),
+    discount_price_taka INTEGER CHECK (discount_price_taka IS NULL OR (discount_price_taka >= 0 AND discount_price_taka < price_taka)),
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published')),
+    cover_file TEXT,
+    cover_mime TEXT,
+    digital_file TEXT,
+    digital_file_name TEXT,
+    digital_file_size INTEGER,
+    created_by INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_products_public ON products(section, status);
+  -- Purchase architecture (prepared, NOT activated): orders will record verified
+  -- purchases when the payment gateway is switched on later. No rows are created yet.
+  CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL REFERENCES products(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount_taka INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','paid','failed','refunded')),
+    provider TEXT,
+    provider_ref TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    paid_at TEXT
+  );
   `);
+}
+
+export interface Product {
+  id: number; section: string; category: string; title: string; description: string;
+  price_taka: number; discount_price_taka: number | null; status: 'draft' | 'published';
+  cover_file: string | null; cover_mime: string | null;
+  digital_file: string | null; digital_file_name: string | null; digital_file_size: number | null;
+  created_by: number | null; created_at: string; updated_at: string;
+}
+
+export type ProductInput = {
+  section: string; category: string; title: string; description?: string;
+  priceTaka: number; discountPriceTaka?: number | null;
+};
+
+export function createProduct(db: Db, input: ProductInput, createdBy?: number): Product {
+  const r = db.prepare(`INSERT INTO products (section, category, title, description, price_taka, discount_price_taka, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(input.section, input.category, input.title, input.description ?? '', input.priceTaka, input.discountPriceTaka ?? null, createdBy ?? null);
+  return db.prepare('SELECT * FROM products WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as Product;
+}
+
+export function updateProduct(db: Db, id: number, input: ProductInput): Product | undefined {
+  db.prepare(`UPDATE products SET section=?, category=?, title=?, description=?, price_taka=?, discount_price_taka=?, updated_at=datetime('now') WHERE id=?`)
+    .run(input.section, input.category, input.title, input.description ?? '', input.priceTaka, input.discountPriceTaka ?? null, id);
+  return getProduct(db, id);
+}
+
+export function getProduct(db: Db, id: number): Product | undefined {
+  return db.prepare('SELECT * FROM products WHERE id = ?').get(id) as unknown as Product | undefined;
+}
+
+export function setProductStatus(db: Db, id: number, status: 'draft' | 'published'): Product | undefined {
+  db.prepare(`UPDATE products SET status=?, updated_at=datetime('now') WHERE id=?`).run(status, id);
+  return getProduct(db, id);
+}
+
+export function setProductFiles(db: Db, id: number, fields: Partial<Pick<Product, 'cover_file' | 'cover_mime' | 'digital_file' | 'digital_file_name' | 'digital_file_size'>>): Product | undefined {
+  const cur = getProduct(db, id); if (!cur) return undefined;
+  const next = { ...cur, ...fields };
+  db.prepare(`UPDATE products SET cover_file=?, cover_mime=?, digital_file=?, digital_file_name=?, digital_file_size=?, updated_at=datetime('now') WHERE id=?`)
+    .run(next.cover_file, next.cover_mime, next.digital_file, next.digital_file_name, next.digital_file_size, id);
+  return getProduct(db, id);
+}
+
+export function deleteProduct(db: Db, id: number): boolean {
+  const r = db.prepare('DELETE FROM products WHERE id = ?').run(id);
+  return Number(r.changes) > 0;
+}
+
+export function listProducts(db: Db, opts: { publishedOnly?: boolean; section?: string; category?: string; q?: string } = {}): Product[] {
+  const where: string[] = []; const args: unknown[] = [];
+  if (opts.publishedOnly) { where.push(`status='published'`); }
+  if (opts.section) { where.push('section=?'); args.push(opts.section); }
+  if (opts.category) { where.push('category=?'); args.push(opts.category); }
+  if (opts.q) { where.push('(title LIKE ? OR description LIKE ?)'); args.push(`%${opts.q}%`, `%${opts.q}%`); }
+  const sql = `SELECT * FROM products ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC`;
+  return db.prepare(sql).all(...(args as never[])) as unknown as Product[];
+}
+
+export function countPublished(db: Db, section?: string): number {
+  const row = section
+    ? db.prepare(`SELECT COUNT(*) AS c FROM products WHERE status='published' AND section=?`).get(section) as unknown as { c: number }
+    : db.prepare(`SELECT COUNT(*) AS c FROM products WHERE status='published'`).get() as unknown as { c: number };
+  return row.c;
 }
 
 /** Basic customer registration: upsert on /start. Owner role is derived from env, never self-claimed. */

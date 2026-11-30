@@ -18,6 +18,14 @@ TypeScript • grammY (Telegram Bot) • Express API • SQLite (node:sqlite, WA
 - Mini App auth verifies Telegram's HMAC signature server-side.
 - Production startup refuses to run without BOT_TOKEN, OWNER_TELEGRAM_IDS and a 16+ char ADMIN_SECRET, or with dev auth on.
 
+## Product management (BUILT 2026-11-30, per owner's updated priority)
+- `products` table + `orders` table (orders prepared only — no rows until payments activate)
+- Owner Dashboard at `/admin` (login = ADMIN_SECRET, same pattern as ClickGrow): full CRUD, cover image upload (JPG/PNG/WebP), digital file upload (PDF/ZIP/EPUB/DOCX/TXT/MP3/MP4, 50MB), section (Market/Books) + category, regular + optional discount price (Taka, validated server-side), draft/published status, publish/hide anytime, customer-style preview, delete (removes files too)
+- Owner API under `/api/owner/products*` — every route requires the admin secret or a verified Owner Telegram ID; customers get 403
+- Customer side: `/api/products` returns published only; Mini App Market/Books views have search + category filters, product cards, detail page and Buy Now. Free products with a file download immediately; paid downloads return 402 until payments activate (PAYMENTS_ENABLED env, default false)
+- Uploads live in `uploads/` beside the database (Railway: /data/uploads) so they survive redeploys
+- Catalog starts EMPTY — no sample/demo products, ever (owner's rule)
+
 ## Future-ready (NOT built yet, by design)
 - Products/sales — OWNER'S STANDING RULES (Rifat, 2026-11-30): Rifat alone decides what ONNO AI sells; he will provide the complete product categories and details separately, later, and will create/prepare all products himself. Do NOT create sample products or fake listings. Do NOT activate selling or payment features until he provides the real list. When built, product management must be Owner-controlled: initially only the Owner can add, edit, publish or remove products. Keep ONNO Market and ONNO Books ready for this integration. Technical path when approved: add `products` + `orders` tables as a new migration; Market/Books sections flip to `live` in sections.ts; an Owner-only product management module (bot /owner flow + authenticated API) writes products — customers only ever see published items.
 - Payments: add a payment provider module behind /api/payments/*; bot checkout via Telegram Payments / provider link

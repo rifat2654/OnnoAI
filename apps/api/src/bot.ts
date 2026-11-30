@@ -1,7 +1,7 @@
 import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { config, isOwner } from './config.js';
 import { SECTIONS, getSection } from './sections.js';
-import { registerUser, getUser, countUsers, type Db } from './db.js';
+import { registerUser, getUser, countUsers, countPublished, type Db } from './db.js';
 
 export const BTN = {
   agents: '🤖 ONNO Agents', flow: '⚡ ONNO Flow', studio: '🎬 ONNO Studio',
@@ -72,12 +72,24 @@ export function createBot(db: Db): Bot {
   bot.command('owner', async (ctx) => {
     if (!ctx.from || !isOwner(ctx.from.id)) return;
     ensure(ctx);
-    await ctx.reply(`👑 <b>Owner Panel — ONNO AI</b>\n\nRegistered users: <b>${countUsers(db)}</b>\nSections live: 0 / ${SECTIONS.length} (all Coming Soon)\nBot: @${config.botUsername}\n\nFoundation is running. Products, payments & sales are intentionally NOT enabled yet.`, { parse_mode: 'HTML' });
+    await ctx.reply(`👑 <b>Owner Panel — ONNO AI</b>\n\nRegistered users: <b>${countUsers(db)}</b>\nPublished products: <b>${countPublished(db)}</b>\nBot: @${config.botUsername}\n\n📦 <b>Product management:</b> open your Owner Dashboard${config.webAppUrl ? ` — ${config.webAppUrl.replace(/\/$/, '')}/admin` : ''} and log in with your ADMIN_SECRET to add, edit, publish or remove products.\n\nPayments & selling are NOT activated yet — that comes when you say so.`, { parse_mode: 'HTML' });
   });
 
   bot.hears(Object.keys(LABEL_TO_SECTION), async (ctx) => {
     ensure(ctx);
     const id = LABEL_TO_SECTION[ctx.message!.text!];
+    if (id === 'market' || id === 'books') {
+      const s = getSection(id)!;
+      const n = countPublished(db, id);
+      const text = n > 0
+        ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n} product${n === 1 ? '' : 's'} available</b> — open the Mini App to browse, search and view details.`
+        : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>Coming Soon</b>\nNo products have been published here yet. New products will appear in the Mini App as soon as the Owner publishes them.`;
+      const kb = new InlineKeyboard();
+      if (config.webAppUrl) kb.webApp('🌐 Open ONNO AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
+      kb.text('⬅️ Back to Menu', 'menu');
+      await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+      return;
+    }
     await ctx.reply(sectionText(id), { parse_mode: 'HTML', reply_markup: backKeyboard() });
   });
   bot.hears(BTN.account, async (ctx) => { ensure(ctx); await ctx.reply(accountText(db, ctx.from!.id), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
