@@ -12,7 +12,7 @@ beforeEach(() => { db = openDb(':memory:'); });
 describe('ONNO AI foundation', () => {
   it('has exactly six sections, all Coming Soon', () => {
     expect(SECTIONS).toHaveLength(6);
-    expect(SECTIONS.map(s => s.title)).toEqual(['ONNO Agents','ONNO Flow','ONNO Studio','ONNO Market','ONNO Books','ONNO Academy']);
+    expect(SECTIONS.map(s => s.title)).toEqual(['Onno Agents','Onno Flow','Onno Studio','Onno Market','Onno Books','Onno Academy']);
     expect(SECTIONS.every(s => s.status === 'coming_soon')).toBe(true);
   });
 
