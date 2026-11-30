@@ -622,6 +622,22 @@ export function createApp(db: Db) {
     return res.json({ agent: ownerAgent(setAgentPublication(db, a.id, 'private', 'approved')!) });
   });
 
+  /** Owner-only live diagnostics: performs ONE real provider call and reports
+   *  the outcome (status/detail on failure). The API key is never included. */
+  app.get('/api/owner/ai-test', ownerOnly, async (_req, res) => {
+    const provider = getChatProvider();
+    if (!provider.isConfigured()) {
+      return res.json({ ok: false, configured: false, error: 'No AI provider key is configured (GEMINI_API_KEY missing in Railway Variables).' });
+    }
+    const started = Date.now();
+    try {
+      const reply = await provider.complete({ systemPrompt: 'You are a connection test. Reply with exactly: OK', history: [], message: 'ping' });
+      return res.json({ ok: true, configured: true, provider: provider.name, latencyMs: Date.now() - started, reply: reply.slice(0, 120) });
+    } catch (e: any) {
+      return res.json({ ok: false, configured: true, provider: provider.name, error: String(e?.message || e).slice(0, 400) });
+    }
+  });
+
   /** Owner moderation queue: user agents awaiting a public-listing decision. */
   app.get('/api/owner/agent-submissions', ownerOnly, (_req, res) => {
     return res.json({

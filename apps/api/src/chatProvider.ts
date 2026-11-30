@@ -1,73 +1,117 @@
 /**
  * Pluggable AI chat provider layer.
  *
- * ONE interface (ChatProvider) — the rest of the app never talks to a
- * provider directly. The default implementation targets Google Gemini
- * (free tier, HTTPS API — same pattern as Brevo). If no API key is
- * configured, isConfigured() is false and the chat API answers honestly
- * ("AI is not connected yet") — never fake or echo replies.
+ * The platform never talks to a vendor SDK directly from routes — everything
+ * goes through this interface, so the provider can be swapped (Gemini today;
+ * OpenAI/Claude/local later) without touching the API or the Mini App.
  *
- * To switch providers later, implement ChatProvider and call
- * setChatProvider() at boot (tests do exactly that with a fake).
+ * Default: Google Gemini over plain HTTPS (no SDK), key from the
+ * GEMINI_API_KEY environment variable ONLY — never in code, DB or frontend.
+ * When no key is configured the provider reports isConfigured() = false and
+ * the API answers honestly (503 AI_NOT_CONNECTED) instead of faking replies.
+ *
+ * Model selection: the requested model is tried first; if Gemini answers
+ * 404 (model not available on this API key — Google retires/rotates free-tier
+ * models), the known fallback list is tried in order and the first model
+ * that answers is remembered for the process lifetime. Non-404 errors
+ * (invalid key 400, permission 403, quota 429) are NOT masked by retries —
+ * they surface immediately so the real problem stays diagnosable.
  */
-export interface ChatHistoryItem { role: 'user' | 'assistant'; content: string }
-
+export interface ChatMessage { role: 'user' | 'assistant'; content: string }
+export interface ChatRequest {
+  systemPrompt: string;
+  history: ChatMessage[];
+  message: string;
+  model?: string | null;
+}
 export interface ChatProvider {
-  readonly name: string;
+  name: string;
   isConfigured(): boolean;
-  complete(opts: {
-    systemPrompt: string;
-    history: ChatHistoryItem[];
-    message: string;
-    model?: string | null;
-  }): Promise<string>;
+  complete(req: ChatRequest): Promise<string>;
 }
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.0-flash';
+const DEFAULT_MODEL = 'gemini-2.5-flash';
+const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash'];
+let workingModel: string | null = null;
+
+export class GeminiError extends Error {
+  status: number;
+  detail: string;
+  constructor(status: number, detail: string) {
+    super(`Gemini error ${status}: ${detail}`);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function geminiOnce(apiKey: string, model: string, req: ChatRequest): Promise<string> {
+  const contents = [
+    ...req.history.slice(-20).map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }],
+    })),
+    { role: 'user', parts: [{ text: req.message }] },
+  ];
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(req.systemPrompt ? { systemInstruction: { parts: [{ text: req.systemPrompt }] } } : {}),
+        contents,
+      }),
+      signal: AbortSignal.timeout(30000),
+    },
+  );
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const j: any = await res.json();
+      detail = String(j?.error?.message || '').slice(0, 300);
+    } catch { /* non-JSON error body */ }
+    throw new GeminiError(res.status, detail || res.statusText);
+  }
+  const data: any = await res.json();
+  const text = data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('').trim();
+  if (!text) throw new GeminiError(502, 'Gemini returned an empty reply (the message may have been blocked by safety filters).');
+  return text;
+}
 
 export const geminiProvider: ChatProvider = {
   name: 'gemini',
-  isConfigured() {
-    return !!process.env.GEMINI_API_KEY;
-  },
-  async complete({ systemPrompt, history, message, model }) {
-    const key = process.env.GEMINI_API_KEY;
-    if (!key) throw new Error('GEMINI_API_KEY is not configured');
-    const useModel = (model && model.trim()) || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
-    const contents = [
-      ...history.map((h) => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.content }] })),
-      { role: 'user', parts: [{ text: message }] },
-    ];
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({
-          ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
-          contents,
-          generationConfig: { maxOutputTokens: 1024, temperature: 0.7 },
-        }),
-        signal: AbortSignal.timeout(30_000),
-      },
-    );
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new Error(`Gemini HTTP ${res.status}: ${body.slice(0, 200)}`);
+  isConfigured: () => !!process.env.GEMINI_API_KEY,
+  async complete(req: ChatRequest): Promise<string> {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error('GEMINI_API_KEY is not configured');
+    const requested = req.model || workingModel || DEFAULT_MODEL;
+    try {
+      const out = await geminiOnce(apiKey, requested, req);
+      workingModel = requested;
+      return out;
+    } catch (e) {
+      if (e instanceof GeminiError && e.status === 404) {
+        // Model unavailable on this key — walk the fallback list once.
+        for (const model of FALLBACK_MODELS) {
+          if (model === requested) continue;
+          try {
+            const out = await geminiOnce(apiKey, model, req);
+            workingModel = model;
+            console.log(`[chat] model ${requested} unavailable; using ${model}`);
+            return out;
+          } catch (e2) {
+            if (e2 instanceof GeminiError && e2.status === 404) continue;
+            throw e2;
+          }
+        }
+      }
+      throw e;
     }
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = (data.candidates?.[0]?.content?.parts ?? [])
-      .map((p) => p.text ?? '')
-      .join('')
-      .trim();
-    if (!text) throw new Error('Gemini returned an empty reply');
-    return text;
   },
 };
 
-let active: ChatProvider = geminiProvider;
-export function getChatProvider(): ChatProvider { return active; }
-export function setChatProvider(p: ChatProvider): void { active = p; }
-export function aiConfigured(): boolean { return active.isConfigured(); }
+let current: ChatProvider = geminiProvider;
+export function getChatProvider(): ChatProvider { return current; }
+/** Tests (or a future provider swap) can replace the active provider. */
+export function setChatProvider(p: ChatProvider): void { current = p; }
+export function aiConfigured(): boolean { return current.isConfigured(); }

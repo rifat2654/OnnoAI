@@ -97,6 +97,8 @@ textarea{min-height:84px;resize:vertical}
     <div class="card">
       <h2>🤖 Onno Agents — official agents</h2>
       <p class="sub" id="agAiState">AI status: checking…</p>
+      <button class="btn ghost" id="aiTestBtn" style="margin-top:8px">🔌 Test AI connection (real Gemini call)</button>
+      <p class="msg" id="aiTestMsg"></p>
       <input type="hidden" id="agId">
       <label>Agent name *</label><input id="agName" maxlength="80" placeholder="e.g. Study Helper">
       <div class="row">
@@ -369,6 +371,15 @@ async function agentAct(kind, id) {
     loadAgents();
   } catch (e) { alert(e.message || 'Action failed'); }
 }
+$('aiTestBtn').addEventListener('click', async () => {
+  const m = $('aiTestMsg');
+  m.textContent = 'Testing — making a real call to Gemini…'; m.className = 'msg';
+  try {
+    const d = await api('/api/owner/ai-test', { headers: headers() });
+    if (d.ok) { m.textContent = `✅ AI works! Provider: ${d.provider}, reply: "${d.reply}", took ${d.latencyMs}ms.`; m.className = 'msg ok'; }
+    else { m.textContent = '❌ ' + (d.error || 'AI test failed.'); m.className = 'msg err'; }
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'AI test failed.'); m.className = 'msg err'; }
+});
 $('loadBtn').addEventListener('click', () => setTimeout(loadAgents, 400));
 if (SECRET) setTimeout(loadAgents, 400);
 </script>
