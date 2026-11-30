@@ -6,9 +6,18 @@ export function mailerConfigured(): boolean {
   return !!(s.host && s.user && s.pass && s.from);
 }
 
-/** Sends an email via SMTP when configured. Returns false (honestly) when no email service is set up yet. */
+/**
+ * Pluggable mailer — the ONLY place email sending lives.
+ * Transports: SMTP (when SMTP_* env vars are set later, with the owner's chosen
+ * sender/service) — otherwise the no-op/log transport below: the send is logged
+ * (recipient + subject only, NEVER the code/body) and reported as not sent, so
+ * verification/recovery flows run end-to-end without any provider configured.
+ */
 export async function sendMail(to: string, subject: string, text: string): Promise<boolean> {
-  if (!mailerConfigured()) return false;
+  if (!mailerConfigured()) {
+    console.log(`[mailer:noop] email sending not configured — skipped send to ${to} (${subject})`);
+    return false;
+  }
   try {
     const s = config.smtp;
     const transport = nodemailer.createTransport({
