@@ -148,6 +148,7 @@ details.faq p{color:var(--muted);font-size:13.5px;line-height:1.6;margin-top:9px
 .nav-btn.is-active::before{transform:translateX(-50%) scaleX(1)}
 .nav-btn.is-active svg{color:var(--purple);transform:translateY(-1.5px)}
 .nav-btn:active svg{transform:scale(.88)}
+@media(min-width:700px){.bottom-nav{justify-content:center}.nav-btn{flex:0 1 148px}}
 :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 .reduce-motion *, .reduce-motion *::before, .reduce-motion *::after{animation-duration:.001s!important;transition-duration:.001s!important}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.001s!important;transition-duration:.001s!important}}
