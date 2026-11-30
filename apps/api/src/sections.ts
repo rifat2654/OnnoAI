@@ -26,7 +26,7 @@ export const SECTIONS: Section[] = [
     status: 'coming_soon',
   },
   {
-    id: 'studio', title: 'Onno Studio', emoji: '🛠️',
+    id: 'studio', title: 'Onno Studio', emoji: '💻',
     tagline: 'Build websites & apps with AI',
     description: 'Create complete websites and apps with AI — describe your idea and watch it come to life, no coding needed.',
     features: ['AI website builder', 'AI app builder', 'No-code friendly'],
