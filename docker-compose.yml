@@ -1,0 +1,16 @@
+services:
+  onno-ai:
+    build: .
+    container_name: onno-ai
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATABASE_PATH: /data/onno.db
+    volumes:
+      - onno-data:/data
+    ports:
+      - "8080:8080"
+
+volumes:
+  onno-data:
