@@ -65,6 +65,13 @@ export function createSession(db: Db, accountId: number): string {
   db.prepare(`INSERT INTO sessions (account_id, token_hash, expires_at) VALUES (?, ?, datetime('now', '+30 days'))`).run(accountId, sha256(token));
   return token;
 }
+export function deleteSession(db: Db, token: string): void {
+  if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token));
+}
+export function deleteAllSessions(db: Db, accountId: number): number {
+  const r = db.prepare('DELETE FROM sessions WHERE account_id = ?').run(accountId);
+  return Number(r.changes ?? 0);
+}
 export function getSessionAccount(db: Db, token: string): Account | undefined {
   if (!token) return undefined;
   const row = db.prepare(`SELECT a.* FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > datetime('now')`)

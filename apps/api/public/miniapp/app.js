@@ -333,76 +333,208 @@ function exploreView() {
   input.addEventListener('input', () => { state.query = input.value; const pos = input.selectionStart; exploreView(); const n = document.getElementById('q'); n.focus(); n.setSelectionRange(pos, pos); });
   bindCards($app);
 }
+async function apiGet(path) {
+  const headers = {};
+  if (tg) headers['x-init-data'] = tg.initData;
+  if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+  const r = await fetch(path, { headers });
+  return { ok: r.ok, data: await r.json().catch(() => ({})) };
+}
+async function apiSend(path, method, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+  const r = await fetch(path, { method, headers, body: JSON.stringify({ initData: tg ? tg.initData : '', ...(body || {}) }) });
+  return { ok: r.ok, data: await r.json().catch(() => ({})) };
+}
+
 function accountView() {
-  if (!state.user && state.sessionToken && state.account) {
-    $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>My Account</h2></div>
-      <div class="list">
-        <div class="item"><span class="k">Email</span><span class="v">${esc(state.account.email)}</span></div>
-        <div class="item"><span class="k">Email verified</span><span class="v">${state.account.emailVerified ? 'Yes ✅' : 'No'}</span></div>
-        <div class="item"><span class="k">Signed in via</span><span class="v">Email login</span></div>
-      </div>
-      <button class="btn" id="logoutBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">Log out</button>`;
-    document.getElementById('logoutBtn').onclick = () => { localStorage.removeItem('onno-session'); state.sessionToken = null; state.account = null; navigate('home'); };
-    return;
-  }
-  if (!state.user) {
+  state.view = 'account';
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.nav === 'account'));
+  if (!state.user && !state.sessionToken) {
     $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>My Account</h2></div>` +
       emptyState('Open from Telegram', 'Your account appears when you open Onno AI from the Telegram bot, so we can verify it is really you.') +
       `<button class="btn" id="toLogin" style="width:100%">Log in with email</button>`;
     document.getElementById('toLogin').onclick = () => loginView();
     return;
   }
-  const u = state.user;
-  const acc = state.account;
+  $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>My Account</h2></div>
+    <div class="skel" style="height:110px;margin-bottom:12px"></div><div class="skel" style="height:170px"></div>`;
+  (async () => {
+    const { ok, data } = await apiGet('/api/me/summary');
+    if (state.view !== 'account') return;
+    if (!ok) { $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>My Account</h2></div>` + emptyState('Could not load your account', 'Please check your connection and try again.') + `<button class="btn" id="accRetry" style="width:100%">Retry</button>`; document.getElementById('accRetry').onclick = accountView; return; }
+    renderAccount(data);
+  })();
+}
+
+function renderAccount(s) {
+  const p = s.profile, acc = s.account, st = s.settings;
+  const verifiedBadge = acc ? (acc.emailVerified ? ' <span class="badge" style="color:#34d399;border-color:rgba(52,211,153,.5);background:rgba(52,211,153,.08)">✓ VERIFIED</span>' : ' <span class="badge">NOT VERIFIED</span>') : '';
+  const purchases = s.purchases.length ? s.purchases.map((o) => `
+      <div class="item"><span class="k">${esc(o.productTitle)}<br><small>${esc(String(o.createdAt).slice(0, 10))} • ${o.status === 'paid' ? 'Paid ✅' : esc(o.status)}</small></span>
+      <span class="v">৳${o.amountTaka}${o.downloadAvailable ? `<br><a class="link-btn" href="/api/products/${o.productId}/download" style="font-size:13px">⬇ Download</a>` : ''}</span></div>`).join('')
+    : `<div class="item"><span class="k">No purchases yet</span><span class="v">—</span></div>
+       <div class="item"><span class="k" style="font-weight:400">Your orders, payment status and secure downloads will appear here after your first purchase.</span><span class="v"></span></div>`;
+  const sessionRows = acc ? (s.sessions.list.length ? s.sessions.list.map((x) => `
+      <div class="item"><span class="k">Web login</span><span class="v" style="font-weight:500;font-size:12.5px">Signed in ${esc(String(x.createdAt).slice(0, 10))}<br>Expires ${esc(String(x.expiresAt).slice(0, 10))}</span></div>`).join('')
+    : `<div class="item"><span class="k">Web login sessions</span><span class="v">None</span></div>`) : '';
   $app.innerHTML = `
     <section class="hero"><div class="profile">${avatarHtml()}
-      <div><h1>${esc(u.first_name)}${u.last_name ? ' ' + esc(u.last_name) : ''}</h1>
-      <p class="sub">${u.username ? '@' + esc(u.username) : 'Onno AI member'}</p>
-      <span class="chip"><span class="dot"></span>${state.isOwner ? 'Owner' : 'Customer'} • Registered</span></div></div></section>
-    <div class="section-title"><h2>Account details</h2></div>
+      <div><h1>${esc(p.name)}</h1>
+      <p class="sub">${p.username ? '@' + esc(p.username) : 'Onno AI member'}${acc ? '<br>' + esc(acc.email) : ''}</p>
+      <span class="chip"><span class="dot"></span>${esc(p.role)} • Member since ${esc(p.memberSince)}</span></div></div></section>
+
+    <div class="section-title"><h2>Membership & Premium</h2></div>
     <div class="list">
-      <div class="item"><span class="k">Telegram ID</span><span class="v">${u.telegram_id}</span></div>
-      <div class="item"><span class="k">Role</span><span class="v">${state.isOwner ? 'Owner' : 'Customer'}</span></div>
-      <div class="item"><span class="k">Member since</span><span class="v">${esc(String(u.created_at).slice(0, 10))}</span></div>
-      <div class="item"><span class="k">Email</span><span class="v">${acc ? esc(acc.email) : 'Not linked yet'}</span></div>
-      <div class="item"><span class="k">Email verified</span><span class="v">${acc ? (acc.emailVerified ? 'Yes ✅' : 'Not yet') : '—'}</span></div>
-      <div class="item"><span class="k">Status</span><span class="v">Active</span></div>
+      <div class="item"><span class="k">Current plan</span><span class="v">${esc(s.membership.tier)}</span></div>
+      <div class="item"><span class="k">Status</span><span class="v">${esc(s.membership.status)}</span></div>
+      <div class="item"><span class="k">Plan expires</span><span class="v">${s.membership.expiresAt ? esc(String(s.membership.expiresAt).slice(0, 10)) : 'Never (Free plan)'}</span></div>
+      <div class="item"><span class="k">Free plan includes</span><span class="v" style="font-weight:500">All sections, purchases & downloads</span></div>
+      <div class="item"><span class="k">Premium</span><span class="v" style="font-weight:500">Not launched yet</span></div>
+      <div class="item"><span class="k">Referral program</span><span class="v" style="font-weight:500">Not launched yet</span></div>
     </div>
-    ${acc ? `
-    <div class="section-title"><h2>Profile settings</h2></div>
+
+    <div class="section-title"><h2>My Purchases</h2><span>${s.purchases.length} order${s.purchases.length === 1 ? '' : 's'}</span></div>
+    <div class="list">${purchases}</div>
+
+    <div class="section-title"><h2>Account settings</h2></div>
     <div class="form-card" style="margin-top:0;max-width:none">
-      <div class="field" style="margin-top:0"><label for="pFirst">First name</label><input id="pFirst" value="${esc(u.first_name)}"></div>
-      <div class="field"><label for="pLast">Last name</label><input id="pLast" value="${esc(u.last_name || '')}"></div>
+      <div class="field" style="margin-top:0"><label for="pFirst">First name</label><input id="pFirst" value="${esc(p.firstName)}"></div>
+      <div class="field"><label for="pLast">Last name</label><input id="pLast" value="${esc(p.lastName)}"></div>
       <p class="form-msg" id="pMsg"></p>
       <button class="btn" id="pSave" style="width:100%">Save profile</button>
+      <div class="field"><label>Email address</label><input value="${acc ? esc(acc.email) : 'Not linked yet'}" disabled></div>
+      <p class="sub" style="text-align:left;margin:8px 0 0">Email status: ${acc ? (acc.emailVerified ? 'Verified ✅' : 'Not verified') + verifiedBadge : 'Create an account below to link an email.'}</p>
+      ${acc && !acc.emailVerified ? '<button class="btn" id="resendBtn" style="width:100%;margin-top:10px">Resend verification code</button><p class="form-msg" id="rMsg"></p>' : ''}
+      ${acc ? '<p class="sub" style="text-align:left;margin:8px 0 0">To change your email address, contact Support below — for your security, email changes are reviewed manually.</p>' : ''}
     </div>
-    <div class="section-title"><h2>Change password</h2></div>
-    <div class="form-card" style="margin-top:0;max-width:none">
+    ${acc ? `
+    <div class="form-card" style="margin-top:14px;max-width:none">
       <div class="field" style="margin-top:0"><label for="cCur">Current password</label><input id="cCur" type="password" autocomplete="current-password"></div>
       <div class="field"><label for="cNew">New password (min 8 characters)</label><input id="cNew" type="password" autocomplete="new-password"></div>
       <p class="form-msg" id="cMsg"></p>
       <button class="btn" id="cSave" style="width:100%">Change password</button>
-    </div>` : `
-    <button class="btn" id="toRegister" style="width:100%;margin-top:16px">Create your Onno AI account</button>`}`;
-  if (acc) {
-    document.getElementById('pSave').onclick = async () => {
-      const msg = document.getElementById('pMsg');
-      const r = await fetch('/api/auth/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: tg ? tg.initData : '', firstName: document.getElementById('pFirst').value, lastName: document.getElementById('pLast').value }) });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) return formMsg(msg, d.error || 'Could not save.');
-      state.user = d.user; formMsg(msg, '✅ Profile saved.', true); setTimeout(accountView, 700);
-    };
-    document.getElementById('cSave').onclick = async () => {
-      const msg = document.getElementById('cMsg');
-      const { ok, data } = await apiPost('/api/auth/change-password', { initData: tg ? tg.initData : '', currentPassword: document.getElementById('cCur').value, newPassword: document.getElementById('cNew').value });
-      if (!ok) return formMsg(msg, data.error || 'Could not change password.');
-      formMsg(msg, '✅ Password changed.', true);
-      document.getElementById('cCur').value = ''; document.getElementById('cNew').value = '';
-    };
-  } else {
-    document.getElementById('toRegister').onclick = () => registerView();
-  }
+    </div>` : `<button class="btn" id="toRegister" style="width:100%;margin-top:16px">Create your Onno AI account</button>`}
+
+    <div class="section-title"><h2>Preferences</h2></div>
+    <div class="list">
+      <div class="switch-row"><span>Theme<small>Saved to your account</small></span>
+        <span class="seg" style="border:0;background:none;padding:0" id="themeSeg">
+          ${['auto', 'dark', 'light'].map((m) => `<button data-theme-mode="${m}" aria-pressed="${settings.theme === m}" style="padding:7px 10px">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}
+        </span></div>
+      <div class="switch-row"><span>Product updates<small>News about launches & offers</small></span>
+        <button class="switch" id="notifSwitch" role="switch" aria-checked="${st.notifications}" aria-label="Product update notifications"></button></div>
+      <div class="switch-row"><span>Language<small id="langNote">${st.language === 'bn' ? 'বাংলা selected — Bengali interface is coming soon; the app currently shows English.' : 'Interface language'}</small></span>
+        <span class="seg" style="border:0;background:none;padding:0" id="langSeg">
+          <button data-lang="en" aria-pressed="${st.language === 'en'}" style="padding:7px 10px">English</button>
+          <button data-lang="bn" aria-pressed="${st.language === 'bn'}" style="padding:7px 10px">বাংলা</button>
+        </span></div>
+    </div>
+
+    <div class="section-title"><h2>Security & Privacy</h2></div>
+    <div class="list">
+      <div class="item"><span class="k">Telegram identity</span><span class="v">${esc(p.name)}${p.username ? ' (@' + esc(p.username) + ')' : ''}<br><small style="color:var(--muted)">ID ${p.telegramId} • Connected ✅</small></span></div>
+      ${sessionRows}
+    </div>
+    ${acc ? '<button class="btn" id="logoutAllBtn" style="width:100%;margin-top:12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">Log out all web sessions</button><p class="form-msg" id="sMsg"></p>' : ''}
+    ${state.sessionToken ? '<button class="btn" id="logoutBtn" style="width:100%;margin-top:10px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">Log out of this device</button>' : ''}
+    <div class="list" style="margin-top:14px">
+      ${s.deletionRequest
+        ? `<div class="item"><span class="k">Account deletion</span><span class="v" style="font-weight:500">Requested ${esc(String(s.deletionRequest.createdAt).slice(0, 10))} — pending owner review</span></div>`
+        : `<div class="item"><span class="k">Delete my account</span><span class="v"><button class="link-btn" id="delReqBtn" style="color:#ff8fa3">Request deletion</button></span></div>`}
+    </div>
+    <p class="form-msg" id="dMsg"></p>
+
+    <div class="section-title"><h2>Support</h2></div>
+    <div class="quick" style="margin-top:0">
+      <button data-goto="help">${ICONS.help} Help Center</button>
+      <button id="contactBtn">${ICONS.info} Contact Support</button>
+    </div>
+    <div class="form-card" style="margin-top:14px;max-width:none">
+      <div class="field" style="margin-top:0"><label for="repText">Report a Problem</label><input id="repText" placeholder="Describe the problem in a few words…"></div>
+      <p class="form-msg" id="repMsg"></p>
+      <button class="btn" id="repBtn" style="width:100%">Send report</button>
+    </div>`;
+  bindGoto($app);
+
+  const saveSettingsMsg = async (body) => { await apiSend('/api/me/settings', 'PUT', body); };
+  document.getElementById('pSave').onclick = async () => {
+    const msg = document.getElementById('pMsg');
+    const { ok, data } = await apiSend('/api/auth/profile', 'PUT', { firstName: document.getElementById('pFirst').value, lastName: document.getElementById('pLast').value });
+    if (!ok) return formMsg(msg, data.error || 'Could not save.');
+    if (data.user) state.user = data.user;
+    formMsg(msg, '✅ Profile saved.', true); haptic('success');
+  };
+  const resendBtn = document.getElementById('resendBtn');
+  if (resendBtn) resendBtn.onclick = async () => {
+    const msg = document.getElementById('rMsg');
+    const { ok, data } = await apiPost('/api/auth/resend', { initData: tg ? tg.initData : '' });
+    formMsg(msg, ok ? (data.emailSent ? '✅ A fresh code was sent — check your inbox.' : 'Email sending failed just now — please try again shortly.') : (data.error || 'Could not resend.'), ok && data.emailSent);
+    if (ok && data.emailSent) verifyView(acc.email, 'Enter the fresh code we just emailed you.');
+  };
+  const cSave = document.getElementById('cSave');
+  if (cSave) cSave.onclick = async () => {
+    const msg = document.getElementById('cMsg');
+    const { ok, data } = await apiPost('/api/auth/change-password', { initData: tg ? tg.initData : '', currentPassword: document.getElementById('cCur').value, newPassword: document.getElementById('cNew').value });
+    if (!ok) return formMsg(msg, data.error || 'Could not change password.');
+    localStorage.removeItem('onno-session'); state.sessionToken = null;
+    formMsg(msg, '✅ Password changed. Web sessions were signed out for your safety.', true); haptic('success');
+  };
+  const toRegister = document.getElementById('toRegister');
+  if (toRegister) toRegister.onclick = () => registerView();
+  document.querySelectorAll('#themeSeg [data-theme-mode]').forEach((b) => b.onclick = async () => {
+    settings.theme = b.dataset.themeMode; saveSettings(); applyTheme();
+    document.querySelectorAll('#themeSeg [data-theme-mode]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    saveSettingsMsg({ theme: settings.theme }); haptic();
+  });
+  document.getElementById('notifSwitch').onclick = async (e) => {
+    const el = e.currentTarget; const next = el.getAttribute('aria-checked') !== 'true';
+    el.setAttribute('aria-checked', String(next)); saveSettingsMsg({ notifications: next }); haptic();
+  };
+  document.querySelectorAll('#langSeg [data-lang]').forEach((b) => b.onclick = async () => {
+    document.querySelectorAll('#langSeg [data-lang]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    await saveSettingsMsg({ language: b.dataset.lang });
+    document.getElementById('langNote').textContent = b.dataset.lang === 'bn' ? 'বাংলা selected — Bengali interface is coming soon; the app currently shows English.' : 'Interface language';
+    haptic();
+  });
+  const logoutAllBtn = document.getElementById('logoutAllBtn');
+  if (logoutAllBtn) logoutAllBtn.onclick = async () => {
+    const msg = document.getElementById('sMsg');
+    const { ok, data } = await apiSend('/api/me/logout-all', 'POST', {});
+    if (!ok) return formMsg(msg, data.error || 'Could not log out sessions.');
+    if (state.sessionToken) { localStorage.removeItem('onno-session'); state.sessionToken = null; }
+    formMsg(msg, `✅ Signed out ${data.sessionsRemoved} web session(s).`, true);
+    setTimeout(accountView, 900);
+  };
+  const logoutBtn = document.getElementById('logoutBtn');
+  if (logoutBtn) logoutBtn.onclick = async () => {
+    await fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + state.sessionToken } }).catch(() => {});
+    localStorage.removeItem('onno-session'); state.sessionToken = null; state.account = null; state.user = null;
+    navigate('home');
+  };
+  const delBtn = document.getElementById('delReqBtn');
+  if (delBtn) delBtn.onclick = async () => {
+    const msg = document.getElementById('dMsg');
+    if (delBtn.dataset.armed !== '1') { delBtn.dataset.armed = '1'; delBtn.textContent = 'Tap again to confirm'; formMsg(msg, 'This sends a deletion request to the owner for review. It does not delete anything instantly.'); return; }
+    const { ok, data } = await apiSend('/api/me/delete-request', 'POST', {});
+    if (!ok) return formMsg(msg, data.error || 'Could not send the request.');
+    formMsg(msg, '✅ Deletion request sent. The owner will review it.', true);
+    setTimeout(accountView, 900);
+  };
+  document.getElementById('contactBtn').onclick = () => {
+    const url = 'https://t.me/OnnoAI_bot';
+    if (tg && tg.openTelegramLink) tg.openTelegramLink(url); else window.open(url, '_blank');
+  };
+  document.getElementById('repBtn').onclick = async () => {
+    const msg = document.getElementById('repMsg');
+    const text = document.getElementById('repText').value;
+    const { ok, data } = await apiSend('/api/me/report', 'POST', { message: text });
+    if (!ok) return formMsg(msg, data.error || 'Could not send the report.');
+    document.getElementById('repText').value = '';
+    formMsg(msg, '✅ Report sent. Thank you — the owner will review it.', true); haptic('success');
+  };
 }
+
 function settingsView() {
   const t = settings.theme;
   const seg = (v, label) => `<button data-theme="${v}" aria-pressed="${t === v}">${label}</button>`;

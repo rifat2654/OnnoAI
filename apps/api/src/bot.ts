@@ -2,6 +2,7 @@ import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { config, isOwner } from './config.js';
 import { SECTIONS, getSection } from './sections.js';
 import { registerUser, getUser, countUsers, countPublished, type Db } from './db.js';
+import { getAccountSummary } from './accountInfo.js';
 
 export const BTN = {
   agents: '🤖 ONNO Agents', flow: '⚡ ONNO Flow', studio: '🎬 ONNO Studio',
@@ -37,8 +38,13 @@ function sectionText(id: string): string {
 function accountText(db: Db, telegramId: number): string {
   const u = getUser(db, telegramId);
   if (!u) return 'Please tap /start first to register.';
-  const role = u.role === 'owner' ? '👑 Owner' : '👤 Customer';
-  return `👤 <b>My Account</b>\n\nName: ${u.first_name}${u.last_name ? ' ' + u.last_name : ''}\nUsername: ${u.username ? '@' + u.username : '—'}\nTelegram ID: <code>${u.telegram_id}</code>\nRole: ${role}\nMember since: ${u.created_at.slice(0, 10)}\nStatus: ✅ Registered`;
+  // Same summary the Mini App shows — one backend, one truth.
+  const s = getAccountSummary(db, u);
+  const role = s.profile.role === 'Owner' ? '👑 Owner' : '👤 Customer';
+  const emailLine = s.account
+    ? `Email: ${s.account.email} (${s.account.emailVerified ? '✅ verified' : 'not verified yet'})`
+    : 'Email: not linked yet — create your account in the Mini App';
+  return `👤 <b>My Account</b>\n\nName: ${s.profile.name}\nUsername: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nRole: ${role}\n${emailLine}\nMembership: ${s.membership.tier} (${s.membership.status})\nPurchases: ${s.purchases.length}\nMember since: ${s.profile.memberSince}\nStatus: ✅ Registered\n\nFull account settings, purchases and security live in the Mini App — tap 🌐 Open ONNO AI App.`;
 }
 
 export const ABOUT_TEXT = `ℹ️ <b>About ONNO AI</b>\n\nONNO AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.\n\nWe are building step by step. The six sections are launching soon, one by one.`;

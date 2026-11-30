@@ -96,6 +96,30 @@ export function migrate(db: Db): void {
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  -- Per-user preferences for My Account settings (theme / notifications / language).
+  CREATE TABLE IF NOT EXISTS user_settings (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    theme TEXT NOT NULL DEFAULT 'auto' CHECK (theme IN ('auto','dark','light')),
+    notifications INTEGER NOT NULL DEFAULT 1,
+    language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en','bn')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  -- Account deletion is a REQUEST the owner reviews (never instant, never silent).
+  CREATE TABLE IF NOT EXISTS deletion_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done','rejected')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    resolved_at TEXT
+  );
+  -- "Report a Problem" messages from My Account → Support, reviewed by the owner.
+  CREATE TABLE IF NOT EXISTS support_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    message TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   -- Purchase architecture (prepared, NOT activated): orders will record verified
   -- purchases when the payment gateway is switched on later. No rows are created yet.
   CREATE TABLE IF NOT EXISTS orders (

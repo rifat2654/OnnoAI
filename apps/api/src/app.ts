@@ -17,7 +17,9 @@ import { verifyInitData } from './telegramVerify.js';
 import {
   validEmail, validPassword, getAccountByEmail, getAccountByUserId, createAccount, publicAccount,
   issueCode, consumeCode, createSession, getSessionAccount, setPassword, markEmailVerified, verifyPassword, updateProfileName,
+  deleteSession, deleteAllSessions,
 } from './auth.js';
+import { getAccountSummary, saveSettings, type UserSettings } from './accountInfo.js';
 import { sendMail, codeEmail, mailerConfigured } from './mailer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -148,7 +150,7 @@ export function createApp(db: Db) {
 
   // Fresh verification code for the signed-in Telegram user's unverified account.
   app.post('/api/auth/resend', async (req, res) => {
-    const u = telegramUser(req);
+    const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Open ONNO AI from Telegram.' });
     const acc = getAccountByUserId(db, u.id);
     if (!acc) return res.status(404).json({ error: 'No account found. Please register first.' });
@@ -191,6 +193,66 @@ export function createApp(db: Db) {
     return res.json({ account: publicAccount(acc), user: user ?? null, isOwner: user ? isOwner(user.telegram_id) : false });
   });
 
+  app.post('/api/auth/logout', (req, res) => {
+    const token = (req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
+    deleteSession(db, token);
+    return res.json({ ok: true });
+  });
+
+  /* ---------- My Account (ONE summary shared by bot + Mini App) ---------- */
+  const anyUser = (req: express.Request) => {
+    const u = telegramUser(req);
+    if (u) return u;
+    const token = (req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
+    const acc = token ? getSessionAccount(db, token) : undefined;
+    if (!acc) return null;
+    return (db.prepare('SELECT * FROM users WHERE id = ?').get(acc.user_id) as unknown as ReturnType<typeof getUser>) ?? null;
+  };
+
+  app.get('/api/me/summary', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json(getAccountSummary(db, u));
+  });
+
+  app.put('/api/me/settings', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const cur = getAccountSummary(db, u).settings;
+    const next: UserSettings = {
+      theme: ['auto', 'dark', 'light'].includes(req.body?.theme) ? req.body.theme : cur.theme,
+      notifications: typeof req.body?.notifications === 'boolean' ? req.body.notifications : cur.notifications,
+      language: ['en', 'bn'].includes(req.body?.language) ? req.body.language : cur.language,
+    };
+    return res.json({ settings: saveSettings(db, u.id, next) });
+  });
+
+  // Sign out every web login session for this account (Telegram identity is unaffected).
+  app.post('/api/me/logout-all', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const acc = getAccountByUserId(db, u.id);
+    if (!acc) return res.status(400).json({ error: 'No email account is linked yet.' });
+    return res.json({ ok: true, sessionsRemoved: deleteAllSessions(db, acc.id) });
+  });
+
+  app.post('/api/me/delete-request', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const existing = db.prepare("SELECT id FROM deletion_requests WHERE user_id = ? AND status = 'pending'").get(u.id);
+    if (!existing) db.prepare('INSERT INTO deletion_requests (user_id) VALUES (?)').run(u.id);
+    return res.json({ ok: true, status: 'pending' });
+  });
+
+  app.post('/api/me/report', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const message = String(req.body?.message ?? '').trim();
+    if (message.length < 5 || message.length > 2000) return res.status(400).json({ error: 'Please write a few words about the problem (5-2000 characters).' });
+    db.prepare('INSERT INTO support_reports (user_id, message) VALUES (?, ?)').run(u.id, message);
+    return res.status(201).json({ ok: true });
+  });
+
   app.post('/api/auth/forgot', async (req, res) => {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const acc = getAccountByEmail(db, email);
@@ -217,7 +279,7 @@ export function createApp(db: Db) {
   });
 
   app.put('/api/auth/profile', (req, res) => {
-    const u = telegramUser(req);
+    const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Invalid Telegram auth' });
     const firstName = String(req.body?.firstName ?? '').trim();
     if (!firstName || firstName.length > 60) return res.status(400).json({ error: 'Name is required (max 60 chars).' });
@@ -227,7 +289,7 @@ export function createApp(db: Db) {
   });
 
   app.post('/api/auth/change-password', (req, res) => {
-    const u = telegramUser(req);
+    const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Invalid Telegram auth' });
     const acc = getAccountByUserId(db, u.id);
     if (!acc) return res.status(404).json({ error: 'No email account linked yet.' });
@@ -248,7 +310,9 @@ export function createApp(db: Db) {
   });
 
   app.get('/api/owner/stats', ownerOnly, (_req, res) => {
-    return res.json({ totalUsers: countUsers(db), sections: SECTIONS, products: listProducts(db).length, publishedProducts: listProducts(db, { publishedOnly: true }).length });
+    const openReports = (db.prepare("SELECT COUNT(*) AS c FROM support_reports WHERE status = 'open'").get() as { c: number }).c;
+    const pendingDeletions = (db.prepare("SELECT COUNT(*) AS c FROM deletion_requests WHERE status = 'pending'").get() as { c: number }).c;
+    return res.json({ totalUsers: countUsers(db), sections: SECTIONS, products: listProducts(db).length, publishedProducts: listProducts(db, { publishedOnly: true }).length, openReports, pendingDeletions });
   });
 
   /* ---------- Products: public (published only) ---------- */
