@@ -221,7 +221,9 @@ function verifyView(email, note) {
     formMsg(msg, 'Sending a fresh code…');
     const { ok, data } = await apiPost('/api/auth/resend', { initData: tg ? tg.initData : '' });
     if (!ok) return formMsg(msg, data.error || 'Could not resend the code.');
-    formMsg(msg, data.emailSent ? '✅ A fresh code was sent — check your inbox (and Spam folder).' : SETUP_NOTICE, data.emailSent);
+    formMsg(msg, data.emailSent
+      ? '✅ A fresh code was sent — check your inbox (and Spam folder).'
+      : (data.emailServiceConfigured ? '⚠️ Email is set up, but sending failed just now. Please try again in a minute — if it keeps failing, tell the owner.' : SETUP_NOTICE), data.emailSent);
   };
   document.getElementById('vBtn').onclick = async () => {
     const msg = document.getElementById('vMsg');

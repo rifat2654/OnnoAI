@@ -13,20 +13,52 @@ export function mailerConfigured(): boolean {
  * (recipient + subject only, NEVER the code/body) and reported as not sent, so
  * verification/recovery flows run end-to-end without any provider configured.
  */
+function buildTransport(port: number) {
+  const s = config.smtp;
+  return nodemailer.createTransport({
+    host: s.host, port, secure: port === 465, requireTLS: port === 587,
+    // Gmail shows App Passwords in spaced groups ("xxxx xxxx xxxx xxxx") — spaces are
+    // display-only, so strip ALL whitespace or Gmail rejects the login with 535.
+    auth: { user: s.user.trim(), pass: s.pass.replace(/\s+/g, '') },
+  });
+}
+
+function errText(e: unknown): string {
+  const err = e as { code?: string; responseCode?: number; message?: string };
+  return [err.responseCode, err.code, err.message].filter(Boolean).join(' ').slice(0, 300);
+}
+
+/** Boot-time SMTP check: logs the REAL Gmail error (never credentials) so failures are diagnosable from server logs. */
+export async function verifySmtp(): Promise<void> {
+  if (!mailerConfigured()) { console.log('[mailer] not configured — verification/reset emails are OFF'); return; }
+  try {
+    await buildTransport(config.smtp.port).verify();
+    console.log(`[mailer] SMTP connection OK (${config.smtp.host}:${config.smtp.port}, user ${config.smtp.user})`);
+  } catch (e) {
+    console.error(`[mailer] SMTP verify FAILED on port ${config.smtp.port}: ${errText(e)}`);
+  }
+}
+
 export async function sendMail(to: string, subject: string, text: string): Promise<boolean> {
   if (!mailerConfigured()) {
     console.log(`[mailer:noop] email sending not configured — skipped send to ${to} (${subject})`);
     return false;
   }
-  try {
-    const s = config.smtp;
-    const transport = nodemailer.createTransport({
-      host: s.host, port: s.port, secure: s.port === 465,
-      auth: { user: s.user, pass: s.pass },
-    });
-    await transport.sendMail({ from: `"${config.mailFromName}" <${s.from}>`, to, subject, text });
-    return true;
-  } catch { return false; }
+  const s = config.smtp;
+  const from = `"${config.mailFromName}" <${s.from}>`;
+  // Try the configured port first; if the connection/auth fails, try the other
+  // standard Gmail port once (465 SSL ⇄ 587 STARTTLS) before giving up.
+  const ports = [s.port, s.port === 465 ? 587 : 465];
+  for (const port of ports) {
+    try {
+      await buildTransport(port).sendMail({ from, to, subject, text });
+      if (port !== s.port) console.log(`[mailer] sent via fallback port ${port} to ${to}`);
+      return true;
+    } catch (e) {
+      console.error(`[mailer] send FAILED via ${s.host}:${port} to ${to}: ${errText(e)}`);
+    }
+  }
+  return false;
 }
 
 export function codeEmail(kind: 'verify' | 'reset', code: string): { subject: string; text: string } {
