@@ -354,6 +354,7 @@ function paintVerifiedMsg() {
  *  create a different account. */
 function showVerifiedLogin(email) {
   window.__justVerified = true;
+  const vf = document.getElementById('vfCode'); if (vf) vf.value = '';
   try { localStorage.setItem('onno-just-verified', email || ''); } catch {}
   document.getElementById('signup').style.display = 'none';
   document.getElementById('diffWrap').style.display = 'block';
