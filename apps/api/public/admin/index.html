@@ -132,6 +132,29 @@ textarea{min-height:84px;resize:vertical}
     </div>
 
     <div class="card">
+      <h2>🎓 Academy — Courses (Phase 8)</h2>
+      <p class="sub">Create a course, add lessons, then publish. Free courses (price blank or 0) can be joined now; paid enrollment stays off while payments are disabled.</p>
+      <div class="row">
+        <div><label>Course title</label><input id="courseTitle" placeholder="e.g. Facebook Marketing Basics"></div>
+        <div><label>Price ৳ (blank/0 = free)</label><input id="coursePrice" type="number" min="0" placeholder="0"></div>
+      </div>
+      <label>Description</label>
+      <textarea id="courseDesc" rows="2" style="width:100%;box-sizing:border-box"></textarea>
+      <button class="btn ghost" id="courseCreateBtn" style="margin-top:8px">Create course (draft)</button>
+      <p class="msg" id="courseMsg"></p>
+      <div class="row">
+        <div><label>Course ID</label><input id="lessonCourseId" type="number" min="1"></div>
+        <div><label>Lesson title</label><input id="lessonTitle" placeholder="e.g. Lesson 1 — Getting started"></div>
+      </div>
+      <label>Lesson content</label>
+      <textarea id="lessonContent" rows="4" style="width:100%;box-sizing:border-box"></textarea>
+      <button class="btn ghost" id="lessonAddBtn" style="margin-top:8px">Add lesson</button>
+      <button class="btn ghost" id="coursePublishBtn" style="margin-top:8px">Publish course</button>
+      <p class="msg" id="lessonMsg"></p>
+      <div id="courseList"></div>
+    </div>
+
+    <div class="card">
       <h2>📊 AI Usage Analytics — last 30 days (Phase 2)</h2>
       <p class="sub" id="aiAnState">Loading analytics…</p>
       <div id="aiAnBody"></div>
@@ -657,7 +680,38 @@ $('evalRunBtn').addEventListener('click', async () => {
     out.textContent = d.results.map((r, i) => `${r.passed ? '✅' : '❌'} Case ${i + 1}: ${r.prompt}\n   → ${(r.reply || r.error || '').slice(0, 200)}`).join('\n');
   } catch (e) { m.textContent = '❌ ' + (e.message || 'Evaluation failed.'); m.className = 'msg err'; }
 });
-$('loadBtn').addEventListener('click', () => setTimeout(loadAgents, 400));
+async function loadCourses() {
+  try {
+    const d = await api('/api/owner/courses', { headers: headers() });
+    $('courseList').innerHTML = d.courses.map((c) => `<p class="sub">#${c.id} · ${esc(c.title)} · ${c.status}${c.price_taka ? ' · ৳' + c.price_taka : ' · free'}</p>`).join('');
+  } catch { /* not signed in yet */ }
+}
+$('courseCreateBtn').addEventListener('click', async () => {
+  const m = $('courseMsg');
+  try {
+    const d = await api('/api/owner/courses', { method: 'POST', headers: headers(), body: JSON.stringify({ title: $('courseTitle').value, description: $('courseDesc').value, priceTaka: $('coursePrice').value === '' ? null : Number($('coursePrice').value) }) });
+    m.textContent = `✅ Course #${d.course.id} created as draft. Add lessons below, then publish.`; m.className = 'msg ok';
+    $('lessonCourseId').value = d.course.id;
+    loadCourses();
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Failed.'); m.className = 'msg err'; }
+});
+$('lessonAddBtn').addEventListener('click', async () => {
+  const m = $('lessonMsg');
+  try {
+    await api(`/api/owner/courses/${Number($('lessonCourseId').value)}/lessons`, { method: 'POST', headers: headers(), body: JSON.stringify({ title: $('lessonTitle').value, content: $('lessonContent').value }) });
+    m.textContent = '✅ Lesson added.'; m.className = 'msg ok';
+    $('lessonTitle').value = ''; $('lessonContent').value = '';
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Failed.'); m.className = 'msg err'; }
+});
+$('coursePublishBtn').addEventListener('click', async () => {
+  const m = $('lessonMsg');
+  try {
+    await api(`/api/owner/courses/${Number($('lessonCourseId').value)}/publish`, { method: 'POST', headers: headers(), body: JSON.stringify({ status: 'published' }) });
+    m.textContent = '✅ Course published — it is now live in Onno Academy.'; m.className = 'msg ok';
+    loadCourses();
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Failed.'); m.className = 'msg err'; }
+});
+$('loadBtn').addEventListener('click', () => { setTimeout(loadAgents, 400); setTimeout(loadCourses, 400); });
 if (SECRET) setTimeout(loadAgents, 400);
 </script>
 </body>

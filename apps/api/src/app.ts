@@ -31,13 +31,15 @@ import { createProject, listProjects, getProject, deleteProject, listCodeFiles, 
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
 import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
 import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, executeWorkflowRun, getRun, listRuns, decideRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig } from './flow.js';
+import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, type ReviewTarget } from './ecosystem.js';
+import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
   getAiLimits, setAiLimits, recordDirect, getUsageRow, type AttemptRecord,
 } from './usage.js';
 import { routeRequest } from './ai/router.js';
-import { getCreditBalance, grantCredits, listCreditLedger, getCreditsTotals } from './credits.js';
+import { getCreditBalance, grantCredits, listCreditLedger, getCreditsTotals, creditsPricePer1k } from './credits.js';
 import { checkLimit } from './rateLimit.js';
 import { buildContext, maybeSummarize, estimateTokens } from './context.js';
 import { getSettings } from './accountInfo.js';
@@ -1749,6 +1751,175 @@ export function createApp(db: Db) {
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const r = db.prepare('DELETE FROM reminders WHERE id = ? AND user_id = ?').run(Number(req.params.id), u.id);
     if (!Number(r.changes)) return res.status(404).json({ error: 'Reminder not found.' });
+    return res.json({ ok: true });
+  });
+
+  /* ================= Phase 8: listings, reviews, Academy, Studio, plans ============ */
+
+  app.get('/api/listings', (req, res) => {
+    const products = listProducts(db, { publishedOnly: true }).map((p) => ({
+      type: 'product' as const, id: p.id, title: p.title, subtitle: p.section === 'books' ? 'Onno Books' : 'Onno Market',
+      priceTaka: p.discount_price_taka ?? p.price_taka, rating: getReviewSummary(db, 'product', p.id),
+    }));
+    const agents = listAgents(db, { publishedOnly: true, publicOnly: true }).map((a) => ({
+      type: 'agent' as const, id: a.id, title: a.name, subtitle: a.category, priceTaka: 0, rating: getReviewSummary(db, 'agent', a.id),
+    }));
+    const courses = listCourses(db, true).map((c) => ({
+      type: 'course' as const, id: c.id, title: c.title, subtitle: 'Onno Academy', priceTaka: c.price_taka ?? 0, rating: getReviewSummary(db, 'course', c.id),
+    }));
+    return res.json({ listings: [...products, ...agents, ...courses], paymentsEnabled: config.paymentsEnabled });
+  });
+
+  app.get('/api/reviews', (req, res) => {
+    const tt = String(req.query.targetType ?? '') as ReviewTarget;
+    const tid = Number(req.query.targetId);
+    if (!['product', 'agent', 'course'].includes(tt) || !Number.isInteger(tid)) return res.status(400).json({ error: 'targetType and targetId are required.' });
+    return res.json(getReviewSummary(db, tt, tid));
+  });
+  app.post('/api/reviews', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const tt = String(req.body?.targetType ?? '') as ReviewTarget;
+    const tid = Number(req.body?.targetId);
+    const rating = Number(req.body?.rating);
+    if (!['product', 'agent', 'course'].includes(tt) || !Number.isInteger(tid)) return res.status(400).json({ error: 'Invalid review target.' });
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) return res.status(400).json({ error: 'Rating must be 1 to 5.' });
+    const exists = tt === 'product' ? !!getProduct(db, tid) : tt === 'agent' ? !!getAgent(db, tid) : !!getCourse(db, tid);
+    if (!exists) return res.status(404).json({ error: 'Target not found.' });
+    return res.json(upsertReview(db, u.id, tt, tid, rating, String(req.body?.comment ?? '')));
+  });
+
+  /* Academy */
+  app.get('/api/courses', (req, res) => {
+    const u = anyUser(req);
+    const courses = listCourses(db, true).map((c) => ({
+      ...c, lessons: listLessons(db, c.id).length,
+      progress: u ? courseProgress(db, u.id, c.id) : null,
+      enrolled: u ? isEnrolled(db, u.id, c.id) : false,
+      rating: getReviewSummary(db, 'course', c.id),
+    }));
+    return res.json({ courses, paymentsEnabled: config.paymentsEnabled });
+  });
+  app.get('/api/courses/:id', (req, res) => {
+    const u = anyUser(req);
+    const c = getCourse(db, Number(req.params.id));
+    if (!c || c.status !== 'published') return res.status(404).json({ error: 'Course not found.' });
+    const enrolledHere = u ? isEnrolled(db, u.id, c.id) : false;
+    const lessons = listLessons(db, c.id).map((l) => ({
+      id: l.id, title: l.title, sort: l.sort,
+      content: enrolledHere ? l.content : null, // lesson content unlocks with enrollment
+      done: u ? !!db.prepare('SELECT 1 AS x FROM lesson_progress WHERE user_id = ? AND lesson_id = ?').get(u.id, l.id) : false,
+    }));
+    return res.json({ course: c, lessons, enrolled: enrolledHere, progress: u ? courseProgress(db, u.id, c.id) : null });
+  });
+  app.post('/api/courses/:id/enroll', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const c = getCourse(db, Number(req.params.id));
+    if (!c || c.status !== 'published') return res.status(404).json({ error: 'Course not found.' });
+    if (c.price_taka && c.price_taka > 0) {
+      // Payments are OFF platform-wide: paid enrollment cannot complete.
+      return res.status(402).json({ error: 'Payments are not enabled yet, so paid enrollment is unavailable. Free courses can be joined now.', code: 'PAYMENTS_OFF' });
+    }
+    enroll(db, u.id, c.id);
+    return res.json({ ok: true, enrolled: true });
+  });
+  app.post('/api/courses/:id/lessons/:lessonId/done', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const c = getCourse(db, Number(req.params.id));
+    if (!c || c.status !== 'published') return res.status(404).json({ error: 'Course not found.' });
+    if (!isEnrolled(db, u.id, c.id)) return res.status(403).json({ error: 'Enroll in the course first.' });
+    const lesson = listLessons(db, c.id).find((l) => l.id === Number(req.params.lessonId));
+    if (!lesson) return res.status(404).json({ error: 'Lesson not found.' });
+    markLessonDone(db, u.id, lesson.id);
+    const progress = courseProgress(db, u.id, c.id);
+    const certificate = progress.percent >= 100 ? issueCertificate(db, u.id, c.id) : null;
+    return res.json({ ok: true, progress, certificate });
+  });
+  app.get('/api/certificates/:code', (req, res) => {
+    const cert = verifyCertificate(db, String(req.params.code));
+    if (!cert) return res.status(404).json({ error: 'Certificate not found.' });
+    return res.json({ certificate: cert });
+  });
+  app.get('/api/owner/courses', ownerOnly, (req, res) => res.json({ courses: listCourses(db, false) }));
+  app.post('/api/owner/courses', ownerOnly, (req, res) => {
+    const title = String(req.body?.title ?? '').trim();
+    if (!title) return res.status(400).json({ error: 'A course needs a title.' });
+    const price = req.body?.priceTaka == null || req.body?.priceTaka === '' ? null : Number(req.body.priceTaka);
+    const course = createCourse(db, { title, description: String(req.body?.description ?? ''), priceTaka: Number.isFinite(price as number) ? (price as number) : null });
+    writeAudit(db, 'owner', 'course.create', { detail: { courseId: course.id } });
+    return res.status(201).json({ course });
+  });
+  app.post('/api/owner/courses/:id/lessons', ownerOnly, (req, res) => {
+    const c = getCourse(db, Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Course not found.' });
+    const title = String(req.body?.title ?? '').trim();
+    if (!title) return res.status(400).json({ error: 'A lesson needs a title.' });
+    return res.status(201).json({ lesson: addLesson(db, c.id, { title, content: String(req.body?.content ?? '') }) });
+  });
+  app.post('/api/owner/courses/:id/publish', ownerOnly, (req, res) => {
+    const c = getCourse(db, Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Course not found.' });
+    const status = req.body?.status === 'published' ? 'published' : 'draft';
+    db.prepare('UPDATE courses SET status = ? WHERE id = ?').run(status, c.id);
+    writeAudit(db, 'owner', 'course.publish', { detail: { courseId: c.id, status } });
+    return res.json({ course: getCourse(db, c.id) });
+  });
+
+  /* Plans + entitlements (architecture; purchases disabled) */
+  app.get('/api/plans', (req, res) => res.json({ plans: PLAN_CATALOG, paymentsEnabled: config.paymentsEnabled }));
+  app.get('/api/me/entitlements', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ premium: hasPremium(db, u.id), credits: getCreditBalance(db, u.id), creditsPricePer1k: creditsPricePer1k(db) });
+  });
+  app.post('/api/owner/users/:id/entitlements', ownerOnly, (req, res) => {
+    const target = db.prepare('SELECT id FROM users WHERE id = ?').get(Number(req.params.id)) as { id: number } | undefined;
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    const days = req.body?.days == null ? null : Number(req.body.days);
+    grantEntitlement(db, target.id, 'premium', Number.isFinite(days as number) ? (days as number) : null);
+    writeAudit(db, 'owner', 'entitlement.grant', { detail: { userId: target.id, days } });
+    return res.json({ ok: true, premium: hasPremium(db, target.id) });
+  });
+
+  /* Studio v1 */
+  app.get('/api/studio/projects', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ projects: listStudioProjects(db, u.id) });
+  });
+  app.post('/api/studio/generate', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const prompt = String(req.body?.prompt ?? '').trim().slice(0, 2000);
+    if (!prompt) return res.status(400).json({ error: 'Describe what you want to build.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const kind = req.body?.kind === 'app' ? 'app' : 'website';
+    try {
+      const r = await engineComplete(db, { systemPrompt: STUDIO_SYSTEM_PROMPT, history: [], message: prompt });
+      const html = extractHtml(r.text);
+      if (!html) return res.status(422).json({ error: 'The AI did not return a complete page this time. Please try again, perhaps with a clearer description.' });
+      recordDirect(db, { userId: u.id, taskType: 'automation', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'studio_generate' });
+      const project = saveStudioProject(db, u.id, { name: String(req.body?.name ?? '').trim() || prompt.slice(0, 60), prompt, kind, html });
+      return res.status(201).json({ project: { ...project, html: undefined }, model: r.model });
+    } catch (e: any) {
+      if (e?.message?.includes('at most')) return res.status(400).json({ error: e.message });
+      return res.status(502).json({ error: 'Generation failed just now. Please try again.' });
+    }
+  });
+  app.get('/api/studio/projects/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const p = getStudioProject(db, u.id, Number(req.params.id));
+    if (!p) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ project: p });
+  });
+  app.delete('/api/studio/projects/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const r = db.prepare('DELETE FROM studio_projects WHERE id = ? AND user_id = ?').run(Number(req.params.id), u.id);
+    if (!Number(r.changes)) return res.status(404).json({ error: 'Project not found.' });
     return res.json({ ok: true });
   });
 

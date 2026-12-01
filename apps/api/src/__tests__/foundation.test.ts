@@ -11,12 +11,12 @@ let db: Db;
 beforeEach(() => { db = openDb(':memory:'); });
 
 describe('ONNO AI foundation', () => {
-  it('has exactly six sections; Agents/Flow/Market/Books live, Studio/Academy Coming Soon', () => {
+  it('has exactly six sections; all six live (Studio + Academy joined in Phase 8)', () => {
     expect(SECTIONS).toHaveLength(6);
     expect(SECTIONS.map(s => s.title)).toEqual(['Onno Agents','Onno Flow','Onno Studio','Onno Market','Onno Books','Onno Academy']);
     const live = Object.fromEntries(SECTIONS.map((s) => [s.id, s.status]));
     // Flow went live in Phase 7 (workflow engine); Studio + Academy follow in Phase 8.
-    expect(live).toEqual({ agents: 'live', flow: 'live', studio: 'coming_soon', market: 'live', books: 'live', academy: 'coming_soon' });
+    expect(live).toEqual({ agents: 'live', flow: 'live', studio: 'live', market: 'live', books: 'live', academy: 'live' });
   });
 
   it('bot keyboard labels match the section config exactly (button routing stays intact)', () => {

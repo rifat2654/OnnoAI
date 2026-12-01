@@ -30,7 +30,7 @@ export const SECTIONS: Section[] = [
     tagline: 'Build websites & apps with AI',
     description: 'Create complete websites and apps with AI — describe your idea and watch it come to life, no coding needed.',
     features: ['AI website builder', 'AI app builder', 'No-code friendly'],
-    status: 'coming_soon',
+    status: 'live',
   },
   {
     id: 'market', title: 'Onno Market', emoji: '🛒',
@@ -51,7 +51,7 @@ export const SECTIONS: Section[] = [
     tagline: 'Courses & training',
     description: 'Learn AI and digital skills step by step with structured courses designed for beginners.',
     features: ['Beginner-friendly courses', 'Step-by-step lessons', 'Certificates on completion'],
-    status: 'coming_soon',
+    status: 'live',
   },
 ];
 

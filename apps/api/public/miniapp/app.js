@@ -131,6 +131,8 @@ function bindCards(root) {
     if (id === 'market' || id === 'books') openShop(id);
     else if (id === 'agents') openAgents();
     else if (id === 'flow') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; flowView(); }
+    else if (id === 'academy') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; academyView(); }
+    else if (id === 'studio') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; studioView(); }
     else openSection(id);
   }));
 }
@@ -638,6 +640,7 @@ async function agentDetail(id) {
       ? `<button class="btn" id="startChatBtn" style="width:100%">${t('startChat')}</button>`
       : `<div class="state" style="padding:18px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}
     <div id="agentAnalytics"></div>
+    <div id="agentReviews"></div>
     <button class="btn" id="backAgents" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:12px">${t('backToAgents')}</button>`;
   apiGet('/api/agents/' + a.id + '/analytics').then((r) => {
     const box = document.getElementById('agentAnalytics');
@@ -648,6 +651,7 @@ async function agentDetail(id) {
       <p class="muted" style="margin:4px 0 0">${t('analyticsTokens')}: ${d.totals.prompt_tokens} + ${d.totals.completion_tokens}</p>
       ${d.toolRuns.length ? `<p class="muted" style="margin:4px 0 0">${t('analyticsTools')}: ${d.toolRuns.map((x) => `${esc(x.tool)} ×${x.n}`).join(' · ')}</p>` : ''}</div>`;
   }).catch(() => {});
+  const arBox = document.getElementById('agentReviews'); if (arBox) { arBox.innerHTML = reviewBlock('agent', a.id); loadReviews('agent', a.id); }
   const sc = document.getElementById('startChatBtn');
   if (sc) sc.onclick = () => { haptic(); agentChat(a); };
   document.getElementById('backAgents').onclick = () => { haptic(); state.view = 'agents'; agentsView(); };
@@ -1721,6 +1725,120 @@ async function flowView() {
   };
   window.scrollTo({ top: 0 });
 }
+/* ================= Phase 8 views: Academy + Studio ================= */
+function reviewBlock(targetType, targetId) {
+  return `<div class="card" style="margin-top:12px"><h4 style="margin:0 0 6px">⭐ ${t('reviewsTitle')}</h4>
+    <p class="muted" style="margin:0" id="revSummary-${targetType}-${targetId}">${t('thinking')}</p>
+    <div style="display:flex;gap:6px;margin:8px 0" id="revStars-${targetType}-${targetId}">${[1, 2, 3, 4, 5].map((n) => `<button class="btn" data-star="${n}" style="padding:8px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">☆ ${n}</button>`).join('')}</div>
+    <div class="chat-bar"><input id="revComment-${targetType}-${targetId}" type="text" maxlength="1000" placeholder="${t('reviewPh')}"><button class="btn" id="revSend-${targetType}-${targetId}" style="padding:12px 16px">${t('reviewSend')}</button></div>
+    <div id="revList-${targetType}-${targetId}"></div></div>`;
+}
+async function loadReviews(targetType, targetId) {
+  const r = await apiGet(`/api/reviews?targetType=${targetType}&targetId=${targetId}`);
+  const sum = document.getElementById(`revSummary-${targetType}-${targetId}`);
+  const list = document.getElementById(`revList-${targetType}-${targetId}`);
+  if (!r.ok || !sum) return;
+  sum.textContent = r.data.count ? `★ ${r.data.average} · ${r.data.count}` : t('reviewsNone');
+  if (list) list.innerHTML = r.data.reviews.map((x) => `<p style="margin:6px 0"><b>${'★'.repeat(x.rating)}</b> ${esc(x.comment || '')} <span class="muted">— ${esc(x.author || '')}</span></p>`).join('');
+  let picked = 5;
+  document.querySelectorAll(`#revStars-${targetType}-${targetId} [data-star]`).forEach((b) => b.onclick = () => { picked = Number(b.dataset.star); });
+  const send = document.getElementById(`revSend-${targetType}-${targetId}`);
+  if (send) send.onclick = async () => {
+    const comment = document.getElementById(`revComment-${targetType}-${targetId}`).value;
+    const res = await apiSend('/api/reviews', 'POST', { targetType, targetId, rating: picked, comment });
+    if (res.ok) loadReviews(targetType, targetId);
+  };
+}
+
+async function academyView() {
+  state.view = 'academy';
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView || 'home')); }
+  const r = await apiGet('/api/courses');
+  if (state.view !== 'academy') return;
+  const courses = r.ok ? r.data.courses : [];
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>🎓 Onno Academy</h2><span>${courses.length}</span></div>
+    <p class="muted" style="margin:0 2px 12px">${t('academyIntro')}</p>
+    ${courses.length ? courses.map((c) => `<button class="row-card" data-course="${c.id}"><span class="tile t-academy">🎓</span><span><h3>${esc(c.title)}</h3><p>${c.lessons} ${t('lessonsWord')} · ${c.price_taka ? '৳' + c.price_taka : t('free')}${c.progress ? ' · ' + c.progress.percent + '%' : ''}${c.rating && c.rating.count ? ' · ★ ' + c.rating.average : ''}</p></span></button>`).join('') : emptyState(t('academyEmptyTitle'), t('academyEmptyText'))}`;
+  $app.querySelectorAll('[data-course]').forEach((b) => b.onclick = () => courseView(Number(b.dataset.course)));
+  window.scrollTo({ top: 0 });
+}
+
+async function courseView(id) {
+  state.view = 'course';
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => academyView()); }
+  const r = await apiGet('/api/courses/' + id);
+  if (!r.ok) { $app.innerHTML = ''; return errorView(t('loadError')); }
+  const c = r.data.course;
+  const lessons = r.data.lessons;
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>🎓 ${esc(c.title)}</h2></div>
+    <p class="muted" style="margin:0 2px 10px">${esc(c.description || '')}</p>
+    <p class="muted" style="margin:0 2px 12px">${c.price_taka ? '৳' + c.price_taka : t('free')} · ${r.data.progress ? r.data.progress.done + '/' + r.data.progress.total + ' · ' + r.data.progress.percent + '%' : ''}</p>
+    ${r.data.enrolled ? '' : `<button class="btn" id="enrollBtn" style="width:100%">${t('enrollBtn')}</button><p class="form-msg" id="courseMsg"></p>`}
+    ${lessons.map((l) => `<div class="card" style="margin-bottom:8px"><h4 style="margin:0 0 4px">${l.done ? '✅' : '📖'} ${esc(l.title)}</h4>
+      ${l.content != null ? `<div style="white-space:pre-wrap">${esc(l.content)}</div>${l.done ? '' : `<button class="btn" data-lesson-done="${l.id}" style="width:100%;margin-top:8px">${t('markDoneBtn')}</button>`}` : `<p class="muted" style="margin:0">${t('lessonLocked')}</p>`}</div>`).join('')}
+    <div id="certBox"></div>
+    ${reviewBlock('course', id)}`;
+  const eb = document.getElementById('enrollBtn');
+  if (eb) eb.onclick = async () => {
+    const res = await apiSend('/api/courses/' + id + '/enroll', 'POST', {});
+    const m = document.getElementById('courseMsg');
+    if (!res.ok) { if (m) { m.textContent = et(res.data.error) || t('loadError'); m.className = 'form-msg err'; } return; }
+    courseView(id);
+  };
+  $app.querySelectorAll('[data-lesson-done]').forEach((b) => b.onclick = async () => {
+    const res = await apiSend(`/api/courses/${id}/lessons/${b.dataset.lessonDone}/done`, 'POST', {});
+    if (res.ok && res.data.certificate) {
+      const box = document.getElementById('certBox');
+      if (box) box.innerHTML = `<div class="card" style="border:1px solid var(--accent)"><h4 style="margin:0 0 4px">🏆 ${t('certTitle')}</h4><p style="margin:0">${t('certCode')}: <b>${esc(res.data.certificate.code)}</b></p></div>`;
+      setTimeout(() => courseView(id), 2500);
+    } else courseView(id);
+  });
+  loadReviews('course', id);
+  window.scrollTo({ top: 0 });
+}
+
+async function studioView() {
+  state.view = 'studio';
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView || 'home')); }
+  const r = await apiGet('/api/studio/projects');
+  if (state.view !== 'studio') return;
+  const projects = r.ok ? r.data.projects : [];
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>🛠️ Onno Studio</h2><span>${projects.length}</span></div>
+    <p class="muted" style="margin:0 2px 12px">${t('studioIntro')}</p>
+    <div class="field"><label>${t('studioPromptLabel')}</label><textarea id="studioPrompt" rows="3" maxlength="2000" placeholder="${t('studioPromptPh')}"></textarea></div>
+    <div class="row2">
+      <div class="field"><label>${t('fieldName')}</label><input id="studioName" type="text" maxlength="100"></div>
+      <div class="field"><label>${t('studioKind')}</label>
+        <select id="studioKind" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="website">🌐 Website</option><option value="app">📱 App</option></select></div>
+    </div>
+    <button class="btn" id="studioGenBtn" style="width:100%">${t('studioGenerate')}</button>
+    <p class="form-msg" id="studioMsg"></p>
+    <div class="section-title"><h2>${t('studioProjects')}</h2></div>
+    ${projects.length ? projects.map((p) => `<div class="row-card"><span class="tile t-studio">${p.kind === 'app' ? '📱' : '🌐'}</span><span><h3>${esc(p.name)}</h3><p>${esc(String(p.updated_at).slice(0, 10))}</p></span><span style="margin:0 0 0 auto;display:flex;gap:6px"><button class="btn" data-studio-open="${p.id}" style="padding:8px 14px">${t('studioPreview')}</button><button class="btn" data-studio-del="${p.id}" style="padding:8px 14px;background:#b91c1c">✕</button></span></div>`).join('') : emptyState(t('studioEmptyTitle'), t('studioEmptyText'))}
+    <div id="studioPreviewBox"></div>`;
+  const msg = (text, ok) => { const m = document.getElementById('studioMsg'); if (m) { m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); } };
+  document.getElementById('studioGenBtn').onclick = async () => {
+    const prompt = document.getElementById('studioPrompt').value.trim();
+    if (!prompt) return;
+    msg(t('thinking'), true);
+    const res = await apiSend('/api/studio/generate', 'POST', { prompt, name: document.getElementById('studioName').value, kind: document.getElementById('studioKind').value });
+    if (!res.ok) { msg(et(res.data.error) || t('loadError'), false); return; }
+    studioView();
+  };
+  $app.querySelectorAll('[data-studio-del]').forEach((b) => b.onclick = async () => { await apiSend('/api/studio/projects/' + b.dataset.studioDel, 'DELETE', {}); studioView(); });
+  $app.querySelectorAll('[data-studio-open]').forEach((b) => b.onclick = async () => {
+    const res = await apiGet('/api/studio/projects/' + b.dataset.studioOpen);
+    const box = document.getElementById('studioPreviewBox');
+    if (!res.ok || !box) return;
+    box.innerHTML = `<div class="card" style="margin-top:12px"><h4 style="margin:0 0 6px">${esc(res.data.project.name)}</h4><iframe id="studioFrame" style="width:100%;height:480px;border:1px solid var(--border);border-radius:12px;background:#fff" sandbox="allow-scripts allow-forms"></iframe></div>`;
+    document.getElementById('studioFrame').srcdoc = res.data.project.html;
+    box.scrollIntoView({ behavior: 'smooth' });
+  });
+  window.scrollTo({ top: 0 });
+}
 const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView, kb: kbView, memory: memoryView, research: researchView, code: codeView, codeEditor: codeEditorView, team: teamView };
 const AUTH_VIEWS = { register: () => registerView(), login: () => loginView(), forgot: () => forgotView() };
 function navigate(view) {
@@ -2046,6 +2164,8 @@ document.getElementById('searchResults').addEventListener('click', (e) => {
     if (id === 'market' || id === 'books') openShop(id);
     else if (id === 'agents') openAgents();
     else if (id === 'flow') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; flowView(); }
+    else if (id === 'academy') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; academyView(); }
+    else if (id === 'studio') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; studioView(); }
     else openSection(id);
   } else if (agBtn) {
     closeSearch(); haptic(); agentDetail(Number(agBtn.dataset.srAgent));
