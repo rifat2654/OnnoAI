@@ -91,6 +91,8 @@
     <form id="verifyForm" style="display:none">
       <input id="vfCode" type="text" inputmode="numeric" maxlength="6" required data-i-ph="phCode" placeholder="ইমেইলে পাঠানো ৬-সংখ্যার কোড">
       <button class="btn" type="submit" data-i="verifyBtn">যাচাই করুন</button>
+      <button class="btn ghost" type="button" id="resendBtn" data-i="resendBtn">নতুন কোড পাঠান</button>
+      <p class="sub" style="margin:0" data-i="spamHint">কোড না পেলে Spam/Promotions ফোল্ডার দেখুন — প্রথম ইমেইল অনেক সময় সেখানে যায়। কোডের মেয়াদ ১৫ মিনিট; মেয়াদ শেষ হলে নতুন কোড নিন।</p>
       <p class="msg" id="vfMsg"></p>
     </form>
   </div>
@@ -99,6 +101,33 @@
     <div class="card" style="margin-bottom:12px"><h3 data-i="how1t">১. অ্যাকাউন্ট খুলুন</h3><p data-i="how1">Telegram বটে অথবা এখানে ওয়েবে — ইমেইল যাচাই করলেই তৈরি।</p></div>
     <div class="card" style="margin-bottom:12px"><h3 data-i="how2t">২. চ্যাট ও এজেন্ট ব্যবহার করুন</h3><p data-i="how2">সাধারণ AI চ্যাট, ১২টি রেডি টেমপ্লেট থেকে নিজের এজেন্ট, Knowledge Base আর মেমোরি।</p></div>
     <div class="card"><h3 data-i="how3t">৩. অটোমেট ও শিখুন</h3><p data-i="how3">Flow দিয়ে কাজ অটোমেট করুন, Academy-তে কোর্স করুন, Studio দিয়ে ওয়েবসাইট বানান।</p></div>
+  </div>
+</div></section>
+
+<section id="login" style="background:var(--surface)"><div class="wrap split">
+  <div>
+    <h2 data-i="loginTitle">ইতিমধ্যে অ্যাকাউন্ট আছে? লগ ইন করুন</h2>
+    <p class="sub" data-i="loginSub">লগ ইন করলে এই ব্রাউজারেই ওয়েব অ্যাপে আপনার অ্যাকাউন্ট খুলবে।</p>
+    <form id="loginForm">
+      <input id="liEmail" type="email" required data-i-ph="phEmail" placeholder="ইমেইল ঠিকানা">
+      <input id="liPass" type="password" required data-i-ph="phPassLogin" placeholder="পাসওয়ার্ড">
+      <button class="btn" type="submit" data-i="loginBtn">লগ ইন</button>
+      <p class="msg" id="liMsg"></p>
+      <p style="margin:0"><a href="#" id="forgotLink" data-i="forgotLink">পাসওয়ার্ড ভুলে গেছেন?</a></p>
+    </form>
+    <form id="forgotForm" style="display:none">
+      <input id="fgEmail" type="email" required data-i-ph="phEmail" placeholder="ইমেইল ঠিকানা">
+      <button class="btn ghost" type="button" id="fgSend" data-i="fgSend">রিসেট কোড পাঠান</button>
+      <input id="fgCode" type="text" inputmode="numeric" maxlength="6" data-i-ph="phCode" placeholder="ইমেইলে পাঠানো ৬-সংখ্যার কোড">
+      <input id="fgPass" type="password" minlength="8" data-i-ph="phNewPass" placeholder="নতুন পাসওয়ার্ড (কমপক্ষে ৮ অক্ষর)">
+      <button class="btn" type="submit" data-i="fgBtn">পাসওয়ার্ড বদলান</button>
+      <p class="msg" id="fgMsg"></p>
+    </form>
+  </div>
+  <div>
+    <h2 data-i="tgTitle">Telegram-এ ব্যবহার করেন?</h2>
+    <p class="sub" data-i="tgSub">একই অ্যাকাউন্ট বটের Mini App-এও চলে — ইমেইল ও পাসওয়ার্ড দিয়ে লগ ইন করলেই হবে। ওয়েবে নতুন অ্যাকাউন্ট খুললে পরে Telegram লিংক করার অপশন Mini App-এ পাবেন।</p>
+    <a class="btn ghost" href="https://t.me/OnnoAI_bot" target="_blank" rel="noopener">@OnnoAI_bot</a>
   </div>
 </div></section>
 
@@ -140,12 +169,22 @@ const STR = {
     q3: 'Which languages are supported?', a3: 'The interface is available in Bengali, English, Hindi and Arabic. The AI answers in Bengali, English and Banglish.',
     q4: 'Is my data safe?', a4: 'Your chats, files and Knowledge Base belong to your account only — no other user can see them. Passwords are stored hashed, never in plain text.',
     footApp: 'Web app', footPrivacy: 'Privacy',
+    resendBtn: 'Send a new code', spamHint: 'No code? Check your Spam/Promotions folder — first emails often land there. Codes expire in 15 minutes; request a new one if yours expired.',
+    loginTitle: 'Already have an account? Log in', loginSub: 'Logging in opens the web app with your account, right in this browser.',
+    phPassLogin: 'Password', loginBtn: 'Log in', forgotLink: 'Forgot your password?',
+    fgSend: 'Send reset code', phNewPass: 'New password (at least 8 characters)', fgBtn: 'Change password',
+    tgTitle: 'Using Telegram?', tgSub: 'The same account works in the bot\u2019s Mini App — just log in with your email and password. If you created your account on the web, you can link Telegram later from the Mini App.',
+    codeSent2: 'A new code was sent. Check your inbox (and Spam folder).',
+    mailFail: 'We could not send the email just now. Check the address and use \u201cSend a new code\u201d.',
+    loginOk: 'Logged in! Opening the web app works with this account now:',
+    needVerify: 'This account is not verified yet — enter the code from your email above, or send a new one.',
+    resetOk: 'Password changed. You can log in now.',
     live: 'LIVE', free: 'Free', priceTba: 'Price to be announced', paymentsOff: 'Payments are not enabled yet.',
     codeSent: 'Account created! Enter the 6-digit code sent to your email.', verified: 'Email verified! You can now log in to the web app.',
     genericError: 'Something went wrong. Please try again.'
   }
 };
-const BN = {};
+const BN = { codeSent2: 'নতুন কোড পাঠানো হয়েছে। ইনবক্স (ও Spam ফোল্ডার) দেখুন।', mailFail: 'এই মুহূর্তে ইমেইল পাঠানো যায়নি। ঠিকানা ঠিক আছে কিনা দেখে \u201cনতুন কোড পাঠান\u201d চাপুন।', loginOk: 'লগ ইন হয়েছে! এখন এই অ্যাকাউন্টে ওয়েব অ্যাপ খুলুন:', needVerify: 'এই অ্যাকাউন্ট এখনো যাচাই হয়নি — উপরে ইমেইলের কোড দিন, অথবা নতুন কোড নিন।', resetOk: 'পাসওয়ার্ড বদলানো হয়েছে। এখন লগ ইন করুন।' };
 document.querySelectorAll('[data-i]').forEach((el) => { BN[el.dataset.i] = el.innerHTML; });
 document.querySelectorAll('[data-i-ph]').forEach((el) => { BN['ph:' + el.dataset.iPh] = el.placeholder; });
 let lang = 'bn';
@@ -192,8 +231,13 @@ document.getElementById('signupForm').addEventListener('submit', async (e) => {
   const r = await api('/api/auth/register', { webSignup: true, name: document.getElementById('suName').value, email: document.getElementById('suEmail').value, password: document.getElementById('suPass').value });
   if (!r.ok) { msg.textContent = r.data.error || STR.en.genericError; msg.className = 'msg err'; return; }
   window.__signupEmail = document.getElementById('suEmail').value;
-  msg.textContent = lang === 'en' ? STR.en.codeSent : 'অ্যাকাউন্ট তৈরি হয়েছে! ইমেইলে পাঠানো ৬-সংখ্যার কোডটি দিন।';
-  msg.className = 'msg ok';
+  if (r.data.emailSent === false) {
+    msg.textContent = lang === 'en' ? STR.en.mailFail : BN.mailFail;
+    msg.className = 'msg err';
+  } else {
+    msg.textContent = lang === 'en' ? STR.en.codeSent : 'অ্যাকাউন্ট তৈরি হয়েছে! ইমেইলে পাঠানো ৬-সংখ্যার কোডটি দিন।';
+    msg.className = 'msg ok';
+  }
   document.getElementById('verifyForm').style.display = 'grid';
   if (r.data.devCode) document.getElementById('vfCode').value = r.data.devCode;
 });
@@ -204,6 +248,52 @@ document.getElementById('verifyForm').addEventListener('submit', async (e) => {
   if (!r.ok) { msg.textContent = r.data.error || STR.en.genericError; msg.className = 'msg err'; return; }
   msg.innerHTML = (lang === 'en' ? STR.en.verified : 'ইমেইল যাচাই হয়েছে! এখন ওয়েব অ্যাপে লগ ইন করুন।') + ' <a href="/app">/app</a>';
   msg.className = 'msg ok';
+});
+document.getElementById('resendBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('vfMsg');
+  if (!window.__signupEmail) return;
+  const r = await api('/api/auth/resend-code', { email: window.__signupEmail });
+  if (!r.ok) { msg.textContent = r.data.error || STR.en.genericError; msg.className = 'msg err'; return; }
+  msg.textContent = r.data.emailSent ? (lang === 'en' ? STR.en.codeSent2 : BN.codeSent2) : (lang === 'en' ? STR.en.mailFail : BN.mailFail);
+  msg.className = 'msg ' + (r.data.emailSent ? 'ok' : 'err');
+  if (r.data.devCode) document.getElementById('vfCode').value = r.data.devCode;
+});
+document.getElementById('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById('liMsg');
+  const email = document.getElementById('liEmail').value;
+  const r = await api('/api/auth/login', { email, password: document.getElementById('liPass').value });
+  if (!r.ok) {
+    if (r.data.needsVerification) {
+      window.__signupEmail = email;
+      document.getElementById('verifyForm').style.display = 'grid';
+      document.getElementById('verifyForm').scrollIntoView({ behavior: 'smooth' });
+      msg.textContent = lang === 'en' ? STR.en.needVerify : BN.needVerify; msg.className = 'msg err'; return;
+    }
+    msg.textContent = r.data.error || STR.en.genericError; msg.className = 'msg err'; return;
+  }
+  localStorage.setItem('onno-session', r.data.token);
+  msg.innerHTML = (lang === 'en' ? STR.en.loginOk : BN.loginOk) + ' <a href="/app">/app</a>';
+  msg.className = 'msg ok';
+});
+document.getElementById('forgotLink').addEventListener('click', (e) => {
+  e.preventDefault();
+  const f = document.getElementById('forgotForm');
+  f.style.display = f.style.display === 'none' ? 'grid' : 'none';
+  document.getElementById('fgEmail').value = document.getElementById('liEmail').value;
+});
+document.getElementById('fgSend').addEventListener('click', async () => {
+  const msg = document.getElementById('fgMsg');
+  const r = await api('/api/auth/forgot', { email: document.getElementById('fgEmail').value });
+  msg.textContent = r.ok ? (lang === 'en' ? STR.en.codeSent2 : BN.codeSent2) : (r.data.error || STR.en.genericError);
+  msg.className = 'msg ' + (r.ok ? 'ok' : 'err');
+});
+document.getElementById('forgotForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById('fgMsg');
+  const r = await api('/api/auth/reset', { email: document.getElementById('fgEmail').value, code: document.getElementById('fgCode').value, newPassword: document.getElementById('fgPass').value });
+  if (!r.ok) { msg.textContent = r.data.error || STR.en.genericError; msg.className = 'msg err'; return; }
+  msg.textContent = lang === 'en' ? STR.en.resetOk : BN.resetOk; msg.className = 'msg ok';
 });
 </script>
 </body>

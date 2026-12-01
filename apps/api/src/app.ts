@@ -445,13 +445,35 @@ export function createApp(db: Db) {
     });
   });
 
+  /** Post-launch P2: email-keyed verification-code resend. The original
+   *  /api/auth/resend requires a Telegram identity or a session — but an
+   *  UNVERIFIED website user has neither, so if the first code email was
+   *  missed (spam folder, delay, 15-minute expiry) the account was
+   *  permanently stuck: login 403, re-register 409, resend 401. This
+   *  endpoint closes that trap. Rate-limited like every auth route;
+   *  issuing a new code invalidates the previous one. */
+  app.post('/api/auth/resend-code', async (req, res) => {
+    if (!authRateOk(req, res)) return;
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const acc = getAccountByEmail(db, email);
+    if (!acc) return res.status(404).json({ error: 'Account not found.' });
+    if (acc.email_verified_at) return res.status(400).json({ error: 'Your email is already verified. Please log in.' });
+    const code = issueCode(db, acc.id, 'verify');
+    const mail = codeEmail('verify', code);
+    const sent = await sendMail(acc.email, mail.subject, mail.text);
+    return res.json({
+      emailSent: sent, emailServiceConfigured: mailerConfigured(),
+      ...(config.allowDevAuth ? { devCode: code } : {}),
+    });
+  });
+
   app.post('/api/auth/verify-email', (req, res) => {
     if (!authRateOk(req, res)) return;
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const acc = getAccountByEmail(db, email);
     if (!acc) return res.status(404).json({ error: 'Account not found.' });
     if (acc.email_verified_at) return res.json({ account: publicAccount(acc) });
-    if (!consumeCode(db, acc.id, 'verify', String(req.body?.code ?? ''))) return res.status(400).json({ error: 'Invalid or expired code. Please check the code or register again for a new one.' });
+    if (!consumeCode(db, acc.id, 'verify', String(req.body?.code ?? ''))) return res.status(400).json({ error: 'Invalid or expired code. Please check the code or request a new one.' });
     markEmailVerified(db, acc.id);
     onEmailVerified(db, acc.user_id); // referral becomes verified; may earn the referrer Premium (campaign permitting)
     return res.json({ account: publicAccount(getAccountByEmail(db, email)!) });
