@@ -58,7 +58,7 @@ import {
 } from './auth.js';
 import { getAccountSummary, saveSettings, type UserSettings } from './accountInfo.js';
 import { redeemSsoToken } from './sso.js';
-import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject } from './studioPro.js';
+import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject, STUDIO_MAX_PROMPT_CHARS, STUDIO_MULTI_STAGE_THRESHOLD, runMultiStageGeneration } from './studioPro.js';
 import { publishNative, stopDeployment, listDeployments, recordExternalDeployment, resolveHosted, externalProvidersStatus } from './hosting.js';
 import { listHostingPlans, getHostingPlan, updateHostingPlan, getSubscription, effectivePlan, getWallet, updateWalletSettings, walletApply, walletHistory, usageSummary, createInvoice, listInvoices, validateCoupon } from './billing.js';
 import { paymentsStatus, buildInitParams, createTransaction, handleIpn, markCallback, listTransactions } from './payments.js';
@@ -188,7 +188,7 @@ export function createApp(db: Db) {
       return compression.filter(req, res);
     },
   }));
-  app.use(express.json());
+  app.use(express.json({ limit: '16mb' })); // large Studio prompts + ZIP imports (base64) need more than the 100 KB default
 
   mkdirSync(join(config.uploadsDir, 'covers'), { recursive: true });
   mkdirSync(join(config.uploadsDir, 'files'), { recursive: true });
@@ -2079,8 +2079,9 @@ export function createApp(db: Db) {
   app.post('/api/studio/generate', async (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
-    const prompt = String(req.body?.prompt ?? '').trim().slice(0, 2000);
+    const prompt = String(req.body?.prompt ?? '').trim();
     if (!prompt) return res.status(400).json({ error: 'Describe what you want to build.' });
+    if (prompt.length > STUDIO_MAX_PROMPT_CHARS) return res.status(400).json({ error: `Your description is ${prompt.length} characters — the limit is ${STUDIO_MAX_PROMPT_CHARS}. Please shorten it a little; nothing was cut or changed.` });
     if (!chatRateOk(req, res, u.id)) return;
     const kind = req.body?.kind === 'app' ? 'app' : 'website';
     try {
@@ -2116,26 +2117,72 @@ export function createApp(db: Db) {
 
   /* ================= Studio Pro + Hosting + Billing (2026-12-02) ================= */
 
+  /* Multi-stage generation jobs (large prompts): in-memory, owner-scoped,
+   * polled by the Mini App. A job is lost if the server restarts — the
+   * client then simply asks the user to try again; nothing is faked. */
+  interface StudioJob { id: string; userId: number; status: 'planning' | 'generating' | 'done' | 'failed'; doneFiles: string[]; pendingFiles: string[]; projectId?: number; missing?: string[]; summary?: string; error?: string; createdAt: number }
+  const studioJobs = new Map<string, StudioJob>();
+
   app.post('/api/studio/generate-pro', async (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
-    const prompt = String(req.body?.prompt ?? '').trim().slice(0, 3000);
+    const prompt = String(req.body?.prompt ?? '').trim();
     if (!prompt) return res.status(400).json({ error: 'Describe what you want to build.' });
+    if (prompt.length > STUDIO_MAX_PROMPT_CHARS) return res.status(400).json({ error: `Your description is ${prompt.length} characters — the limit is ${STUDIO_MAX_PROMPT_CHARS}. Please shorten it a little; nothing was cut or changed.` });
     if (!chatRateOk(req, res, u.id)) return;
     const kind = req.body?.kind === 'app' ? 'app' : 'website';
+    const projectType = String(req.body?.projectType ?? '').trim().slice(0, 40);
+    const name = String(req.body?.name ?? '').trim().slice(0, 100) || prompt.slice(0, 60);
+    const complete = async (sys: string, msg: string) => (await engineComplete(db, { systemPrompt: sys, history: [], message: msg })).text;
+
+    if (prompt.length > STUDIO_MULTI_STAGE_THRESHOLD) {
+      const job: StudioJob = { id: 'job_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36), userId: u.id, status: 'planning', doneFiles: [], pendingFiles: [], createdAt: Date.now() };
+      studioJobs.set(job.id, job);
+      for (const [id, j] of studioJobs) if (Date.now() - j.createdAt > 30 * 60_000) studioJobs.delete(id);
+      void (async () => {
+        try {
+          const result = await runMultiStageGeneration(complete, prompt, { projectType: projectType || undefined, onProgress: (p) => { job.status = p.stage; job.doneFiles = p.doneFiles; job.pendingFiles = p.pendingFiles; } });
+          let files = result?.files ?? [];
+          let summary = result?.summary ?? '';
+          let missing = result?.missing ?? [];
+          if (!result || !files.some((f) => f.path === 'index.html')) {
+            // Planner path failed — fall back to one full-prompt generation (still no truncation).
+            const r = await engineComplete(db, { systemPrompt: STUDIO_PRO_SYSTEM_PROMPT, history: [], message: prompt + (projectType ? `\nProject type requested by the user: ${projectType}` : '') });
+            const parsed = parseGeneratedProject(r.text);
+            if (!parsed) { job.status = 'failed'; job.error = 'The AI did not return a complete project this time. Please try again.'; return; }
+            files = parsed.files; summary = parsed.summary; missing = [];
+          }
+          const project = saveStudioProject(db, u.id, { name, prompt, kind, html: files.find((f) => f.path === 'index.html')!.content });
+          const saved = saveProjectFiles(db, u.id, project.id, files, 'generated-multi');
+          if (!saved.ok) { job.status = 'failed'; job.error = saved.error ?? 'Could not save the project.'; return; }
+          recordDirect(db, { userId: u.id, taskType: 'automation', status: 'ok', provider: 'multi', model: 'multi-stage', promptTokens: null, completionTokens: null, routingReason: 'studio_generate_pro_multi' });
+          job.status = 'done'; job.projectId = project.id; job.summary = summary; job.missing = missing; job.doneFiles = files.map((f) => f.path); job.pendingFiles = missing;
+        } catch { job.status = 'failed'; job.error = 'Generation failed just now. Please try again.'; }
+      })();
+      return res.status(202).json({ mode: 'multi', jobId: job.id });
+    }
+
     try {
-      const r = await engineComplete(db, { systemPrompt: STUDIO_PRO_SYSTEM_PROMPT, history: [], message: prompt });
+      const r = await engineComplete(db, { systemPrompt: STUDIO_PRO_SYSTEM_PROMPT, history: [], message: prompt + (projectType ? `\nProject type requested by the user: ${projectType}` : '') });
       const parsed = parseGeneratedProject(r.text);
       if (!parsed) return res.status(422).json({ error: 'The AI did not return a complete project this time. Please try again with a clearer description.' });
       recordDirect(db, { userId: u.id, taskType: 'automation', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'studio_generate_pro' });
-      const project = saveStudioProject(db, u.id, { name: String(req.body?.name ?? '').trim() || prompt.slice(0, 60), prompt, kind, html: parsed.files.find((f) => f.path === 'index.html')!.content });
+      const project = saveStudioProject(db, u.id, { name, prompt, kind, html: parsed.files.find((f) => f.path === 'index.html')!.content });
       const saved = saveProjectFiles(db, u.id, project.id, parsed.files, 'generated');
       if (!saved.ok) return res.status(400).json({ error: saved.error });
-      return res.status(201).json({ project: { ...project, html: undefined }, files: parsed.files.map((f) => f.path), summary: parsed.summary, model: r.model });
+      return res.status(201).json({ mode: 'single', project: { ...project, html: undefined }, files: parsed.files.map((f) => f.path), summary: parsed.summary, model: r.model });
     } catch (e: any) {
       if (e?.message?.includes('at most')) return res.status(400).json({ error: e.message });
       return res.status(502).json({ error: 'Generation failed just now. Please try again.' });
     }
+  });
+
+  app.get('/api/studio/generate-pro/jobs/:jobId', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const job = studioJobs.get(String(req.params.jobId));
+    if (!job || job.userId !== u.id) return res.status(404).json({ error: 'Generation job not found.' });
+    return res.json({ job: { status: job.status, doneFiles: job.doneFiles, pendingFiles: job.pendingFiles, projectId: job.projectId ?? null, missing: job.missing ?? [], summary: job.summary ?? '', error: job.error ?? null } });
   });
 
   app.get('/api/studio/projects/:id/files', (req, res) => {
@@ -2156,8 +2203,9 @@ export function createApp(db: Db) {
   app.post('/api/studio/projects/:id/ai-edit', async (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
-    const instruction = String(req.body?.instruction ?? '').trim().slice(0, 2000);
+    const instruction = String(req.body?.instruction ?? '').trim();
     if (!instruction) return res.status(400).json({ error: 'Describe the change you want.' });
+    if (instruction.length > 10_000) return res.status(400).json({ error: `Your instruction is ${instruction.length} characters — the limit is 10000. Please shorten it a little; nothing was cut or changed.` });
     if (!chatRateOk(req, res, u.id)) return;
     const files = getProjectFiles(db, u.id, Number(req.params.id));
     if (!files) return res.status(404).json({ error: 'Project not found.' });

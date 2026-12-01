@@ -1509,6 +1509,7 @@ async function researchView() {
 async function codeView() {
   const r = await apiGet('/api/code/projects');
   const projects = r.ok ? r.data.projects : [];
+  const __flash = window.__studioFlash || null; window.__studioFlash = null;
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>💻 ${t('codeTitle')}</h2><span>${projects.length}</span></div>
     <p class="muted" style="margin:0 2px 12px">${t('codeIntro')}</p>
@@ -1831,34 +1832,109 @@ async function studioView() {
   const projects = r.ok ? r.data.projects : [];
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>🛠️ Onno Studio</h2><span>${projects.length}</span></div>
+    ${__flash ? `<p class="form-msg err" style="margin:0 2px 10px">${esc(__flash)}</p>` : ''}
     <p class="muted" style="margin:0 2px 12px">${t('studioIntro')}</p>
-    <div class="field"><label>${t('studioPromptLabel')}</label><textarea id="studioPrompt" rows="3" maxlength="3000" placeholder="${t('studioPromptPh')}"></textarea></div>
-    <div class="row2">
-      <div class="field"><label>${t('fieldName')}</label><input id="studioName" type="text" maxlength="100"></div>
-      <div class="field"><label>${t('studioKind')}</label>
-        <select id="studioKind" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="website">🌐 Website</option><option value="app">📱 App</option></select></div>
+    <div class="field"><label for="studioName">${t('projectName')}</label><input id="studioName" type="text" maxlength="100" placeholder="${t('projectNamePh')}"></div>
+    <div class="field"><label for="studioPrompt">${t('studioPromptLabel')}</label><textarea id="studioPrompt" rows="8" placeholder="${t('studioPromptPh')}" style="min-height:180px;line-height:1.55"></textarea>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:8px">
+        <span class="muted" id="studioCharCount" style="font-size:12px"></span>
+        <span style="display:flex;gap:6px">
+          <button class="btn" id="studioClearDraft" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border);display:none">${t('clearDraft')}</button>
+          <button class="btn" id="studioFsBtn" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('ideaFullscreen')}</button>
+        </span>
+      </div>
     </div>
+    <div class="field"><label for="studioKind">${t('projectType')}</label>
+      <select id="studioKind" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="website">${t('typeWebsite')}</option><option value="webapp">${t('typeWebApp')}</option><option value="mobile">${t('typeMobileApp')}</option><option value="other">${t('typeOther')}</option></select></div>
     <button class="btn" id="studioGenBtn" style="width:100%">${t('studioGenerate')}</button>
     <p class="form-msg" id="studioMsg"></p>
-    <div style="display:flex;gap:8px;margin:4px 0 8px">
-      <label class="btn" style="flex:1;text-align:center;padding:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('proImport')}<input id="studioImport" type="file" accept=".zip" style="display:none"></label>
+    <div class="card" style="margin:10px 0">
+      <h4 style="margin:0 0 4px">${t('zipImportTitle')}</h4>
+      <p class="muted" style="margin:0 0 8px">${t('zipImportNote')}</p>
+      <label class="btn" style="display:block;text-align:center;padding:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('proImport')}<input id="studioImport" type="file" accept=".zip" style="display:none"></label>
+    </div>
+    <div id="studioFsOverlay" style="display:none;position:fixed;inset:0;z-index:60;background:var(--bg);padding:14px;flex-direction:column">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><b>${t('studioPromptLabel')}</b><button class="btn" id="studioFsDone" style="padding:8px 14px">${t('doneBtn')}</button></div>
+      <textarea id="studioPromptFs" style="flex:1;width:100%;line-height:1.6;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)" placeholder="${t('studioPromptPh')}"></textarea>
+      <span class="muted" id="studioCharCountFs" style="font-size:12px;margin-top:6px"></span>
     </div>
     <div class="section-title"><h2>${t('studioProjects')}</h2></div>
     ${projects.length ? projects.map((p) => `<div class="row-card"><span class="tile t-studio">${p.kind === 'app' ? '📱' : '🌐'}</span><span><h3>${esc(p.name)}</h3><p>${esc(String(p.updated_at).slice(0, 10))}</p></span><span style="margin:0 0 0 auto;display:flex;gap:6px"><button class="btn" data-studio-open="${p.id}" style="padding:8px 14px">${t('studioPreview')}</button><button class="btn" data-studio-del="${p.id}" style="padding:8px 14px;background:#b91c1c">✕</button></span></div>`).join('') : emptyState(t('studioEmptyTitle'), t('studioEmptyText'))}
     <div id="studioPreviewBox"></div>
     <div id="studioBillingBox"></div>`;
   const msg = (text, ok) => { const m = document.getElementById('studioMsg'); if (m) { m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); } };
+  /* --- Idea Box: draft preservation, counter, auto-expand, full-screen --- */
+  const STUDIO_MAX = 50000;
+  const draftKey = 'onno-studio-draft:' + ((tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || 'web');
+  const ta = document.getElementById('studioPrompt');
+  const taFs = document.getElementById('studioPromptFs');
+  const nameInput = document.getElementById('studioName');
+  const clearBtn = document.getElementById('studioClearDraft');
+  const counterText = (n) => n.toLocaleString() + ' / ' + STUDIO_MAX.toLocaleString() + ' ' + t('charsWord');
+  const paintCounters = () => {
+    const n = ta.value.length;
+    const c1 = document.getElementById('studioCharCount'); if (c1) { c1.textContent = counterText(n); c1.style.color = n > STUDIO_MAX * 0.9 ? '#b91c1c' : ''; }
+    const c2 = document.getElementById('studioCharCountFs'); if (c2) c2.textContent = counterText(taFs.value.length);
+    if (clearBtn) clearBtn.style.display = (ta.value || nameInput.value) ? '' : 'none';
+  };
+  const saveDraft = () => { try { localStorage.setItem(draftKey, JSON.stringify({ prompt: ta.value, name: nameInput.value })); } catch (e) {} };
+  const autoGrow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(Math.max(ta.scrollHeight, 180), 520) + 'px'; };
+  const syncFrom = (src) => { const other = src === ta ? taFs : ta; other.value = src.value; paintCounters(); saveDraft(); if (src === ta) autoGrow(); };
+  ta.addEventListener('input', () => syncFrom(ta));
+  taFs.addEventListener('input', () => syncFrom(taFs));
+  nameInput.addEventListener('input', () => { saveDraft(); paintCounters(); });
+  try {
+    const d = JSON.parse(localStorage.getItem(draftKey) || 'null');
+    if (d && (d.prompt || d.name)) { ta.value = d.prompt || ''; taFs.value = ta.value; nameInput.value = d.name || ''; msg(t('draftRestored'), true); }
+  } catch (e) {}
+  paintCounters(); autoGrow();
+  document.getElementById('studioFsBtn').onclick = () => { taFs.value = ta.value; document.getElementById('studioFsOverlay').style.display = 'flex'; paintCounters(); taFs.focus(); };
+  document.getElementById('studioFsDone').onclick = () => { ta.value = taFs.value; document.getElementById('studioFsOverlay').style.display = 'none'; syncFrom(ta); ta.focus(); };
+  clearBtn.onclick = () => {
+    if (!confirm(t('clearDraft') + '?')) return;
+    ta.value = ''; taFs.value = ''; nameInput.value = '';
+    try { localStorage.removeItem(draftKey); } catch (e) {}
+    paintCounters(); autoGrow();
+  };
   document.getElementById('studioGenBtn').onclick = async () => {
-    const prompt = document.getElementById('studioPrompt').value.trim();
-    if (!prompt) return;
+    const prompt = ta.value.trim();
+    if (!prompt) { msg(t('promptRequired'), false); ta.focus(); return; }
+    if (prompt.length > STUDIO_MAX) { msg(prompt.length.toLocaleString() + ' / ' + STUDIO_MAX.toLocaleString() + ' ' + t('charsWord'), false); return; }
+    const kindSel = document.getElementById('studioKind');
+    const kind = kindSel.value === 'website' ? 'website' : 'app';
+    const projectType = kindSel.options[kindSel.selectedIndex].text;
+    const btn = document.getElementById('studioGenBtn');
+    btn.disabled = true;
     msg(t('thinking'), true);
-    const res = await apiSend('/api/studio/generate-pro', 'POST', { prompt, name: document.getElementById('studioName').value, kind: document.getElementById('studioKind').value });
-    if (!res.ok) { msg(et(res.data.error) || t('loadError'), false); return; }
-    studioView();
+    try {
+      const res = await apiSend('/api/studio/generate-pro', 'POST', { prompt, name: nameInput.value, kind, projectType });
+      if (!res.ok) { msg(et(res.data.error) || t('loadError'), false); return; }
+      if (res.data.mode === 'multi' && res.data.jobId) {
+        const started = Date.now();
+        for (;;) {
+          await new Promise((r) => setTimeout(r, 2500));
+          const jr = await apiGet('/api/studio/generate-pro/jobs/' + res.data.jobId);
+          if (!jr.ok) { msg(t('loadError'), false); return; }
+          const j = jr.data.job;
+          if (j.status === 'planning') msg(t('genPlanning'), true);
+          else if (j.status === 'generating') msg(t('genBuilding') + ': ' + (j.doneFiles || []).length + ' ✓ · ' + (j.pendingFiles || []).length + ' …', true);
+          else if (j.status === 'done') {
+            try { localStorage.removeItem(draftKey); } catch (e) {}
+            if (j.missing && j.missing.length) window.__studioFlash = t('genIncomplete') + ' ' + j.missing.join(', ');
+            studioView();
+            return;
+          } else if (j.status === 'failed') { msg(et(j.error) || t('loadError'), false); return; }
+          if (Date.now() - started > 12 * 60 * 1000) { msg(t('loadError'), false); return; }
+        }
+      }
+      try { localStorage.removeItem(draftKey); } catch (e) {}
+      studioView();
+    } finally { btn.disabled = false; }
   };
   document.getElementById('studioImport').onchange = async (ev) => {
     const file = ev.target.files[0];
     if (!file) return;
+    if (file.size > 9000000) { msg(t('zipImportNote'), false); return; }
     msg(t('thinking'), true);
     const buf = await file.arrayBuffer();
     let bin = ''; const bytes = new Uint8Array(buf);

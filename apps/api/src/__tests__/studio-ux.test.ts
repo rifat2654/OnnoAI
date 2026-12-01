@@ -1,0 +1,158 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import request from 'supertest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { runMultiStageGeneration, parseProjectPlan, planBatches, parseFileBatch, zipStore, STUDIO_MAX_PROMPT_CHARS } from '../studioPro.js';
+
+process.env.ALLOW_DEV_AUTH = 'true';
+process.env.ADMIN_SECRET = ['test', 'admin', 'secret'].join('-');
+
+const here = dirname(fileURLToPath(import.meta.url));
+const appJs = readFileSync(join(here, '../../public/miniapp/app.js'), 'utf8');
+const i18nJs = readFileSync(join(here, '../../public/miniapp/i18n.js'), 'utf8');
+
+/* A long, realistic e-commerce brief (~9k chars) with a distinctive
+ * requirement placed at the very END — if anything silently truncated
+ * the prompt, the tail marker would never reach the pipeline. */
+const TAIL = 'FINAL_REQUIREMENT_ZQ7: cash-on-delivery must be offered only inside Dhaka city.';
+function longBrief(): string {
+  const section = [
+    'Build a complete online fashion store for a Dhaka clothing brand.',
+    'Pages: home with hero and featured collections, shop page with category filters (men, women, kids), product detail with size selector and photo gallery, cart, checkout with address form, order success page, about page, contact page with a working form.',
+    'Features: product search, wishlist saved in the browser, size guide table, discount banner, newsletter signup with validation, Bengali and English labels, dark green and gold brand colors, fully responsive design.',
+    'Products: at least 12 sample products with names, prices in taka, and discount badges. Cart must calculate totals, delivery charge (60 taka inside Dhaka, 120 outside), and show a summary before ordering.',
+    'Checkout: name, phone (Bangladeshi format validation), address, payment choice (cash on delivery or mobile banking note), and a clear order confirmation with an order number.',
+  ].join('\n');
+  let out = '';
+  while (out.length < 8800) out += section + '\n';
+  return out + '\n' + TAIL;
+}
+
+describe('multi-stage generation pipeline (fake AI completer)', () => {
+  it('the FULL long prompt reaches the planner and every batch — nothing is truncated', async () => {
+    const prompt = longBrief();
+    expect(prompt.length).toBeGreaterThan(8800);
+    const seen: string[] = [];
+    const plan = { summary: 'Fashion store', files: [
+      { path: 'index.html', purpose: 'home' }, { path: 'shop.html', purpose: 'shop' },
+      { path: 'styles.css', purpose: 'css' }, { path: 'app.js', purpose: 'logic' },
+    ], features: ['cart', 'checkout'] };
+    const complete = async (sys: string, msg: string) => {
+      seen.push(msg);
+      if (sys.includes('planning stage')) return JSON.stringify(plan);
+      const want = /Generate ONLY these files now, completely and functionally: (.+)$/m.exec(msg)?.[1] ?? '';
+      const files = want.split(', ').map((path) => ({ path, content: path === 'index.html' ? '<html>home</html>' : '/* ' + path + ' */' }));
+      return JSON.stringify({ files, summary: 'batch' });
+    };
+    const progress: string[] = [];
+    const r = await runMultiStageGeneration(complete, prompt, { projectType: '🌐 Website', onProgress: (p) => progress.push(p.stage + ':' + p.doneFiles.length) });
+    expect(r).not.toBeNull();
+    expect(r!.missing).toEqual([]);
+    expect(r!.files.map((f) => f.path).sort()).toEqual(['app.js', 'index.html', 'shop.html', 'styles.css']);
+    expect(seen.length).toBeGreaterThanOrEqual(3); // planner + batches
+    for (const m of seen) expect(m).toContain(TAIL); // the END of the prompt reached every stage
+    expect(progress[0]).toBe('generating:0');
+    expect(progress[progress.length - 1]).toBe('generating:4');
+  });
+
+  it('a file whose batch fails twice is reported missing — never silently skipped', async () => {
+    const plan = { summary: 'S', files: [ { path: 'index.html', purpose: '' }, { path: 'app.js', purpose: '' }, { path: 'styles.css', purpose: '' } ], features: [] };
+    const complete = async (sys: string, msg: string) => {
+      if (sys.includes('planning stage')) return JSON.stringify(plan);
+      if (msg.includes('app.js') && msg.includes('styles.css')) return 'not json at all';
+      return JSON.stringify({ files: [{ path: 'index.html', content: '<html></html>' }], summary: '' });
+    };
+    const r = await runMultiStageGeneration(complete, 'a small site');
+    expect(r).not.toBeNull();
+    expect(r!.files.map((f) => f.path)).toEqual(['index.html']);
+    expect(r!.missing.sort()).toEqual(['app.js', 'styles.css']);
+  });
+
+  it('plan parsing guarantees index.html and batches keep it first and alone', () => {
+    const plan = parseProjectPlan(JSON.stringify({ summary: 'x', files: [{ path: 'a.html', purpose: '' }, { path: 'b.css', purpose: '' }], features: ['f'] }));
+    expect(plan!.files[0].path).toBe('index.html');
+    const batches = planBatches(plan!);
+    expect(batches[0]).toEqual(['index.html']);
+    expect(parseProjectPlan('garbage')).toBeNull();
+  });
+
+  it('batch parsing does not require index.html', () => {
+    const files = parseFileBatch(JSON.stringify({ files: [{ path: 'styles.css', content: 'x' }] }));
+    expect(files).toEqual([{ path: 'styles.css', content: 'x' }]);
+    expect(parseFileBatch('nope')).toBeNull();
+  });
+});
+
+describe('Studio HTTP limits — explicit, never silent', () => {
+  let app: any;
+  let uid = 0;
+  beforeAll(async () => {
+    const { openDb } = await import('../db.js');
+    const db = openDb(':memory:');
+    const mod = await import('../app.js');
+    app = mod.createApp(db);
+    const r = await request(app).post('/api/auth/telegram').send({ devUser: { id: 995001, first_name: 'S' } });
+    uid = r.body.user.id;
+  });
+  it('a prompt over the limit is rejected with the exact limit — not cut', async () => {
+    const res = await request(app).post('/api/studio/generate-pro').send({ devUser: { id: uid, first_name: 'S' }, prompt: 'x'.repeat(STUDIO_MAX_PROMPT_CHARS + 1) });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain(String(STUDIO_MAX_PROMPT_CHARS));
+    expect(res.body.error).toContain('nothing was cut');
+    const res2 = await request(app).post('/api/studio/generate').send({ devUser: { id: uid, first_name: 'S' }, prompt: 'x'.repeat(STUDIO_MAX_PROMPT_CHARS + 1) });
+    expect(res2.status).toBe(400);
+  });
+
+  it('a long prompt starts a tracked multi-stage job (202), visible only to its owner', async () => {
+    const res = await request(app).post('/api/studio/generate-pro').send({ devUser: { id: uid, first_name: 'S' }, prompt: longBrief(), name: 'Fashion Store', kind: 'website', projectType: '🌐 Website' });
+    expect(res.status).toBe(202);
+    expect(res.body.mode).toBe('multi');
+    expect(res.body.jobId).toBeTruthy();
+    const other = await request(app).get('/api/studio/generate-pro/jobs/' + res.body.jobId).send({ devUser: { id: 995002, first_name: 'Other' } });
+    expect(other.status).toBe(404);
+    // No AI provider is configured in the test environment, so the job must
+    // end FAILED with an honest error — never fake success.
+    let status = '';
+    for (let i = 0; i < 40 && status !== 'failed' && status !== 'done'; i++) {
+      const jr = await request(app).get('/api/studio/generate-pro/jobs/' + res.body.jobId).send({ devUser: { id: uid, first_name: 'S' } });
+      expect(jr.status).toBe(200);
+      status = jr.body.job.status;
+      if (status !== 'failed' && status !== 'done') await new Promise((r) => setTimeout(r, 500));
+    }
+    expect(status).toBe('failed');
+  });
+
+  it('ZIP import still works exactly as before', async () => {
+    const zip = zipStore([{ path: 'index.html', content: '<html>imported</html>' }, { path: 'styles.css', content: 'body{}' }]);
+    const res = await request(app).post('/api/studio/import').send({ devUser: { id: uid, first_name: 'S' }, name: 'Imported OK', zipBase64: zip.toString('base64') });
+    expect(res.status).toBe(201);
+    expect(res.body.files.sort()).toEqual(['index.html', 'styles.css']);
+  });
+});
+
+describe('Studio creation UI (static contract)', () => {
+  it('the name field is Project Name in English and Bengali — not Agent Name', () => {
+    expect(i18nJs).toContain("projectName: 'Enter Project Name'");
+    expect(i18nJs).toContain("projectName: 'প্রজেক্টের নাম দিন'");
+    expect(appJs).toContain("t('projectName')");
+    expect(appJs).toContain("placeholder=\"${t('projectNamePh')}\"");
+  });
+  it('the Idea Box is large, uncapped at 3000, auto-growing, with counter + full-screen + draft', () => {
+    expect(appJs).toContain('id="studioPrompt" rows="8"');
+    expect(appJs).not.toContain('maxlength="3000"');
+    expect(appJs).toContain('id="studioCharCount"');
+    expect(appJs).toContain('id="studioFsOverlay"');
+    expect(appJs).toContain("localStorage.setItem(draftKey");
+    expect(appJs).toContain("'onno-studio-draft:'");
+    expect(appJs).toContain('autoGrow');
+  });
+  it('ZIP import is a separate, clearly-labelled option with its limits stated', () => {
+    expect(appJs).toContain("t('zipImportTitle')");
+    expect(appJs).toContain("t('zipImportNote')");
+    expect(i18nJs).toContain('index.html');
+  });
+  it('project types offered: Website / Web App / Mobile App / Other', () => {
+    for (const v of ['value="website"', 'value="webapp"', 'value="mobile"', 'value="other"']) expect(appJs).toContain(v);
+  });
+});

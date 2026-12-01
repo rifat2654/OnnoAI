@@ -178,3 +178,111 @@ export function parseGeneratedProject(text: string): { files: StudioFile[]; summ
     return { files, summary: String(obj.summary ?? '').slice(0, 300) };
   } catch { return null; }
 }
+
+/* ---------------- large prompts + multi-stage generation (2026-12-02) ----------------
+ * Rules (owner spec): NEVER silently truncate a user prompt. Prompts up
+ * to STUDIO_MAX_PROMPT_CHARS are accepted whole and stored whole; longer
+ * ones are rejected with a clear error. Prompts above
+ * STUDIO_MULTI_STAGE_THRESHOLD are built in stages — plan first, then
+ * files in batches — with the FULL original prompt given to every stage,
+ * and any planned file that could not be generated is reported as
+ * missing instead of being silently skipped. */
+
+export const STUDIO_MAX_PROMPT_CHARS = 50_000;
+export const STUDIO_MULTI_STAGE_THRESHOLD = 3_500;
+
+export interface ProjectPlanFile { path: string; purpose: string }
+export interface ProjectPlan { summary: string; files: ProjectPlanFile[]; features: string[] }
+
+export const PLANNER_SYSTEM_PROMPT = `You are the planning stage of Onno Studio, an expert website and app builder. Read the user's complete project description and reply with ONLY a JSON object, no markdown fences, in exactly this shape:
+{"summary":"one or two sentences","files":[{"path":"index.html","purpose":"what this file does"}, ...],"features":["feature the user asked for", ...]}
+Rules:
+- Always include index.html. Plan every page, stylesheet, script and data file needed to cover ALL of the user's requirements — read the whole description carefully, including details near the end.
+- Keep paths simple and relative (about.html, styles.css, app.js, data.js). At most 12 files.
+- The features list must reflect what the user actually asked for, in their terms.`;
+
+export function parseProjectPlan(text: string): ProjectPlan | null {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const obj = JSON.parse(text.slice(start, end + 1));
+    if (!Array.isArray(obj.files)) return null;
+    const files: ProjectPlanFile[] = [];
+    const seen = new Set<string>();
+    for (const f of obj.files) {
+      const path = safePath(String(f?.path ?? ''));
+      if (!path || seen.has(path)) continue;
+      seen.add(path);
+      files.push({ path, purpose: String(f?.purpose ?? '').slice(0, 200) });
+      if (files.length >= 12) break;
+    }
+    if (!files.length) return null;
+    if (!seen.has('index.html')) files.unshift({ path: 'index.html', purpose: 'Main entry page' });
+    const features = Array.isArray(obj.features) ? obj.features.map((x: any) => String(x).slice(0, 160)).filter(Boolean).slice(0, 30) : [];
+    return { summary: String(obj.summary ?? '').slice(0, 400), files, features };
+  } catch { return null; }
+}
+
+/** Batch layout: index.html first (alone — everything links to it), then the rest in groups of 3. */
+export function planBatches(plan: ProjectPlan): string[][] {
+  const paths = plan.files.map((f) => f.path);
+  const batches: string[][] = [];
+  if (paths.includes('index.html')) batches.push(['index.html']);
+  const rest = paths.filter((p) => p !== 'index.html');
+  for (let i = 0; i < rest.length; i += 3) batches.push(rest.slice(i, i + 3));
+  return batches;
+}
+
+/** Parse a generation response that may contain any subset of files (no index.html requirement). */
+export function parseFileBatch(text: string): StudioFile[] | null {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const obj = JSON.parse(text.slice(start, end + 1));
+    if (!Array.isArray(obj.files)) return null;
+    const files: StudioFile[] = [];
+    for (const f of obj.files) {
+      const path = safePath(String(f?.path ?? ''));
+      if (!path) continue;
+      files.push({ path, content: String(f?.content ?? '').slice(0, MAX_FILE_CHARS) });
+    }
+    return files.length ? files : null;
+  } catch { return null; }
+}
+
+export type StudioCompleteFn = (systemPrompt: string, message: string) => Promise<string>;
+export interface MultiStageProgress { stage: 'planning' | 'generating'; plan?: ProjectPlan; doneFiles: string[]; pendingFiles: string[] }
+export interface MultiStageResult { files: StudioFile[]; summary: string; plan: ProjectPlan; missing: string[]; batchesRun: number }
+
+export async function runMultiStageGeneration(
+  complete: StudioCompleteFn,
+  prompt: string,
+  opts: { projectType?: string; onProgress?: (p: MultiStageProgress) => void } = {},
+): Promise<MultiStageResult | null> {
+  const typeLine = opts.projectType ? `\nProject type requested by the user: ${opts.projectType}` : '';
+  const planText = await complete(PLANNER_SYSTEM_PROMPT, prompt + typeLine);
+  const plan = parseProjectPlan(planText);
+  if (!plan) return null;
+  const batches = planBatches(plan);
+  const planned = plan.files.map((f) => f.path);
+  opts.onProgress?.({ stage: 'generating', plan, doneFiles: [], pendingFiles: planned });
+  const byPath = new Map<string, StudioFile>();
+  let batchesRun = 0;
+  for (const batch of batches) {
+    const doneSoFar = [...byPath.keys()];
+    const message =
+      `Project plan: ${plan.summary}\nPlanned features: ${plan.features.join('; ') || '(see description)'}\n\n` +
+      `The user's COMPLETE original description follows — build to all of it:\n${prompt}${typeLine}\n\n` +
+      (doneSoFar.length ? `Already generated (do not repeat these): ${doneSoFar.join(', ')}\n` : '') +
+      `Generate ONLY these files now, completely and functionally: ${batch.join(', ')}`;
+    let files = parseFileBatch(await complete(STUDIO_PRO_SYSTEM_PROMPT, message));
+    if (!files) files = parseFileBatch(await complete(STUDIO_PRO_SYSTEM_PROMPT, message)); // one retry per batch
+    batchesRun++;
+    if (files) for (const f of files) if (batch.includes(f.path)) byPath.set(f.path, f);
+    opts.onProgress?.({ stage: 'generating', plan, doneFiles: [...byPath.keys()], pendingFiles: planned.filter((p) => !byPath.has(p)) });
+  }
+  const missing = planned.filter((p) => !byPath.has(p));
+  return { files: [...byPath.values()], summary: plan.summary, plan, missing, batchesRun };
+}
