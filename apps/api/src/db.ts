@@ -234,6 +234,80 @@ export function migrate(db: Db): void {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  -- ===== Manual MFS payments + SMS Companion (2026-12-02, additive) =====
+  -- Owner-configured receiving accounts. Numbers are NEVER hardcoded.
+  CREATE TABLE IF NOT EXISTS mfs_accounts (
+    method TEXT PRIMARY KEY CHECK (method IN ('bkash', 'nagad', 'rocket', 'upay')),
+    display_name TEXT NOT NULL DEFAULT '',
+    number TEXT NOT NULL DEFAULT '',
+    account_type TEXT NOT NULL DEFAULT 'personal',
+    instructions TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  -- Rich payment lifecycle (spec statuses) layered over payment_transactions,
+  -- which keeps its original coarse statuses untouched.
+  CREATE TABLE IF NOT EXISTS mfs_claims (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    transaction_id INTEGER NOT NULL UNIQUE REFERENCES payment_transactions(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    method TEXT NOT NULL CHECK (method IN ('bkash', 'nagad', 'rocket', 'upay')),
+    sender_number TEXT NOT NULL,
+    provider_trx_id TEXT NOT NULL,
+    amount_paisa INTEGER NOT NULL,
+    invoice_number TEXT,
+    purpose TEXT NOT NULL DEFAULT 'topup',
+    plan_id TEXT, plan_period TEXT,
+    status TEXT NOT NULL DEFAULT 'PENDING_VERIFICATION' CHECK (status IN
+      ('PENDING_VERIFICATION', 'AUTO_VERIFIED', 'MANUALLY_APPROVED', 'REJECTED', 'EXPIRED', 'UNDER_REVIEW', 'REFUNDED')),
+    sms_event_id INTEGER,
+    screenshot_file_id INTEGER,
+    rejection_reason TEXT,
+    reviewed_by TEXT, reviewed_at TEXT,
+    expires_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(method, provider_trx_id)
+  );
+  CREATE TABLE IF NOT EXISTS mfs_sms_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER,
+    method TEXT,
+    provider_trx_id TEXT,
+    amount_paisa INTEGER,
+    sender_number TEXT,
+    sms_sender_id TEXT,
+    sms_timestamp TEXT,
+    raw_text TEXT,
+    parse_status TEXT NOT NULL DEFAULT 'recognized' CHECK (parse_status IN ('recognized', 'unknown_format')),
+    matched_claim_id INTEGER,
+    suspicious INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(method, provider_trx_id)
+  );
+  CREATE TABLE IF NOT EXISTS sms_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL DEFAULT '',
+    token_hash TEXT NOT NULL UNIQUE,
+    last_seen_at TEXT,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS sms_pairing_codes (
+    code_hash TEXT PRIMARY KEY,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS payment_status_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    claim_id INTEGER,
+    transaction_id INTEGER,
+    from_status TEXT, to_status TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    detail TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   -- Per-user preferences for My Account settings (theme / notifications / language).
   CREATE TABLE IF NOT EXISTS user_settings (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),

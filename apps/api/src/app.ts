@@ -62,6 +62,7 @@ import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zip
 import { publishNative, stopDeployment, listDeployments, recordExternalDeployment, resolveHosted, externalProvidersStatus } from './hosting.js';
 import { listHostingPlans, getHostingPlan, updateHostingPlan, getSubscription, effectivePlan, getWallet, updateWalletSettings, walletApply, walletHistory, usageSummary, createInvoice, listInvoices, validateCoupon } from './billing.js';
 import { paymentsStatus, buildInitParams, createTransaction, handleIpn, markCallback, listTransactions } from './payments.js';
+import { publicMethods, listMfsAccounts, upsertMfsAccount, submitClaim, listClaims, applyVerified, rejectClaim, refundClaim, claimStatusLog, createPairingCode, pairDevice, authenticateDevice, listDevices, revokeDevice, ingestSms, mfsStats } from './mfs.js';
 import { recordReferral, onEmailVerified, getReferralConfig, setReferralConfig, referralTotals } from './referrals.js';
 import { importTelegramPhoto, importTelegramPhotoBounded } from './telegramPhoto.js';
 import { sendMail, codeEmail, mailerConfigured } from './mailer.js';
@@ -2320,6 +2321,104 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     return res.json({ transactions: listTransactions(db, u.id) });
+  });
+
+  /* ---- Manual MFS payments + SMS Companion (separate channel; SSLCOMMERZ untouched) ---- */
+  app.get('/api/payments/mfs/methods', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ methods: publicMethods(db),
+      note: 'Send money only to the number shown for the method you pick, then submit the transaction ID. Credit is added only after verification — never from the submission alone.' });
+  });
+  app.post('/api/payments/mfs/claim', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const b = req.body ?? {};
+    const r = submitClaim(db, u.id, {
+      method: String(b.method ?? ''), senderNumber: String(b.senderNumber ?? ''), providerTrxId: String(b.providerTrxId ?? ''),
+      amountPaisa: b.amountPaisa != null ? Number(b.amountPaisa) : undefined,
+      purpose: b.purpose === 'subscription' ? 'subscription' : 'topup',
+      planId: b.planId ? String(b.planId) : undefined, period: b.period === 'yearly' ? 'yearly' : 'monthly',
+      screenshotFileId: b.screenshotFileId != null ? Number(b.screenshotFileId) : null,
+    });
+    if (!r.ok) return res.status(r.code === 'DUPLICATE_TRX' ? 409 : 400).json({ error: r.error, code: r.code });
+    return res.status(201).json({ claim: r.claim });
+  });
+  app.get('/api/payments/mfs/claims', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ claims: listClaims(db, u.id) });
+  });
+  app.post('/api/payments/mfs/device/pair', (req, res) => {
+    const r = pairDevice(db, String(req.body?.code ?? ''), String(req.body?.label ?? 'Owner phone'));
+    if (!r.ok) return res.status(400).json({ error: r.error });
+    return res.json({ token: r.token, deviceId: r.deviceId });
+  });
+  app.post('/api/mfs/sms-ingest', (req, res) => {
+    const device = authenticateDevice(db, String(req.header('x-device-token') ?? ''));
+    if (!device) return res.status(401).json({ error: 'Unknown or revoked device.' });
+    const r = ingestSms(db, device, { senderId: String(req.body?.senderId ?? ''), text: String(req.body?.text ?? ''), receivedAt: req.body?.receivedAt ? String(req.body.receivedAt) : undefined });
+    return res.json(r);
+  });
+  app.get('/api/owner/mfs/overview', ownerOnly, (_req, res) => res.json(mfsStats(db)));
+  app.get('/api/owner/mfs/accounts', ownerOnly, (_req, res) => res.json({ accounts: listMfsAccounts(db) }));
+  app.put('/api/owner/mfs/accounts/:method', ownerOnly, (req, res) => {
+    try {
+      const a = upsertMfsAccount(db, String(req.params.method), req.body ?? {});
+      writeAudit(db, 'owner', 'mfs_account.update', { target: String(req.params.method), detail: { active: a.active } });
+      return res.json({ account: a });
+    } catch (e: any) { return res.status(400).json({ error: String(e?.message ?? 'Failed.') }); }
+  });
+  app.get('/api/owner/mfs/claims', ownerOnly, (req, res) => {
+    const status = String(req.query.status ?? '');
+    const method = String(req.query.method ?? '');
+    const q = String(req.query.q ?? '').trim();
+    let sql = 'SELECT * FROM mfs_claims WHERE 1=1';
+    const args: any[] = [];
+    if (status) { sql += ' AND status = ?'; args.push(status); }
+    if (method) { sql += ' AND method = ?'; args.push(method); }
+    if (q) { sql += ' AND (provider_trx_id LIKE ? OR invoice_number LIKE ? OR sender_number LIKE ?)'; args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
+    sql += ' ORDER BY id DESC LIMIT 100';
+    return res.json({ claims: db.prepare(sql).all(...args) });
+  });
+  app.get('/api/owner/mfs/claims/:id', ownerOnly, (req, res) => {
+    const claim = db.prepare('SELECT * FROM mfs_claims WHERE id = ?').get(Number(req.params.id)) as any;
+    if (!claim) return res.status(404).json({ error: 'Claim not found.' });
+    const ev = claim.sms_event_id ? db.prepare('SELECT * FROM mfs_sms_events WHERE id = ?').get(claim.sms_event_id) : null;
+    return res.json({ claim, smsEvent: ev, log: claimStatusLog(db, claim.id) });
+  });
+  app.post('/api/owner/mfs/claims/:id/approve', ownerOnly, (req, res) => {
+    const ok = applyVerified(db, Number(req.params.id), 'MANUALLY_APPROVED', 'owner');
+    if (!ok) return res.status(400).json({ error: 'Claim is not pending review.' });
+    writeAudit(db, 'owner', 'mfs_claim.approve', { target: String(req.params.id) });
+    return res.json({ ok: true });
+  });
+  app.post('/api/owner/mfs/claims/:id/reject', ownerOnly, (req, res) => {
+    const reason = String(req.body?.reason ?? '').trim();
+    if (!reason) return res.status(400).json({ error: 'A rejection reason is required.' });
+    const ok = rejectClaim(db, Number(req.params.id), reason, 'owner');
+    if (!ok) return res.status(400).json({ error: 'Claim is not pending review.' });
+    writeAudit(db, 'owner', 'mfs_claim.reject', { target: String(req.params.id), detail: { reason } });
+    return res.json({ ok: true });
+  });
+  app.post('/api/owner/mfs/claims/:id/refund', ownerOnly, (req, res) => {
+    const r = refundClaim(db, Number(req.params.id), 'owner');
+    if (!r.ok) return res.status(400).json({ error: r.error });
+    writeAudit(db, 'owner', 'mfs_claim.refund', { target: String(req.params.id) });
+    return res.json({ ok: true });
+  });
+  app.post('/api/owner/mfs/pairing-code', ownerOnly, (_req, res) => {
+    const code = createPairingCode(db);
+    return res.json({ code, expiresInMinutes: 15 });
+  });
+  app.get('/api/owner/mfs/devices', ownerOnly, (_req, res) => res.json({ devices: listDevices(db) }));
+  app.post('/api/owner/mfs/devices/:id/revoke', ownerOnly, (req, res) => {
+    if (!revokeDevice(db, Number(req.params.id))) return res.status(404).json({ error: 'Device not found.' });
+    writeAudit(db, 'owner', 'mfs_device.revoke', { target: String(req.params.id) });
+    return res.json({ ok: true });
+  });
+  app.get('/api/owner/mfs/sms-events', ownerOnly, (_req, res) => {
+    return res.json({ events: db.prepare('SELECT * FROM mfs_sms_events ORDER BY id DESC LIMIT 100').all() });
   });
 
   /* ---- Owner monetization controls ---- */

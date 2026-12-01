@@ -100,6 +100,23 @@ textarea{min-height:84px;resize:vertical}
     </div>
 
     <div class="card">
+      <h2>📱 MFS Payments — bKash / Nagad / Rocket / Upay + SMS Companion</h2>
+      <p class="sub" id="mfsStatsLine">Loading…</p>
+      <div id="mfsAccounts"></div>
+      <h3 style="margin:14px 0 6px">Companion App device</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="btn" id="pairBtn">Generate pairing code</button>
+        <b id="pairCode" style="font-size:18px;letter-spacing:2px"></b>
+        <span class="sub">Enter this code in the Companion App within 15 minutes. The app then receives its own revocable device token — no secrets are stored in the app.</span>
+      </div>
+      <p class="sub" id="deviceList">—</p>
+      <h3 style="margin:14px 0 6px">Manual review queue</h3>
+      <div id="mfsQueue">—</div>
+      <h3 style="margin:14px 0 6px">Recent SMS events</h3>
+      <p class="sub" id="smsEvents">—</p>
+    </div>
+
+    <div class="card">
       <h2 id="formTitle">➕ Add new product</h2>
       <input type="hidden" id="fId">
       <label>Product name *</label><input id="fTitle" maxlength="200" placeholder="e.g. My eBook name">
@@ -751,7 +768,66 @@ $('coursePublishBtn').addEventListener('click', async () => {
     loadCourses();
   } catch (e) { m.textContent = '❌ ' + (e.message || 'Failed.'); m.className = 'msg err'; }
 });
-$('loadBtn').addEventListener('click', () => { setTimeout(loadAgents, 400); setTimeout(loadCourses, 400); setTimeout(loadMonetization, 500); });
+$('loadBtn').addEventListener('click', () => { setTimeout(loadAgents, 400); setTimeout(loadCourses, 400); setTimeout(loadMonetization, 500); setTimeout(loadMfs, 600); });
+async function loadMfs() {
+  try {
+    const ov = await api('/api/owner/mfs/overview', { headers: headers() });
+    const dev = ov.devices[0];
+    const devLine = dev ? `Device: ${dev.label} • last seen ${dev.last_seen_at || 'never'}${dev.revoked ? ' • REVOKED' : ''}` : 'No companion device paired yet.';
+    $('mfsStatsLine').textContent = `Collected: ৳${(ov.totalCollectedPaisa / 100).toFixed(0)} • Pending review: ${ov.pendingCount} • Auto-verified: ${ov.autoVerifiedCount} • Manual: ${ov.manuallyApprovedCount} • Rejected: ${ov.rejectedCount} • SMS events: ${ov.smsEvents.total} (unknown format: ${ov.smsEvents.unknownFormat}, matched: ${ov.smsEvents.matched}, suspicious: ${ov.smsEvents.suspicious}) • ${devLine}`;
+    const acc = await api('/api/owner/mfs/accounts', { headers: headers() });
+    $('mfsAccounts').innerHTML = acc.accounts.map((a) => `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
+        <b style="min-width:70px">${a.method}</b>
+        <input type="text" id="mfsnum-${a.method}" value="${a.number || ''}" placeholder="Receiving number" style="width:150px">
+        <input type="text" id="mfstype-${a.method}" value="${a.account_type || 'personal'}" placeholder="personal/agent/merchant" style="width:140px">
+        <input type="text" id="mfsins-${a.method}" value="${(a.instructions || '').replace(/"/g, '&quot;')}" placeholder="Instructions for users" style="flex:1;min-width:180px">
+        <label class="sub"><input type="checkbox" id="mfsact-${a.method}" ${a.active ? 'checked' : ''} style="width:auto"> Enabled</label>
+        <button class="btn" data-mfs-save="${a.method}">Save</button>
+      </div>`).join('');
+    $('mfsAccounts').querySelectorAll('[data-mfs-save]').forEach((b) => b.addEventListener('click', async () => {
+      const m = b.dataset.mfsSave;
+      try {
+        await api('/api/owner/mfs/accounts/' + m, { method: 'PUT', headers: headers(), body: JSON.stringify({ number: $('mfsnum-' + m).value, accountType: $('mfstype-' + m).value, instructions: $('mfsins-' + m).value, active: $('mfsact-' + m).checked, displayName: m }) });
+        $('mfsStatsLine').textContent = '✅ ' + m + ' settings saved.';
+      } catch (e) { $('mfsStatsLine').textContent = '❌ ' + (e.message || 'Failed.'); }
+    }));
+    $('deviceList').innerHTML = ov.devices.length ? ov.devices.map((d) => `${d.label} • created ${String(d.created_at).slice(0, 10)} • last seen ${d.last_seen_at || 'never'} ${d.revoked ? '(revoked)' : `<button class="btn" data-dev-revoke="${d.id}" style="padding:4px 10px">Revoke</button>`}`).join('<br>') : '—';
+    $('deviceList').querySelectorAll('[data-dev-revoke]').forEach((b) => b.addEventListener('click', async () => {
+      await api('/api/owner/mfs/devices/' + b.dataset.devRevoke + '/revoke', { method: 'POST', headers: headers(), body: '{}' });
+      loadMfs();
+    }));
+    const q = await api('/api/owner/mfs/claims?status=PENDING_VERIFICATION', { headers: headers() });
+    const q2 = await api('/api/owner/mfs/claims?status=UNDER_REVIEW', { headers: headers() });
+    const queue = [...q.claims, ...q2.claims];
+    $('mfsQueue').innerHTML = queue.length ? queue.map((c) => `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+        <span><b>${c.method}</b> ৳${(c.amount_paisa / 100).toFixed(0)} • Trx <b>${c.provider_trx_id}</b> • from ${c.sender_number} • ${c.invoice_number || ''} • <b>${c.status}</b></span>
+        <button class="btn" data-mfs-approve="${c.id}" style="padding:6px 12px">Approve</button>
+        <input type="text" id="rej-${c.id}" placeholder="Rejection reason (required)" style="flex:1;min-width:160px">
+        <button class="btn" data-mfs-reject="${c.id}" style="padding:6px 12px;background:#b91c1c">Reject</button>
+      </div>`).join('') : '<p class="sub">Queue is empty.</p>';
+    $('mfsQueue').querySelectorAll('[data-mfs-approve]').forEach((b) => b.addEventListener('click', async () => {
+      await api('/api/owner/mfs/claims/' + b.dataset.mfsApprove + '/approve', { method: 'POST', headers: headers(), body: '{}' });
+      loadMfs();
+    }));
+    $('mfsQueue').querySelectorAll('[data-mfs-reject]').forEach((b) => b.addEventListener('click', async () => {
+      const id = b.dataset.mfsReject;
+      try {
+        await api('/api/owner/mfs/claims/' + id + '/reject', { method: 'POST', headers: headers(), body: JSON.stringify({ reason: $('rej-' + id).value }) });
+        loadMfs();
+      } catch (e) { alert(e.message || 'Rejection needs a reason.'); }
+    }));
+    const ev = await api('/api/owner/mfs/sms-events', { headers: headers() });
+    $('smsEvents').textContent = ev.events.length ? ev.events.slice(0, 12).map((e) => `${e.method || '?'} ${e.provider_trx_id || ''} ৳${e.amount_paisa != null ? (e.amount_paisa / 100).toFixed(0) : '—'} • ${e.parse_status}${e.suspicious ? ' • ⚠️ SUSPICIOUS' : ''}${e.matched_claim_id ? ' • matched #' + e.matched_claim_id : ''}`).join(' | ') : 'No SMS events yet.';
+  } catch (e) { $('mfsStatsLine').textContent = '❌ ' + (e.message || 'Failed to load.'); }
+}
+$('pairBtn').addEventListener('click', async () => {
+  try {
+    const d = await api('/api/owner/mfs/pairing-code', { method: 'POST', headers: headers(), body: '{}' });
+    $('pairCode').textContent = d.code;
+  } catch (e) { $('pairCode').textContent = '❌ ' + (e.message || 'Failed.'); }
+});
 async function loadMonetization() {
   try {
     const d = await api('/api/owner/hosting-plans', { headers: headers() });

@@ -1999,6 +1999,7 @@ async function loadBillingPanel() {
       <button class="btn" id="blTopupBtn" style="width:100%">${t('topUpBtn')}</button>
       <p class="form-msg" id="blMsg"></p>
     </div>
+    <div id="mfsBox"></div>
     ${depRows ? `<div class="section-title"><h2>Deployments</h2></div>${depRows}<p class="muted" style="margin:6px 2px">${esc(deps.data.runtimeNote || '')}</p>` : ''}
     ${invRows ? `<div class="section-title"><h2>Invoices</h2></div>${invRows}` : ''}`;
   document.getElementById('blTopupBtn').onclick = async () => {
@@ -2008,6 +2009,63 @@ async function loadBillingPanel() {
     const res = await apiSend('/api/payments/topup/init', 'POST', { amountPaisa });
     if (!res.ok) { m.textContent = res.data.code === 'PAYMENTS_OFF' ? t('topUpOff') : (et(res.data.error) || t('loadError')); m.className = 'form-msg err'; return; }
     if (res.data.gatewayUrl) window.open(res.data.gatewayUrl, '_blank');
+  };
+  loadMfsPanel();
+}
+
+async function loadMfsPanel() {
+  const box = document.getElementById('mfsBox');
+  if (!box) return;
+  const [mRes, cRes, pRes] = await Promise.all([apiGet('/api/payments/mfs/methods'), apiGet('/api/payments/mfs/claims'), apiGet('/api/billing/plans')]);
+  const methods = mRes.ok ? mRes.data.methods : [];
+  const claims = cRes.ok ? cRes.data.claims : [];
+  const pricedPlans = (pRes.ok ? pRes.data.plans : []).filter((pl) => pl.priceMonthlyPaisa != null && pl.priceMonthlyPaisa > 0);
+  const claimRows = claims.map((c) => `<div class="row-card"><span class="tile t-studio">📱</span><span><h3>${esc(c.method)} • ৳${(c.amount_paisa / 100).toLocaleString('en-US')}</h3><p>${esc(c.provider_trx_id)} • ${esc(c.status)}${c.invoice_number ? ' • ' + esc(c.invoice_number) : ''}</p></span></div>`).join('');
+  if (!methods.length) {
+    box.innerHTML = `<div class="section-title" style="margin-top:18px"><h2>📱 ${t('mfsTitle')}</h2></div>
+      <div class="card"><p class="muted" style="margin:0">${t('topUpOff')}</p></div>
+      ${claimRows ? `<div class="section-title"><h2>${t('mfsMyClaims')}</h2></div>${claimRows}` : ''}`;
+    return;
+  }
+  const planOptions = pricedPlans.map((pl) => `<option value="plan:${pl.id}:monthly">${esc(pl.name)} — ৳${(pl.priceMonthlyPaisa / 100).toLocaleString('en-US')} / month</option>`).join('');
+  box.innerHTML = `<div class="section-title" style="margin-top:18px"><h2>📱 ${t('mfsTitle')}</h2></div>
+    <div class="card">
+      <p class="muted" style="margin:0 0 10px">${t('mfsIntro')}</p>
+      <div class="field"><label>${t('mfsMethod')}</label>
+        <select id="mfsPurpose" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <option value="topup">${t('topUpBtn')}</option>${planOptions}
+        </select></div>
+      <div class="field"><label>${t('mfsMethod')}</label>
+        <select id="mfsMethod" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          ${methods.map((m) => `<option value="${esc(m.method)}">${esc(m.displayName || m.method)}</option>`).join('')}
+        </select></div>
+      <div class="card" id="mfsInstructions" style="margin:8px 0"></div>
+      <div class="field" id="mfsAmountWrap"><label>${t('mfsAmount')}</label><input id="mfsAmount" type="number" min="10" placeholder="100"></div>
+      <div class="field"><label>${t('mfsSender')}</label><input id="mfsSender" type="tel" placeholder="01XXXXXXXXX"></div>
+      <div class="field"><label>${t('mfsTrx')}</label><input id="mfsTrx" type="text" maxlength="20" placeholder="9HX7K2LMNP"></div>
+      <button class="btn" id="mfsSubmit" style="width:100%">${t('mfsSubmit')}</button>
+      <p class="form-msg" id="mfsMsg"></p>
+    </div>
+    ${claimRows ? `<div class="section-title"><h2>${t('mfsMyClaims')}</h2></div>${claimRows}` : ''}`;
+  const showInstructions = () => {
+    const m = methods.find((x) => x.method === document.getElementById('mfsMethod').value) || methods[0];
+    document.getElementById('mfsInstructions').innerHTML = `<p style="margin:2px 0">${t('mfsSendTo')}: <b style="font-size:17px">${esc(m.number)}</b> (${esc(m.accountType)})</p>${m.instructions ? `<p class="muted" style="margin:4px 0 0">${esc(m.instructions)}</p>` : ''}`;
+    const isTopup = document.getElementById('mfsPurpose').value === 'topup';
+    document.getElementById('mfsAmountWrap').style.display = isTopup ? '' : 'none';
+  };
+  document.getElementById('mfsMethod').onchange = showInstructions;
+  document.getElementById('mfsPurpose').onchange = showInstructions;
+  showInstructions();
+  document.getElementById('mfsSubmit').onclick = async () => {
+    const m = document.getElementById('mfsMsg');
+    const purposeVal = document.getElementById('mfsPurpose').value;
+    const body = { method: document.getElementById('mfsMethod').value, senderNumber: document.getElementById('mfsSender').value.trim(), providerTrxId: document.getElementById('mfsTrx').value.trim() };
+    if (purposeVal === 'topup') body.amountPaisa = Math.round(Number(document.getElementById('mfsAmount').value || 0) * 100);
+    else { const [, planId, period] = purposeVal.split(':'); body.purpose = 'subscription'; body.planId = planId; body.period = period; }
+    const res = await apiSend('/api/payments/mfs/claim', 'POST', body);
+    if (!res.ok) { m.textContent = et(res.data.error) || t('loadError'); m.className = 'form-msg err'; return; }
+    m.textContent = res.data.claim.status; m.className = 'form-msg ok';
+    loadMfsPanel();
   };
 }
 
