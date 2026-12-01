@@ -2,6 +2,7 @@ import { config, assertProductionSafety } from './config.js';
 import { openDb } from './db.js';
 import { createApp } from './app.js';
 import { createBot } from './bot.js';
+import { setFlowNotifier, runDueWorkflows, runDueReminders } from './flow.js';
 import { verifySmtp } from './mailer.js';
 
 assertProductionSafety();
@@ -12,8 +13,17 @@ void verifySmtp();
 
 if (config.botToken) {
   const bot = createBot(db);
+  // Phase 7: notifications deliver through the bot (in-app rows are
+  // always stored; Telegram delivery respects the user's preference).
+  setFlowNotifier(async (telegramId, text) => { await bot.api.sendMessage(telegramId, text); });
   bot.start({ onStart: () => console.log(`ONNO AI bot @${config.botUsername} started (long polling)`) })
     .catch((e) => console.error('Bot failed to start:', e));
 } else {
   console.warn('BOT_TOKEN not set — API only mode (bot disabled).');
 }
+
+// Phase 7 scheduler: due workflows + due reminders, every minute.
+setInterval(() => {
+  runDueReminders(db);
+  void runDueWorkflows(db).catch((e) => console.error('[flow] scheduler error:', e instanceof Error ? e.message : e));
+}, 60_000);

@@ -248,7 +248,7 @@ export function migrate(db: Db): void {
     user_id INTEGER REFERENCES users(id),
     agent_id INTEGER REFERENCES agents(id),
     conversation_id INTEGER REFERENCES agent_conversations(id),
-    task_type TEXT NOT NULL DEFAULT 'chat' CHECK (task_type IN ('chat','summarization','owner_test','image_generation','research','code')),
+    task_type TEXT NOT NULL DEFAULT 'chat' CHECK (task_type IN ('chat','summarization','owner_test','image_generation','research','code','automation')),
     status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress','ok','error','cancelled')),
     final_provider TEXT,
     final_model TEXT,
@@ -409,9 +409,9 @@ export function migrate(db: Db): void {
   // (attempts link by request_id text), so the rebuild is safe.
   const auRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ai_usage'")
     .get() as { sql: string } | undefined;
-  if (auRow?.sql && /task_type[^,]*CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i.test(auRow.sql) && (!auRow.sql.includes('research') || !auRow.sql.includes('code'))) {
+  if (auRow?.sql && /task_type[^,]*CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i.test(auRow.sql) && (!auRow.sql.includes('research') || !auRow.sql.includes('code') || !auRow.sql.includes('automation'))) {
     const newSql = auRow.sql
-      .replace(/CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i, "CHECK (task_type IN ('chat','summarization','owner_test','image_generation','research','code'))")
+      .replace(/CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i, "CHECK (task_type IN ('chat','summarization','owner_test','image_generation','research','code','automation'))")
       .replace(/CREATE TABLE\s+(IF NOT EXISTS\s+)?"?ai_usage"?/i, 'CREATE TABLE ai_usage_new');
     const cols = (db.prepare('PRAGMA table_info(ai_usage)').all() as unknown as Array<{ name: string }>)
       .map((c) => c.name).join(', ');
@@ -514,6 +514,47 @@ export function migrate(db: Db): void {
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_tool_runs_agent ON agent_tool_runs(agent_id, id);
+  CREATE TABLE IF NOT EXISTS workflows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    trigger_type TEXT NOT NULL DEFAULT 'manual' CHECK (trigger_type IN ('manual','schedule','webhook')),
+    trigger_config TEXT NOT NULL DEFAULT '{}',
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS workflow_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workflow_id INTEGER NOT NULL REFERENCES workflows(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    status TEXT NOT NULL DEFAULT 'running',
+    trigger TEXT NOT NULL DEFAULT 'manual',
+    step_index INTEGER NOT NULL DEFAULT 0,
+    context_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_wf_runs_user ON workflow_runs(user_id, id);
+  CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL DEFAULT 'general',
+    title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+    read_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, id);
+  CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    text TEXT NOT NULL, due_at TEXT NOT NULL,
+    done_at TEXT, notified_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   CREATE TABLE IF NOT EXISTS eval_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     agent_id INTEGER NOT NULL,

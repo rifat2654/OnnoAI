@@ -130,6 +130,7 @@ function bindCards(root) {
     const id = el.dataset.section;
     if (id === 'market' || id === 'books') openShop(id);
     else if (id === 'agents') openAgents();
+    else if (id === 'flow') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; flowView(); }
     else openSection(id);
   }));
 }
@@ -1620,6 +1621,106 @@ async function teamView() {
   };
 }
 
+/* ================= Phase 7 view: Onno Flow ================= */
+async function flowView() {
+  state.view = 'flow';
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView || 'home')); }
+  const [wf, nt, rm] = await Promise.all([apiGet('/api/workflows'), apiGet('/api/notifications'), apiGet('/api/reminders')]);
+  if (state.view !== 'flow') return;
+  const workflows = wf.ok ? wf.data.workflows : [];
+  const runs = wf.ok ? wf.data.runs : [];
+  const notes = nt.ok ? nt.data.notifications : [];
+  const unread = nt.ok ? nt.data.unread : 0;
+  const reminders = rm.ok ? rm.data.reminders : [];
+  state.flowSteps = state.flowSteps || [];
+  const stepLabel = (st) => st.type === 'ai' ? `🤖 ${esc((st.prompt || '').slice(0, 60))}` : st.type === 'tool' ? `🛠️ ${esc(st.tool)}` : st.type === 'condition' ? `🔀 "${esc(st.text || '')}"` : st.type === 'notify' ? `🔔 ${esc((st.text || '').slice(0, 60))}` : '✋ approval';
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>⚡ ${t('flowTitle')}</h2><span>${workflows.length}</span></div>
+    <p class="muted" style="margin:0 2px 12px">${t('flowIntro')}</p>
+    ${unread ? `<div class="card" style="margin-bottom:12px"><h4 style="margin:0 0 6px">🔔 ${t('notificationsTitle')} (${unread})</h4>${notes.slice(0, 5).map((n) => `<p style="margin:4px 0"><b>${esc(n.title)}</b><br><span class="muted">${esc(n.body)}</span></p>`).join('')}<button class="btn" id="markReadBtn" style="width:100%;margin-top:6px">${t('markReadBtn')}</button></div>` : ''}
+    <div class="section-title"><h2>${t('myWorkflows')}</h2></div>
+    ${workflows.length ? workflows.map((w) => `<div class="card" style="margin-bottom:10px"><h4 style="margin:0 0 4px">${esc(w.name)}</h4>
+      <p class="muted" style="margin:0 0 4px">${esc(w.trigger_type)}${w.trigger_type === 'schedule' ? ' · ' + (w.triggerConfig.intervalMinutes || 60) + ' min' : ''}${w.trigger_type === 'webhook' ? ' · /api/hooks/' + esc(w.triggerConfig.token || '') : ''}</p>
+      <p class="muted" style="margin:0 0 8px">${w.steps.map(stepLabel).join(' → ')}</p>
+      <div class="chat-bar"><input id="runInput-${w.id}" type="text" placeholder="${t('flowRunInput')}"><button class="btn" data-run-wf="${w.id}" style="padding:12px 16px">▶</button>
+      <button class="btn" data-del-wf="${w.id}" style="padding:12px 16px;background:#b91c1c">✕</button></div></div>`).join('') : emptyState(t('flowEmptyTitle'), t('flowEmptyText'))}
+    <p class="form-msg" id="flowMsg"></p>
+    ${runs.length ? `<div class="section-title"><h2>${t('flowRunsTitle')}</h2></div>` + runs.slice(0, 8).map((r) => { const ctx = (() => { try { return JSON.parse(r.context_json); } catch { return {}; } })(); return `<div class="card" style="margin-bottom:8px"><p style="margin:0"><b>#${r.id}</b> ${r.status === 'done' ? '✅' : r.status === 'waiting_approval' ? '✋' : r.status === 'error' || r.status === 'rejected' ? '❌' : '⏳'} ${esc(r.status)} <span class="muted">· ${esc(r.trigger)} · ${esc(String(r.started_at).slice(0, 16))}</span></p>
+      ${ctx.note ? `<p class="muted" style="margin:4px 0 0">${esc(ctx.note)}</p>` : ''}
+      ${r.error ? `<p class="form-msg err" style="margin:4px 0 0">${esc(r.error)}</p>` : ''}
+      ${(ctx.steps || []).filter(Boolean).slice(-1).map((x) => `<p class="muted" style="margin:4px 0 0;white-space:pre-wrap">${esc(String(x).slice(0, 300))}</p>`).join('')}
+      ${r.status === 'waiting_approval' ? `<div style="display:flex;gap:8px;margin-top:8px"><button class="btn" data-approve="${r.id}" style="flex:1">${t('approveBtn')}</button><button class="btn" data-reject="${r.id}" style="flex:1;background:#b91c1c">${t('rejectBtn')}</button></div>` : ''}
+      ${r.status === 'error' ? `<button class="btn" data-retry="${r.id}" style="width:100%;margin-top:8px">${t('retryBtn')}</button>` : ''}</div>`; }).join('') : ''}
+    <div class="section-title"><h2>${t('flowNewTitle')}</h2></div>
+    <div class="field"><label>${t('fieldName')}</label><input id="wfName" type="text" maxlength="80"></div>
+    <div class="field"><label>${t('flowTriggerLabel')}</label>
+      <select id="wfTrigger" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <option value="manual">${t('triggerManual')}</option><option value="schedule">${t('triggerSchedule')}</option><option value="webhook">${t('triggerWebhook')}</option>
+      </select></div>
+    <div class="field" id="wfIntervalWrap" style="display:none"><label>${t('flowIntervalLabel')}</label><input id="wfInterval" type="number" min="5" max="1440" value="60"></div>
+    <div id="wfStepsList">${state.flowSteps.map((st, i) => `<p class="muted" style="margin:2px 0">${i + 1}. ${stepLabel(st)} <a href="#" data-del-step="${i}" style="color:#f87171">✕</a></p>`).join('')}</div>
+    <div class="row2">
+      <div class="field"><label>${t('flowStepType')}</label>
+        <select id="stepType" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <option value="ai">🤖 AI</option><option value="tool">🛠️ Tool</option><option value="condition">🔀 Condition</option><option value="notify">🔔 Notify</option><option value="approval">✋ Approval</option>
+        </select></div>
+      <div class="field"><label>${t('flowStepTool')}</label>
+        <select id="stepTool" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <option value="calculator">Calculator</option><option value="current_time">Current time</option><option value="kb_search">KB search</option><option value="web_search">Web search</option><option value="code_check">Code check</option>
+        </select></div>
+    </div>
+    <div class="field"><label>${t('flowStepText')}</label><input id="stepText" type="text" maxlength="1000" placeholder="${t('flowStepTextPh')}"></div>
+    <button class="btn" id="addStepBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('flowAddStep')}</button>
+    <button class="btn" id="wfCreateBtn" style="width:100%;margin-top:10px">${t('createBtn')}</button>
+    <div class="section-title"><h2>⏰ ${t('remindersTitle')}</h2></div>
+    ${reminders.length ? reminders.map((r) => `<div class="row-card"><span class="tile t-flow">⏰</span><span><h3>${esc(r.text)}</h3><p>${esc(String(r.due_at).slice(0, 16).replace('T', ' '))}${r.done_at ? ' · ✅' : ''}</p></span>${!r.done_at ? `<button class="btn" data-rem-done="${r.id}" style="margin:0 0 0 auto;padding:8px 14px">${t('doneBtn')}</button>` : ''}</div>`).join('') : `<p class="muted">${t('remindersEmpty')}</p>`}
+    <div class="chat-bar" style="margin-top:10px"><input id="remText" type="text" maxlength="500" placeholder="${t('reminderTextPh')}"><input id="remWhen" type="datetime-local" style="max-width:190px"><button class="btn" id="remAddBtn" style="padding:12px 16px">${t('addBtn')}</button></div>`;
+  const msg = (text, ok) => { const m = document.getElementById('flowMsg'); if (m) { m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); } };
+  const mr = document.getElementById('markReadBtn');
+  if (mr) mr.onclick = async () => { await apiSend('/api/notifications/read', 'POST', {}); flowView(); };
+  $app.querySelectorAll('[data-run-wf]').forEach((b) => b.onclick = async () => {
+    const id = b.dataset.runWf;
+    const input = document.getElementById('runInput-' + id).value;
+    const r = await apiSend('/api/workflows/' + id + '/run', 'POST', { input });
+    if (!r.ok) msg(et(r.data.error) || t('loadError'), false);
+    flowView();
+  });
+  $app.querySelectorAll('[data-del-wf]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/' + b.dataset.delWf, 'DELETE', {}); flowView(); });
+  $app.querySelectorAll('[data-approve]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/runs/' + b.dataset.approve + '/approve', 'POST', {}); flowView(); });
+  $app.querySelectorAll('[data-reject]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/runs/' + b.dataset.reject + '/reject', 'POST', {}); flowView(); });
+  $app.querySelectorAll('[data-retry]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/runs/' + b.dataset.retry + '/retry', 'POST', {}); flowView(); });
+  $app.querySelectorAll('[data-rem-done]').forEach((b) => b.onclick = async () => { await apiSend('/api/reminders/' + b.dataset.remDone + '/done', 'POST', {}); flowView(); });
+  document.getElementById('wfTrigger').onchange = (e) => { document.getElementById('wfIntervalWrap').style.display = e.target.value === 'schedule' ? '' : 'none'; };
+  document.getElementById('addStepBtn').onclick = () => {
+    const type = document.getElementById('stepType').value;
+    const tool = document.getElementById('stepTool').value;
+    const text = document.getElementById('stepText').value.trim();
+    if (type === 'ai') { if (!text) return; state.flowSteps.push({ type: 'ai', prompt: text }); }
+    else if (type === 'tool') state.flowSteps.push({ type: 'tool', tool, args: tool === 'calculator' ? { expression: text || '1+1' } : { query: text, expression: text, path: 'main.js', content: text } });
+    else if (type === 'condition') { if (!text) return; state.flowSteps.push({ type: 'condition', text }); }
+    else if (type === 'notify') { if (!text) return; state.flowSteps.push({ type: 'notify', text }); }
+    else state.flowSteps.push({ type: 'approval' });
+    document.getElementById('stepText').value = '';
+    flowView();
+  };
+  $app.querySelectorAll('[data-del-step]').forEach((a) => a.onclick = (e) => { e.preventDefault(); state.flowSteps.splice(Number(a.dataset.delStep), 1); flowView(); });
+  document.getElementById('wfCreateBtn').onclick = async () => {
+    const name = document.getElementById('wfName').value.trim();
+    if (!name || !state.flowSteps.length) { msg(t('flowNeedSteps'), false); return; }
+    const r = await apiSend('/api/workflows', 'POST', { name, triggerType: document.getElementById('wfTrigger').value, intervalMinutes: Number(document.getElementById('wfInterval').value || 60), steps: state.flowSteps });
+    if (!r.ok) { msg(et(r.data.error) || t('loadError'), false); return; }
+    state.flowSteps = [];
+    flowView();
+  };
+  document.getElementById('remAddBtn').onclick = async () => {
+    const text = document.getElementById('remText').value.trim();
+    const when = document.getElementById('remWhen').value;
+    if (!text || !when) return;
+    const r = await apiSend('/api/reminders', 'POST', { text, dueAt: new Date(when).toISOString() });
+    if (r.ok) flowView(); else msg(et(r.data.error) || t('loadError'), false);
+  };
+  window.scrollTo({ top: 0 });
+}
 const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView, kb: kbView, memory: memoryView, research: researchView, code: codeView, codeEditor: codeEditorView, team: teamView };
 const AUTH_VIEWS = { register: () => registerView(), login: () => loginView(), forgot: () => forgotView() };
 function navigate(view) {
@@ -1944,6 +2045,7 @@ document.getElementById('searchResults').addEventListener('click', (e) => {
     const id = secBtn.dataset.srSection; closeSearch(); haptic();
     if (id === 'market' || id === 'books') openShop(id);
     else if (id === 'agents') openAgents();
+    else if (id === 'flow') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; flowView(); }
     else openSection(id);
   } else if (agBtn) {
     closeSearch(); haptic(); agentDetail(Number(agBtn.dataset.srAgent));

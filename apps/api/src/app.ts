@@ -30,6 +30,7 @@ import { createResearchJob, getResearchJob, listResearchJobs, runResearchJob } f
 import { createProject, listProjects, getProject, deleteProject, listCodeFiles, upsertCodeFile, deleteCodeFile, staticCheck, projectContext, parseAssistReply, ASSIST_SYSTEM_PROMPT } from './code.js';
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
 import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
+import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, executeWorkflowRun, getRun, listRuns, decideRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig } from './flow.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
@@ -1631,6 +1632,124 @@ export function createApp(db: Db) {
     const job = getResearchJob(db, Number(req.params.id));
     if (!job || job.user_id !== u.id) return res.status(404).json({ error: 'Research job not found.' });
     return res.json({ job: publicJob(job) });
+  });
+
+  /* ================= Phase 7: Onno Flow, notifications, reminders ============ */
+
+  const flowView = (w: any) => ({ ...w, steps: (() => { try { return JSON.parse(w.steps_json); } catch { return []; } })(), triggerConfig: parseConfig(w) });
+
+  app.get('/api/workflows', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ workflows: listWorkflows(db, u.id).map(flowView), runs: listRuns(db, u.id) });
+  });
+  app.post('/api/workflows', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const v = validateSteps(req.body?.steps);
+    if (v.error) return res.status(400).json({ error: v.error });
+    const name = String(req.body?.name ?? '').trim();
+    if (!name) return res.status(400).json({ error: 'Give the workflow a name.' });
+    try {
+      const w = createWorkflow(db, u.id, { name, triggerType: String(req.body?.triggerType ?? 'manual'), intervalMinutes: Number(req.body?.intervalMinutes), steps: v.steps! });
+      return res.status(201).json({ workflow: flowView(w) });
+    } catch (e: any) { return res.status(400).json({ error: String(e?.message ?? 'Could not create the workflow.') }); }
+  });
+  app.delete('/api/workflows/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!deleteWorkflow(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Workflow not found.' });
+    return res.json({ ok: true });
+  });
+  app.post('/api/workflows/:id/run', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const w = getWorkflow(db, u.id, Number(req.params.id));
+    if (!w) return res.status(404).json({ error: 'Workflow not found.' });
+    const run = createRun(db, w, 'manual', String(req.body?.input ?? ''));
+    const done = await executeWorkflowRun(db, run.id);
+    return res.json({ run: done });
+  });
+  app.get('/api/workflows/runs/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const run = getRun(db, u.id, Number(req.params.id));
+    if (!run) return res.status(404).json({ error: 'Run not found.' });
+    return res.json({ run });
+  });
+  app.post('/api/workflows/runs/:id/approve', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const run = getRun(db, u.id, Number(req.params.id));
+    if (!run) return res.status(404).json({ error: 'Run not found.' });
+    return res.json({ run: await decideRun(db, run.id, true) });
+  });
+  app.post('/api/workflows/runs/:id/reject', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const run = getRun(db, u.id, Number(req.params.id));
+    if (!run) return res.status(404).json({ error: 'Run not found.' });
+    return res.json({ run: await decideRun(db, run.id, false) });
+  });
+  app.post('/api/workflows/runs/:id/retry', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const old = getRun(db, u.id, Number(req.params.id));
+    if (!old) return res.status(404).json({ error: 'Run not found.' });
+    const w = getWorkflow(db, u.id, old.workflow_id);
+    if (!w) return res.status(404).json({ error: 'Workflow not found.' });
+    const ctx = (() => { try { return JSON.parse(old.context_json); } catch { return { input: '' }; } })();
+    const run = createRun(db, w, 'retry', String(ctx.input ?? ''));
+    return res.json({ run: await executeWorkflowRun(db, run.id) });
+  });
+  /** Webhook trigger: the per-workflow token IS the credential —
+   *  unguessable (128-bit), per workflow, revocable by deleting it. */
+  app.post('/api/hooks/:token', async (req, res) => {
+    const w = findWorkflowByToken(db, String(req.params.token));
+    if (!w) return res.status(404).json({ error: 'Unknown hook.' });
+    const input = typeof req.body?.input === 'string' ? req.body.input : JSON.stringify(req.body ?? {}).slice(0, 4000);
+    const run = createRun(db, w, 'webhook', input);
+    const done = await executeWorkflowRun(db, run.id);
+    return res.status(202).json({ runId: done.id, status: done.status });
+  });
+  app.get('/api/notifications', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json(listNotifications(db, u.id));
+  });
+  app.post('/api/notifications/read', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    markNotificationsRead(db, u.id);
+    return res.json({ ok: true });
+  });
+  app.get('/api/reminders', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ reminders: listReminders(db, u.id) });
+  });
+  app.post('/api/reminders', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const text = String(req.body?.text ?? '').trim();
+    const due = new Date(String(req.body?.dueAt ?? ''));
+    if (!text) return res.status(400).json({ error: 'Write what to remind you about.' });
+    if (Number.isNaN(due.getTime())) return res.status(400).json({ error: 'Pick a valid date and time.' });
+    return res.status(201).json({ reminder: createReminder(db, u.id, text, due.toISOString()) });
+  });
+  app.post('/api/reminders/:id/done', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const r = db.prepare("UPDATE reminders SET done_at = datetime('now') WHERE id = ? AND user_id = ?").run(Number(req.params.id), u.id);
+    if (!Number(r.changes)) return res.status(404).json({ error: 'Reminder not found.' });
+    return res.json({ ok: true });
+  });
+  app.delete('/api/reminders/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const r = db.prepare('DELETE FROM reminders WHERE id = ? AND user_id = ?').run(Number(req.params.id), u.id);
+    if (!Number(r.changes)) return res.status(404).json({ error: 'Reminder not found.' });
+    return res.json({ ok: true });
   });
 
   /* ================= Phase 5: Onno Code workspace ================= */

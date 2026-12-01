@@ -29,7 +29,7 @@ import type { Db } from './db.js';
 import { getConfigValue, setConfigValue } from './db.js';
 import { getModel } from './ai/registry.js';
 
-export type UsageTaskType = 'chat' | 'summarization' | 'owner_test' | 'image_generation' | 'research' | 'code';
+export type UsageTaskType = 'chat' | 'summarization' | 'owner_test' | 'image_generation' | 'research' | 'code' | 'automation';
 export type TerminalStatus = 'ok' | 'error' | 'cancelled';
 
 export interface AttemptRecord {
