@@ -1832,7 +1832,7 @@ async function studioView() {
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>🛠️ Onno Studio</h2><span>${projects.length}</span></div>
     <p class="muted" style="margin:0 2px 12px">${t('studioIntro')}</p>
-    <div class="field"><label>${t('studioPromptLabel')}</label><textarea id="studioPrompt" rows="3" maxlength="2000" placeholder="${t('studioPromptPh')}"></textarea></div>
+    <div class="field"><label>${t('studioPromptLabel')}</label><textarea id="studioPrompt" rows="3" maxlength="3000" placeholder="${t('studioPromptPh')}"></textarea></div>
     <div class="row2">
       <div class="field"><label>${t('fieldName')}</label><input id="studioName" type="text" maxlength="100"></div>
       <div class="field"><label>${t('studioKind')}</label>
@@ -1840,29 +1840,177 @@ async function studioView() {
     </div>
     <button class="btn" id="studioGenBtn" style="width:100%">${t('studioGenerate')}</button>
     <p class="form-msg" id="studioMsg"></p>
+    <div style="display:flex;gap:8px;margin:4px 0 8px">
+      <label class="btn" style="flex:1;text-align:center;padding:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('proImport')}<input id="studioImport" type="file" accept=".zip" style="display:none"></label>
+    </div>
     <div class="section-title"><h2>${t('studioProjects')}</h2></div>
     ${projects.length ? projects.map((p) => `<div class="row-card"><span class="tile t-studio">${p.kind === 'app' ? '📱' : '🌐'}</span><span><h3>${esc(p.name)}</h3><p>${esc(String(p.updated_at).slice(0, 10))}</p></span><span style="margin:0 0 0 auto;display:flex;gap:6px"><button class="btn" data-studio-open="${p.id}" style="padding:8px 14px">${t('studioPreview')}</button><button class="btn" data-studio-del="${p.id}" style="padding:8px 14px;background:#b91c1c">✕</button></span></div>`).join('') : emptyState(t('studioEmptyTitle'), t('studioEmptyText'))}
-    <div id="studioPreviewBox"></div>`;
+    <div id="studioPreviewBox"></div>
+    <div id="studioBillingBox"></div>`;
   const msg = (text, ok) => { const m = document.getElementById('studioMsg'); if (m) { m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); } };
   document.getElementById('studioGenBtn').onclick = async () => {
     const prompt = document.getElementById('studioPrompt').value.trim();
     if (!prompt) return;
     msg(t('thinking'), true);
-    const res = await apiSend('/api/studio/generate', 'POST', { prompt, name: document.getElementById('studioName').value, kind: document.getElementById('studioKind').value });
+    const res = await apiSend('/api/studio/generate-pro', 'POST', { prompt, name: document.getElementById('studioName').value, kind: document.getElementById('studioKind').value });
+    if (!res.ok) { msg(et(res.data.error) || t('loadError'), false); return; }
+    studioView();
+  };
+  document.getElementById('studioImport').onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    msg(t('thinking'), true);
+    const buf = await file.arrayBuffer();
+    let bin = ''; const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+    const res = await apiSend('/api/studio/import', 'POST', { name: file.name.replace(/\.zip$/i, ''), zipBase64: btoa(bin) });
     if (!res.ok) { msg(et(res.data.error) || t('loadError'), false); return; }
     studioView();
   };
   $app.querySelectorAll('[data-studio-del]').forEach((b) => b.onclick = async () => { await apiSend('/api/studio/projects/' + b.dataset.studioDel, 'DELETE', {}); studioView(); });
-  $app.querySelectorAll('[data-studio-open]').forEach((b) => b.onclick = async () => {
-    const res = await apiGet('/api/studio/projects/' + b.dataset.studioOpen);
-    const box = document.getElementById('studioPreviewBox');
-    if (!res.ok || !box) return;
-    box.innerHTML = `<div class="card" style="margin-top:12px"><h4 style="margin:0 0 6px">${esc(res.data.project.name)}</h4><iframe id="studioFrame" style="width:100%;height:480px;border:1px solid var(--border);border-radius:12px;background:#fff" sandbox="allow-scripts allow-forms"></iframe></div>`;
-    document.getElementById('studioFrame').srcdoc = res.data.project.html;
-    box.scrollIntoView({ behavior: 'smooth' });
-  });
+  $app.querySelectorAll('[data-studio-open]').forEach((b) => b.onclick = () => studioProjectPanel(Number(b.dataset.studioOpen)));
+  loadBillingPanel();
   window.scrollTo({ top: 0 });
 }
+
+async function studioProjectPanel(projectId) {
+  const box = document.getElementById('studioPreviewBox');
+  if (!box) return;
+  const [proj, filesRes, depsRes] = await Promise.all([
+    apiGet('/api/studio/projects/' + projectId),
+    apiGet('/api/studio/projects/' + projectId + '/files'),
+    apiGet('/api/hosting/deployments'),
+  ]);
+  if (!proj.ok || !filesRes.ok) return;
+  const project = proj.data.project;
+  let files = filesRes.data.files;
+  let versions = filesRes.data.versions || [];
+  const myDep = (depsRes.ok ? depsRes.data.deployments : []).find((d) => d.projectId === projectId && d.kind === 'native' && d.status === 'live');
+  box.innerHTML = `<div class="card" style="margin-top:12px">
+    <h4 style="margin:0 0 6px">${esc(project.name)}</h4>
+    <iframe id="studioFrame" style="width:100%;height:420px;border:1px solid var(--border);border-radius:12px;background:#fff" sandbox="allow-scripts allow-forms"></iframe>
+    <p class="muted" style="margin:8px 0 4px">${t('proNote')}</p>
+    ${myDep ? `<p style="margin:4px 0">🌐 ${t('proPublished')} <a href="${esc(myDep.url)}" target="_blank" rel="noopener">${esc(myDep.url)}</a></p>` : ''}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
+      <button class="btn" id="spPublish" style="padding:8px 12px">${t('proPublish')}</button>
+      <button class="btn" id="spChecks" style="padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('proChecks')}</button>
+      <button class="btn" id="spExport" style="padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('proExport')}</button>
+    </div>
+    <p class="form-msg" id="spMsg"></p>
+    <div id="spChecksBox"></div>
+    <h4 style="margin:12px 0 6px">${t('proFiles')}</h4>
+    <div id="spFileTabs" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+    <textarea id="spEditor" rows="12" style="width:100%;margin-top:8px;padding:10px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border);font-family:monospace;font-size:12px"></textarea>
+    <button class="btn" id="spSaveFile" style="width:100%;margin-top:6px">${t('proSaveFile')}</button>
+    <div class="field" style="margin-top:12px"><label>${t('proAiEdit')}</label><input id="spAiEdit" type="text" maxlength="2000" placeholder="${t('proAiEditPh')}"></div>
+    <button class="btn" id="spAiEditBtn" style="width:100%">${t('proAiEdit')}</button>
+    <h4 style="margin:14px 0 6px">${t('proVersions')}</h4>
+    <div id="spVersions">${versions.length ? versions.map((v) => `<div class="row-card"><span><h3>${esc(v.label || 'version')}</h3><p>${esc(String(v.created_at).slice(0, 16))}</p></span><span style="margin:0 0 0 auto"><button class="btn" data-sp-rollback="${v.id}" style="padding:6px 12px">${t('proRollback')}</button></span></div>`).join('') : '<p class="muted">—</p>'}</div>
+    <h4 style="margin:14px 0 6px">${t('extRecord')}</h4>
+    <div class="row2">
+      <div class="field"><select id="spExtProvider" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="vercel">Vercel</option><option value="netlify">Netlify</option><option value="github-pages">GitHub Pages</option></select></div>
+      <div class="field"><input id="spExtUrl" type="url" placeholder="${t('extRecordPh')}"></div>
+    </div>
+    <button class="btn" id="spExtBtn" style="width:100%">${t('extRecord')}</button>
+  </div>`;
+  const frame = document.getElementById('studioFrame');
+  frame.srcdoc = (files.find((f) => f.path === 'index.html') || {}).content || project.html || '';
+  const smsg = (text, ok) => { const m = document.getElementById('spMsg'); if (m) { m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); } };
+  let currentPath = 'index.html';
+  const renderTabs = () => {
+    document.getElementById('spFileTabs').innerHTML = files.map((f) => `<button class="btn" data-sp-file="${esc(f.path)}" style="padding:6px 10px;${f.path === currentPath ? '' : 'background:var(--surface);color:var(--text);border:1px solid var(--border)'}">${esc(f.path)}</button>`).join('');
+    document.querySelectorAll('[data-sp-file]').forEach((b) => b.onclick = () => {
+      const cur = files.find((f) => f.path === currentPath);
+      if (cur) cur.content = document.getElementById('spEditor').value;
+      currentPath = b.dataset.spFile;
+      document.getElementById('spEditor').value = (files.find((f) => f.path === currentPath) || {}).content || '';
+      renderTabs();
+    });
+  };
+  document.getElementById('spEditor').value = (files.find((f) => f.path === 'index.html') || {}).content || '';
+  renderTabs();
+  const collectFiles = () => { const cur = files.find((f) => f.path === currentPath); if (cur) cur.content = document.getElementById('spEditor').value; return files; };
+  document.getElementById('spSaveFile').onclick = async () => {
+    const res = await apiSend('/api/studio/projects/' + projectId + '/files', 'PUT', { files: collectFiles(), label: 'edit' });
+    smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
+    if (res.ok) studioProjectPanel(projectId);
+  };
+  document.getElementById('spAiEditBtn').onclick = async () => {
+    const instruction = document.getElementById('spAiEdit').value.trim();
+    if (!instruction) return;
+    smsg(t('thinking'), true);
+    const res = await apiSend('/api/studio/projects/' + projectId + '/ai-edit', 'POST', { instruction });
+    smsg(res.ok ? (res.data.summary || t('savedMsg')) : (et(res.data.error) || t('loadError')), res.ok);
+    if (res.ok) studioProjectPanel(projectId);
+  };
+  document.getElementById('spPublish').onclick = async () => {
+    const res = await apiSend('/api/hosting/publish', 'POST', { projectId });
+    if (!res.ok) { smsg(et(res.data.error) || t('loadError'), false); return; }
+    smsg('🌐 ' + res.data.deployment.url, true);
+    studioProjectPanel(projectId);
+  };
+  document.getElementById('spChecks').onclick = async () => {
+    const res = await apiGet('/api/studio/projects/' + projectId + '/checks');
+    if (!res.ok) return;
+    document.getElementById('spChecksBox').innerHTML = '<div class="card" style="margin:8px 0">' + res.data.checks.map((c) => `<p style="margin:4px 0">${c.ok ? '✅' : '⚠️'} ${esc(c.detail)}</p>`).join('') + `<p class="muted">${esc(res.data.note)}</p></div>`;
+  };
+  document.getElementById('spExport').onclick = async () => {
+    const headers = {};
+    if (tg) headers['x-init-data'] = tg.initData;
+    if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+    const resp = await fetch('/api/studio/projects/' + projectId + '/export.zip', { headers });
+    if (!resp.ok) { smsg(t('loadError'), false); return; }
+    const blob = await resp.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'onno-project-' + projectId + '.zip';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  document.getElementById('spExtBtn').onclick = async () => {
+    const res = await apiSend('/api/hosting/external', 'POST', { projectId, provider: document.getElementById('spExtProvider').value, url: document.getElementById('spExtUrl').value.trim() });
+    smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
+    if (res.ok) loadBillingPanel();
+  };
+  box.querySelectorAll('[data-sp-rollback]').forEach((b) => b.onclick = async () => {
+    const res = await apiSend('/api/studio/projects/' + projectId + '/rollback', 'POST', { versionId: Number(b.dataset.spRollback) });
+    smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
+    if (res.ok) studioProjectPanel(projectId);
+  });
+  box.scrollIntoView({ behavior: 'smooth' });
+}
+
+async function loadBillingPanel() {
+  const box = document.getElementById('studioBillingBox');
+  if (!box) return;
+  const [ov, deps] = await Promise.all([apiGet('/api/billing/overview'), apiGet('/api/hosting/deployments')]);
+  if (!ov.ok) { box.innerHTML = ''; return; }
+  const d = ov.data;
+  const taka = (p) => '৳' + (Number(p || 0) / 100).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  const alerts = (d.usage.alerts || []).map((a) => `<p style="margin:4px 0">⚠️ ${esc(a.resource)}: ${a.pct}%</p>`).join('');
+  const depRows = (deps.ok ? deps.data.deployments : []).map((x) => `<div class="row-card"><span class="tile t-studio">${x.kind === 'native' ? '🏠' : '☁️'}</span><span><h3>${esc(x.kind === 'native' ? 'Native Hosting' : (x.provider || 'External'))}</h3><p>${esc(x.status)} • ${esc(String(x.createdAt).slice(0, 10))}</p></span><span style="margin:0 0 0 auto">${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">Open ↗</a>` : ''}</span></div>`).join('');
+  const invRows = (d.invoices || []).map((i) => `<div class="row-card"><span><h3>${esc(i.number)}</h3><p>${esc(i.status)} • ${esc(String(i.created_at).slice(0, 10))}</p></span><span style="margin:0 0 0 auto"><b>${taka(i.total_paisa)}</b></span></div>`).join('');
+  box.innerHTML = `<div class="section-title" style="margin-top:18px"><h2>💳 ${t('hostingTitle')}</h2></div>
+    <div class="card">
+      <p style="margin:4px 0">${t('planWord')}: <b>${esc(d.plan.name)}</b> (${esc(d.subscription.status)})</p>
+      <p style="margin:4px 0">${t('walletBalance')}: <b>${taka(d.wallet.balancePaisa)}</b></p>
+      ${alerts ? `<h4 style="margin:10px 0 4px">${t('usageAlerts')}</h4>${alerts}` : ''}
+      <div class="field" style="margin-top:10px"><label>${t('topUpBtn')} (৳)</label><input id="blTopupAmount" type="number" min="10" placeholder="100"></div>
+      <button class="btn" id="blTopupBtn" style="width:100%">${t('topUpBtn')}</button>
+      <p class="form-msg" id="blMsg"></p>
+    </div>
+    ${depRows ? `<div class="section-title"><h2>Deployments</h2></div>${depRows}<p class="muted" style="margin:6px 2px">${esc(deps.data.runtimeNote || '')}</p>` : ''}
+    ${invRows ? `<div class="section-title"><h2>Invoices</h2></div>${invRows}` : ''}`;
+  document.getElementById('blTopupBtn').onclick = async () => {
+    const amountPaisa = Math.round(Number(document.getElementById('blTopupAmount').value || 0) * 100);
+    const m = document.getElementById('blMsg');
+    if (!amountPaisa) { m.textContent = t('topUpOff'); m.className = 'form-msg err'; return; }
+    const res = await apiSend('/api/payments/topup/init', 'POST', { amountPaisa });
+    if (!res.ok) { m.textContent = res.data.code === 'PAYMENTS_OFF' ? t('topUpOff') : (et(res.data.error) || t('loadError')); m.className = 'form-msg err'; return; }
+    if (res.data.gatewayUrl) window.open(res.data.gatewayUrl, '_blank');
+  };
+}
+
 const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView, kb: kbView, memory: memoryView, research: researchView, code: codeView, codeEditor: codeEditorView, team: teamView };
 const AUTH_VIEWS = { register: () => registerView(), login: () => loginView(), forgot: () => forgotView() };
 function navigate(view) {

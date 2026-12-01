@@ -76,6 +76,30 @@ textarea{min-height:84px;resize:vertical}
     </div>
 
     <div class="card">
+      <h2>💰 Monetization — Hosting Plans, Wallet & Payments</h2>
+      <p class="sub" id="payStatus">Loading…</p>
+      <div id="planRows"></div>
+      <h3 style="margin:14px 0 6px">Wallet adjustment (audited, reason required)</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="adjUser" type="number" placeholder="User row ID" style="flex:1;min-width:110px">
+        <input id="adjAmount" type="number" placeholder="Amount ৳ (+/-)" style="flex:1;min-width:110px">
+        <input id="adjNote" type="text" placeholder="Reason (required)" style="flex:2;min-width:160px">
+        <button class="btn" id="adjBtn">Apply adjustment</button>
+      </div>
+      <p class="msg" id="adjMsg"></p>
+      <h3 style="margin:14px 0 6px">Coupon</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="cpCode" type="text" placeholder="CODE" style="flex:1;min-width:110px">
+        <input id="cpPercent" type="number" min="1" max="100" placeholder="% off" style="flex:1;min-width:90px">
+        <input id="cpMax" type="number" min="1" placeholder="Max uses (optional)" style="flex:1;min-width:120px">
+        <button class="btn" id="cpBtn">Save coupon</button>
+      </div>
+      <p class="msg" id="cpMsg"></p>
+      <h3 style="margin:14px 0 6px">Recent payment transactions</h3>
+      <p class="sub" id="txList">—</p>
+    </div>
+
+    <div class="card">
       <h2 id="formTitle">➕ Add new product</h2>
       <input type="hidden" id="fId">
       <label>Product name *</label><input id="fTitle" maxlength="200" placeholder="e.g. My eBook name">
@@ -727,7 +751,47 @@ $('coursePublishBtn').addEventListener('click', async () => {
     loadCourses();
   } catch (e) { m.textContent = '❌ ' + (e.message || 'Failed.'); m.className = 'msg err'; }
 });
-$('loadBtn').addEventListener('click', () => { setTimeout(loadAgents, 400); setTimeout(loadCourses, 400); });
+$('loadBtn').addEventListener('click', () => { setTimeout(loadAgents, 400); setTimeout(loadCourses, 400); setTimeout(loadMonetization, 500); });
+async function loadMonetization() {
+  try {
+    const d = await api('/api/owner/hosting-plans', { headers: headers() });
+    $('payStatus').textContent = 'Gateway: SSLCOMMERZ • Mode: ' + d.payments.mode.toUpperCase() + ' • Live payments: ' + (d.payments.paymentsEnabled ? 'ON' : 'OFF') + ' — ' + d.payments.note;
+    $('planRows').innerHTML = d.plans.map((pl) => `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+        <b style="min-width:90px">${pl.name}</b>
+        <span class="sub">Monthly ৳</span><input type="number" id="pm-${pl.id}" value="${pl.priceMonthlyPaisa == null ? '' : pl.priceMonthlyPaisa / 100}" placeholder="not set" style="width:110px">
+        <span class="sub">Yearly ৳</span><input type="number" id="py-${pl.id}" value="${pl.priceYearlyPaisa == null ? '' : pl.priceYearlyPaisa / 100}" placeholder="not set" style="width:110px">
+        <span class="sub">Projects ${pl.quotas.projects} • Storage ${pl.quotas.storageMb}MB • BW ${pl.quotas.bandwidthGb}GB • Deploys ${pl.quotas.deployments}</span>
+        <button class="btn" data-plan-save="${pl.id}">Save</button>
+      </div>`).join('');
+    $('planRows').querySelectorAll('[data-plan-save]').forEach((b) => b.addEventListener('click', async () => {
+      const id = b.dataset.planSave;
+      const taka = (v) => v === '' ? null : Math.round(Number(v) * 100);
+      try {
+        await api('/api/owner/hosting-plans/' + id, { method: 'PUT', headers: headers(), body: JSON.stringify({ priceMonthlyPaisa: taka($('pm-' + id).value), priceYearlyPaisa: taka($('py-' + id).value) }) });
+        $('payStatus').textContent = '✅ ' + id + ' plan prices saved.';
+      } catch (e) { $('payStatus').textContent = '❌ ' + (e.message || 'Failed.'); }
+    }));
+    const tx = await api('/api/owner/payment-transactions', { headers: headers() });
+    $('txList').textContent = tx.transactions.length
+      ? tx.transactions.slice(0, 10).map((x) => `${x.tran_id} • ৳${(x.amount_paisa / 100).toFixed(0)} • ${x.status}`).join(' | ')
+      : 'No payment transactions yet (payments are off).';
+  } catch (e) { $('payStatus').textContent = '❌ ' + (e.message || 'Failed to load.'); }
+}
+$('adjBtn').addEventListener('click', async () => {
+  const m = $('adjMsg');
+  try {
+    const d = await api('/api/owner/wallet-adjust', { method: 'POST', headers: headers(), body: JSON.stringify({ userId: Number($('adjUser').value), amountPaisa: Math.round(Number($('adjAmount').value) * 100), note: $('adjNote').value }) });
+    m.textContent = '✅ Applied. New balance: ৳' + (d.balancePaisa / 100).toFixed(2); m.className = 'msg ok';
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Failed.'); m.className = 'msg err'; }
+});
+$('cpBtn').addEventListener('click', async () => {
+  const m = $('cpMsg');
+  try {
+    await api('/api/owner/coupons', { method: 'POST', headers: headers(), body: JSON.stringify({ code: $('cpCode').value, percentOff: $('cpPercent').value === '' ? null : Number($('cpPercent').value), maxUses: $('cpMax').value === '' ? null : Number($('cpMax').value) }) });
+    m.textContent = '✅ Coupon saved.'; m.className = 'msg ok';
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Failed.'); m.className = 'msg err'; }
+});
 if (SECRET) setTimeout(loadAgents, 400);
 </script>
 </body>

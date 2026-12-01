@@ -58,6 +58,10 @@ import {
 } from './auth.js';
 import { getAccountSummary, saveSettings, type UserSettings } from './accountInfo.js';
 import { redeemSsoToken } from './sso.js';
+import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject } from './studioPro.js';
+import { publishNative, stopDeployment, listDeployments, recordExternalDeployment, resolveHosted, externalProvidersStatus } from './hosting.js';
+import { listHostingPlans, getHostingPlan, updateHostingPlan, getSubscription, effectivePlan, getWallet, updateWalletSettings, walletApply, walletHistory, usageSummary, createInvoice, listInvoices, validateCoupon } from './billing.js';
+import { paymentsStatus, buildInitParams, createTransaction, handleIpn, markCallback, listTransactions } from './payments.js';
 import { recordReferral, onEmailVerified, getReferralConfig, setReferralConfig, referralTotals } from './referrals.js';
 import { importTelegramPhoto, importTelegramPhotoBounded } from './telegramPhoto.js';
 import { sendMail, codeEmail, mailerConfigured } from './mailer.js';
@@ -2100,9 +2104,274 @@ export function createApp(db: Db) {
   app.delete('/api/studio/projects/:id', (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
-    const r = db.prepare('DELETE FROM studio_projects WHERE id = ? AND user_id = ?').run(Number(req.params.id), u.id);
+    const pid = Number(req.params.id);
+    const r = db.prepare('DELETE FROM studio_projects WHERE id = ? AND user_id = ?').run(pid, u.id);
     if (!Number(r.changes)) return res.status(404).json({ error: 'Project not found.' });
+    db.prepare('DELETE FROM studio_files WHERE project_id = ?').run(pid);
+    db.prepare('DELETE FROM studio_versions WHERE project_id = ?').run(pid);
+    db.prepare('DELETE FROM deployments WHERE project_id = ?').run(pid);
     return res.json({ ok: true });
+  });
+
+  /* ================= Studio Pro + Hosting + Billing (2026-12-02) ================= */
+
+  app.post('/api/studio/generate-pro', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const prompt = String(req.body?.prompt ?? '').trim().slice(0, 3000);
+    if (!prompt) return res.status(400).json({ error: 'Describe what you want to build.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const kind = req.body?.kind === 'app' ? 'app' : 'website';
+    try {
+      const r = await engineComplete(db, { systemPrompt: STUDIO_PRO_SYSTEM_PROMPT, history: [], message: prompt });
+      const parsed = parseGeneratedProject(r.text);
+      if (!parsed) return res.status(422).json({ error: 'The AI did not return a complete project this time. Please try again with a clearer description.' });
+      recordDirect(db, { userId: u.id, taskType: 'automation', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'studio_generate_pro' });
+      const project = saveStudioProject(db, u.id, { name: String(req.body?.name ?? '').trim() || prompt.slice(0, 60), prompt, kind, html: parsed.files.find((f) => f.path === 'index.html')!.content });
+      const saved = saveProjectFiles(db, u.id, project.id, parsed.files, 'generated');
+      if (!saved.ok) return res.status(400).json({ error: saved.error });
+      return res.status(201).json({ project: { ...project, html: undefined }, files: parsed.files.map((f) => f.path), summary: parsed.summary, model: r.model });
+    } catch (e: any) {
+      if (e?.message?.includes('at most')) return res.status(400).json({ error: e.message });
+      return res.status(502).json({ error: 'Generation failed just now. Please try again.' });
+    }
+  });
+
+  app.get('/api/studio/projects/:id/files', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const files = getProjectFiles(db, u.id, Number(req.params.id));
+    if (!files) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ files, versions: listVersions(db, u.id, Number(req.params.id)) ?? [] });
+  });
+  app.put('/api/studio/projects/:id/files', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const files = Array.isArray(req.body?.files) ? req.body.files : [];
+    const r = saveProjectFiles(db, u.id, Number(req.params.id), files, String(req.body?.label ?? 'edit'));
+    if (!r.ok) return res.status(r.error === 'Project not found.' ? 404 : 400).json({ error: r.error });
+    return res.json({ ok: true, versionId: r.versionId });
+  });
+  app.post('/api/studio/projects/:id/ai-edit', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const instruction = String(req.body?.instruction ?? '').trim().slice(0, 2000);
+    if (!instruction) return res.status(400).json({ error: 'Describe the change you want.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const files = getProjectFiles(db, u.id, Number(req.params.id));
+    if (!files) return res.status(404).json({ error: 'Project not found.' });
+    const dump = files.map((f) => `=== ${f.path} ===\n${f.content}`).join('\n\n').slice(0, 120_000);
+    try {
+      const r = await engineComplete(db, { systemPrompt: STUDIO_PRO_SYSTEM_PROMPT, history: [], message: `Here is the current project:\n\n${dump}\n\nApply this change and return the COMPLETE updated project as the same JSON shape: ${instruction}` });
+      const parsed = parseGeneratedProject(r.text);
+      if (!parsed) return res.status(422).json({ error: 'The AI did not return a complete updated project. Your current version is unchanged — please try again.' });
+      recordDirect(db, { userId: u.id, taskType: 'automation', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'studio_ai_edit' });
+      const saved = saveProjectFiles(db, u.id, Number(req.params.id), parsed.files, 'ai-edit');
+      if (!saved.ok) return res.status(400).json({ error: saved.error });
+      return res.json({ ok: true, versionId: saved.versionId, summary: parsed.summary, files: parsed.files.map((f) => f.path) });
+    } catch { return res.status(502).json({ error: 'AI edit failed just now. Your current version is unchanged.' }); }
+  });
+  app.post('/api/studio/projects/:id/rollback', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const ok = rollbackToVersion(db, u.id, Number(req.params.id), Number(req.body?.versionId));
+    if (!ok) return res.status(404).json({ error: 'Version not found.' });
+    return res.json({ ok: true });
+  });
+  app.get('/api/studio/projects/:id/checks', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const files = getProjectFiles(db, u.id, Number(req.params.id));
+    if (!files) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ checks: staticChecks(files), note: 'Static checks only — these inspect the generated files, not a running browser.' });
+  });
+  app.get('/api/studio/projects/:id/export.zip', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const files = getProjectFiles(db, u.id, Number(req.params.id));
+    if (!files) return res.status(404).json({ error: 'Project not found.' });
+    const zip = zipStore(files);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="onno-project-${req.params.id}.zip"`);
+    return res.send(zip);
+  });
+  app.post('/api/studio/import', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const b64 = String(req.body?.zipBase64 ?? '');
+    if (!b64 || b64.length > 12_000_000) return res.status(400).json({ error: 'A ZIP file (base64) up to ~8 MB is required.' });
+    const files = unzipFiles(Buffer.from(b64, 'base64'));
+    if (!files) return res.status(400).json({ error: 'That ZIP could not be read, or it contains no usable files.' });
+    if (!files.some((f) => f.path === 'index.html')) return res.status(400).json({ error: 'The ZIP needs an index.html entry page.' });
+    const project = saveStudioProject(db, u.id, { name: String(req.body?.name ?? 'Imported project').slice(0, 80) || 'Imported project', prompt: 'ZIP import', kind: 'website', html: files.find((f) => f.path === 'index.html')!.content });
+    const saved = saveProjectFiles(db, u.id, project.id, files, 'import');
+    if (!saved.ok) return res.status(400).json({ error: saved.error });
+    return res.status(201).json({ project: { ...project, html: undefined }, files: files.map((f) => f.path) });
+  });
+
+  /* ---- Native + external hosting ---- */
+  app.post('/api/hosting/publish', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const r = publishNative(db, u.id, Number(req.body?.projectId), req.body?.versionId ? Number(req.body.versionId) : undefined);
+    if (!r.ok) return res.status(400).json({ error: r.error });
+    return res.status(201).json({ deployment: r.deployment });
+  });
+  app.get('/api/hosting/deployments', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ deployments: listDeployments(db, u.id), externalProviders: externalProvidersStatus(),
+      runtimeNote: 'Native hosting serves static projects. Running generated backends needs isolated runtime infrastructure (not yet enabled) — nothing is simulated.' });
+  });
+  app.post('/api/hosting/deployments/:id/stop', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!stopDeployment(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Live deployment not found.' });
+    return res.json({ ok: true });
+  });
+  app.post('/api/hosting/external', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const r = recordExternalDeployment(db, u.id, Number(req.body?.projectId), String(req.body?.provider ?? ''), String(req.body?.url ?? ''));
+    if (!r.ok) return res.status(400).json({ error: r.error });
+    return res.status(201).json({ deployment: r.deployment });
+  });
+  const HOST_MIME: Record<string, string> = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', ico: 'image/x-icon', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8' };
+  app.get('/hosted/:slug/*', (req, res) => {
+    const rel = String((req.params as any)[0] ?? '');
+    const found = resolveHosted(db, String(req.params.slug), rel);
+    if (!found) return res.status(404).send('Not found');
+    const ext = found.path.split('.').pop()?.toLowerCase() ?? 'html';
+    res.setHeader('Content-Type', HOST_MIME[ext] ?? 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox allow-scripts allow-forms allow-popups");
+    return res.send(found.content);
+  });
+  app.get('/hosted/:slug', (req, res) => res.redirect(`/hosted/${req.params.slug}/`));
+
+  /* ---- Billing: plans, wallet, usage, invoices ---- */
+  app.get('/api/billing/plans', (_req, res) => {
+    return res.json({ plans: listHostingPlans(db), payments: paymentsStatus() });
+  });
+  app.get('/api/billing/overview', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const plan = effectivePlan(db, u.id);
+    return res.json({ plan, subscription: getSubscription(db, u.id), wallet: getWallet(db, u.id),
+      usage: usageSummary(db, u.id), invoices: listInvoices(db, u.id), transactions: listTransactions(db, u.id), payments: paymentsStatus() });
+  });
+  app.put('/api/billing/wallet-settings', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const b = req.body ?? {};
+    const num = (v: any) => (v == null || v === '' ? null : Math.max(0, Math.floor(Number(v)) || 0));
+    const w = updateWalletSettings(db, u.id, {
+      overageOptIn: !!b.overageOptIn, spendingCapPaisa: num(b.spendingCapPaisa),
+      autoTopupEnabled: !!b.autoTopupEnabled, autoTopupThresholdPaisa: num(b.autoTopupThresholdPaisa),
+      autoTopupAmountPaisa: num(b.autoTopupAmountPaisa), autoTopupMonthlyCapPaisa: num(b.autoTopupMonthlyCapPaisa),
+    });
+    return res.json({ wallet: w });
+  });
+  app.post('/api/billing/coupon/validate', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json(validateCoupon(db, String(req.body?.code ?? '')));
+  });
+  app.post('/api/billing/invoice/usage', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const s = usageSummary(db, u.id);
+    const inv = createInvoice(db, u.id, [{ label: 'Metered usage this month', amountPaisa: s.monthBilledPaisa }]);
+    return res.status(201).json({ invoice: inv });
+  });
+
+  /* ---- Payments (SSLCOMMERZ): OFF unless sandbox creds exist ---- */
+  app.get('/api/payments/status', (_req, res) => res.json(paymentsStatus()));
+  app.post('/api/payments/topup/init', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const st = paymentsStatus();
+    if (st.mode === 'off') return res.status(501).json({ error: 'Payments are not enabled yet.', code: 'PAYMENTS_OFF', status: st });
+    const amountPaisa = Math.floor(Number(req.body?.amountPaisa ?? 0));
+    if (!Number.isFinite(amountPaisa) || amountPaisa < 1000 || amountPaisa > 10_000_000) return res.status(400).json({ error: 'Top-up amount must be between 10 and 100,000 Taka.' });
+    const tx = createTransaction(db, u.id, amountPaisa, 'topup');
+    const base = `${req.protocol}://${req.get('host')}`;
+    const params = buildInitParams({ tranId: tx.tran_id, amountPaisa, userId: u.id, baseUrl: base, productName: 'Onno AI wallet top-up' });
+    try {
+      const hostUrl = st.mode === 'sandbox' ? 'https://sandbox.sslcommerz.com' : 'https://securepay.sslcommerz.com';
+      const gw = await fetch(`${hostUrl}/gwprocess/v4/api.php`, { method: 'POST', body: new URLSearchParams(params) });
+      const j: any = await gw.json().catch(() => null);
+      if (j?.status === 'SUCCESS' && j?.GatewayPageURL) return res.json({ gatewayUrl: j.GatewayPageURL, tranId: tx.tran_id, mode: st.mode });
+      return res.status(502).json({ error: 'The payment gateway did not start the session. No charge was made.', detail: String(j?.failedreason ?? '').slice(0, 200) });
+    } catch { return res.status(502).json({ error: 'Could not reach the payment gateway. No charge was made.' }); }
+  });
+  app.post('/api/payments/ipn/sslcommerz', express.urlencoded({ extended: true }), async (req, res) => {
+    try {
+      const r = await handleIpn(db, (req.body ?? {}) as Record<string, string>);
+      return res.status(r.ok ? 200 : 400).json(r);
+    } catch { return res.status(500).json({ ok: false, outcome: 'error' }); }
+  });
+  app.post('/api/payments/callback', express.urlencoded({ extended: true }), (req, res) => {
+    const tranId = String((req.body as any)?.tran_id ?? '');
+    markCallback(db, tranId, String(req.query.result ?? ''));
+    return res.redirect('/app');
+  });
+  app.get('/api/payments/transactions', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ transactions: listTransactions(db, u.id) });
+  });
+
+  /* ---- Owner monetization controls ---- */
+  app.get('/api/owner/hosting-plans', ownerOnly, (_req, res) => res.json({ plans: listHostingPlans(db), payments: paymentsStatus() }));
+  app.put('/api/owner/hosting-plans/:id', ownerOnly, (req, res) => {
+    const plan = getHostingPlan(db, String(req.params.id));
+    if (!plan) return res.status(404).json({ error: 'Plan not found.' });
+    const b = req.body ?? {};
+    const updated = updateHostingPlan(db, plan.id, {
+      name: b.name != null ? String(b.name).slice(0, 40) : plan.name,
+      priceMonthlyPaisa: b.priceMonthlyPaisa === undefined ? plan.priceMonthlyPaisa : (b.priceMonthlyPaisa === null ? null : Math.max(0, Math.floor(Number(b.priceMonthlyPaisa)) || 0)),
+      priceYearlyPaisa: b.priceYearlyPaisa === undefined ? plan.priceYearlyPaisa : (b.priceYearlyPaisa === null ? null : Math.max(0, Math.floor(Number(b.priceYearlyPaisa)) || 0)),
+      quotas: b.quotas && typeof b.quotas === 'object' ? { ...plan.quotas, ...b.quotas } : plan.quotas,
+      features: Array.isArray(b.features) ? b.features.map((f: any) => String(f).slice(0, 120)) : plan.features,
+      active: b.active === undefined ? plan.active : !!b.active,
+    });
+    writeAudit(db, 'owner', 'hosting_plan.update', { target: plan.id, detail: { priceMonthlyPaisa: updated.priceMonthlyPaisa, priceYearlyPaisa: updated.priceYearlyPaisa } });
+    return res.json({ plan: updated });
+  });
+  app.post('/api/owner/wallet-adjust', ownerOnly, (req, res) => {
+    const target = db.prepare('SELECT id FROM users WHERE id = ?').get(Number(req.body?.userId)) as { id: number } | undefined;
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    const amount = Math.floor(Number(req.body?.amountPaisa ?? 0));
+    if (!Number.isInteger(amount) || amount === 0) return res.status(400).json({ error: 'A non-zero amount (paisa) is required.' });
+    const note = String(req.body?.note ?? '').trim();
+    if (!note) return res.status(400).json({ error: 'A reason note is required for wallet adjustments.' });
+    try {
+      const r = walletApply(db, target.id, 'adjustment', amount, { note, idempotencyKey: `owner-adj:${target.id}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}` });
+      writeAudit(db, 'owner', 'wallet.adjust', { target: String(target.id), detail: { amountPaisa: amount, note } });
+      return res.json({ ok: true, balancePaisa: r.balancePaisa });
+    } catch (e: any) { return res.status(400).json({ error: String(e?.message ?? 'Adjustment failed.') }); }
+  });
+  app.get('/api/owner/payment-transactions', ownerOnly, (_req, res) => {
+    const rows = db.prepare('SELECT * FROM payment_transactions ORDER BY id DESC LIMIT 100').all();
+    const totals = db.prepare(`SELECT status, COUNT(*) AS c, COALESCE(SUM(amount_paisa),0) AS amt FROM payment_transactions GROUP BY status`).all();
+    return res.json({ transactions: rows, totals, payments: paymentsStatus() });
+  });
+  app.post('/api/owner/coupons', ownerOnly, (req, res) => {
+    const code = String(req.body?.code ?? '').trim().toUpperCase();
+    if (!/^[A-Z0-9-]{3,24}$/.test(code)) return res.status(400).json({ error: 'Coupon code: 3-24 chars, A-Z 0-9 -.' });
+    db.prepare(`INSERT INTO coupons (code, percent_off, amount_off_paisa, expires_at, max_uses) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(code) DO UPDATE SET percent_off = excluded.percent_off, amount_off_paisa = excluded.amount_off_paisa, expires_at = excluded.expires_at, max_uses = excluded.max_uses, active = 1`)
+      .run(code, req.body?.percentOff != null ? Math.min(100, Math.max(1, Math.floor(Number(req.body.percentOff)))) : null,
+        req.body?.amountOffPaisa != null ? Math.max(0, Math.floor(Number(req.body.amountOffPaisa))) : null,
+        req.body?.expiresAt ?? null, req.body?.maxUses != null ? Math.max(1, Math.floor(Number(req.body.maxUses))) : null);
+    writeAudit(db, 'owner', 'coupon.upsert', { target: code });
+    return res.json({ ok: true, code });
+  });
+  app.get('/api/owner/wallet/:userId', ownerOnly, (req, res) => {
+    const target = db.prepare('SELECT id FROM users WHERE id = ?').get(Number(req.params.userId)) as { id: number } | undefined;
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    return res.json({ wallet: getWallet(db, target.id), history: walletHistory(db, target.id, 20) });
   });
 
   /* ================= Phase 5: Onno Code workspace ================= */

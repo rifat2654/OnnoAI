@@ -109,6 +109,131 @@ export function migrate(db: Db): void {
     used_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  -- ===== Studio Pro + Hosting + Monetization (2026-12-02, all additive) =====
+  -- Multi-file Studio projects: v1 projects keep their single html column;
+  -- Pro files live here ('index.html' is the entry page).
+  CREATE TABLE IF NOT EXISTS studio_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES studio_projects(id),
+    path TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(project_id, path)
+  );
+  CREATE TABLE IF NOT EXISTS studio_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES studio_projects(id),
+    label TEXT NOT NULL DEFAULT '',
+    snapshot_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS deployments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    project_id INTEGER NOT NULL REFERENCES studio_projects(id),
+    kind TEXT NOT NULL CHECK (kind IN ('native', 'external')),
+    provider TEXT,
+    version_id INTEGER,
+    slug TEXT UNIQUE,
+    url TEXT,
+    status TEXT NOT NULL DEFAULT 'live' CHECK (status IN ('live', 'stopped', 'failed')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  -- Hosting plans: prices are NULL until the owner sets them (never invented).
+  CREATE TABLE IF NOT EXISTS hosting_plans (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    price_monthly_paisa INTEGER,
+    price_yearly_paisa INTEGER,
+    quotas_json TEXT NOT NULL DEFAULT '{}',
+    features_json TEXT NOT NULL DEFAULT '[]',
+    active INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    plan_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'grace', 'expired', 'cancelled')),
+    period TEXT NOT NULL DEFAULT 'monthly' CHECK (period IN ('monthly', 'yearly')),
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    current_period_end TEXT,
+    grace_end TEXT,
+    auto_renew INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS wallet_accounts (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    balance_paisa INTEGER NOT NULL DEFAULT 0,
+    overage_opt_in INTEGER NOT NULL DEFAULT 0,
+    spending_cap_paisa INTEGER,
+    auto_topup_enabled INTEGER NOT NULL DEFAULT 0,
+    auto_topup_threshold_paisa INTEGER,
+    auto_topup_amount_paisa INTEGER,
+    auto_topup_monthly_cap_paisa INTEGER,
+    postpaid_approved INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS wallet_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL CHECK (kind IN ('topup', 'charge', 'adjustment', 'refund')),
+    amount_paisa INTEGER NOT NULL,
+    balance_after INTEGER NOT NULL,
+    reference TEXT,
+    note TEXT,
+    idempotency_key TEXT UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS usage_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    project_id INTEGER,
+    resource TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    unit TEXT NOT NULL DEFAULT '',
+    rate_paisa_per_unit REAL NOT NULL DEFAULT 0,
+    amount_paisa INTEGER NOT NULL DEFAULT 0,
+    billing_status TEXT NOT NULL DEFAULT 'included' CHECK (billing_status IN ('included', 'billed', 'waived')),
+    idempotency_key TEXT UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS invoices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    number TEXT NOT NULL UNIQUE,
+    period_start TEXT, period_end TEXT,
+    subtotal_paisa INTEGER NOT NULL DEFAULT 0,
+    discount_paisa INTEGER NOT NULL DEFAULT 0,
+    total_paisa INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'issued' CHECK (status IN ('draft', 'issued', 'paid', 'void')),
+    lines_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS coupons (
+    code TEXT PRIMARY KEY,
+    percent_off INTEGER,
+    amount_off_paisa INTEGER,
+    active INTEGER NOT NULL DEFAULT 1,
+    expires_at TEXT,
+    max_uses INTEGER,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS payment_transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    gateway TEXT NOT NULL,
+    tran_id TEXT NOT NULL UNIQUE,
+    amount_paisa INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'BDT',
+    status TEXT NOT NULL DEFAULT 'initiated' CHECK (status IN ('initiated', 'success', 'failed', 'cancelled', 'refunded')),
+    purpose TEXT NOT NULL DEFAULT 'topup',
+    val_id TEXT,
+    raw_json TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   -- Per-user preferences for My Account settings (theme / notifications / language).
   CREATE TABLE IF NOT EXISTS user_settings (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
