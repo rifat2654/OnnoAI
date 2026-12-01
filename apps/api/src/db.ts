@@ -7,7 +7,7 @@ export type Db = DatabaseSync;
 
 export interface User {
   id: number;
-  telegram_id: number;
+  telegram_id: number | null;
   username: string | null;
   first_name: string;
   last_name: string | null;
@@ -35,7 +35,7 @@ export function migrate(db: Db): void {
   db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    telegram_id INTEGER NOT NULL UNIQUE,
+    telegram_id INTEGER UNIQUE,
     username TEXT,
     first_name TEXT NOT NULL DEFAULT '',
     last_name TEXT,
@@ -631,6 +631,34 @@ export function migrate(db: Db): void {
   if (!agcols.some((c) => c.name === 'tools_json')) {
     db.exec('ALTER TABLE agents ADD COLUMN tools_json TEXT');
   }
+  // Phase 9 (G1): website-only accounts need users.telegram_id to be
+  // NULLABLE. SQLite cannot drop NOT NULL in place, so the users table
+  // is rebuilt from its own stored CREATE statement (only the
+  // telegram_id clause changes), copying every column of every row.
+  // Foreign keys are suspended for the swap and restored after; row
+  // ids are copied explicitly, so all references stay valid.
+  const uRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get() as { sql: string } | undefined;
+  if (uRow && /telegram_id\s+INTEGER\s+NOT\s+NULL/i.test(uRow.sql)) {
+    const ucols = (db.prepare('PRAGMA table_info(users)').all() as unknown as Array<{ name: string }>).map((c) => c.name);
+    const colList = ucols.join(', ');
+    const newSql = uRow.sql
+      .replace(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?users/i, 'CREATE TABLE users_g1')
+      .replace(/telegram_id\s+INTEGER\s+NOT\s+NULL\s+UNIQUE/i, 'telegram_id INTEGER UNIQUE');
+    db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      db.exec(newSql);
+      db.exec(`INSERT INTO users_g1 (${colList}) SELECT ${colList} FROM users`);
+      db.exec('DROP TABLE users');
+      db.exec('ALTER TABLE users_g1 RENAME TO users');
+      db.exec('COMMIT');
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch { /* noop */ }
+      throw e;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON');
+    }
+  }
   const p4cols = db.prepare('PRAGMA table_info(user_settings)').all() as unknown as Array<{ name: string }>;
   if (!p4cols.some((c) => c.name === 'kb_chat_enabled')) {
     db.exec('ALTER TABLE user_settings ADD COLUMN kb_chat_enabled INTEGER NOT NULL DEFAULT 0');
@@ -723,6 +751,20 @@ export function registerUser(db: Db, input: {
   if (!user.referral_code) {
     db.prepare("UPDATE users SET referral_code = 'onno' || id || lower(hex(randomblob(3))) WHERE id = ?").run(user.id);
     return db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(input.telegramId) as unknown as User;
+  }
+  return user;
+}
+
+/** Phase 9 (G1): a website-only user — no Telegram identity (yet).
+ *  telegram_id stays NULL (SQLite UNIQUE permits many NULLs); the user
+ *  can link Telegram later from the Mini App. */
+export function createWebUser(db: Db, firstName: string): User {
+  const r = db.prepare("INSERT INTO users (telegram_id, username, first_name, role) VALUES (NULL, NULL, ?, 'customer')")
+    .run(firstName.slice(0, 80) || 'Onno User');
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as User & { referral_code?: string };
+  if (!user.referral_code) {
+    db.prepare("UPDATE users SET referral_code = 'onno' || id || lower(hex(randomblob(3))) WHERE id = ?").run(user.id);
+    return db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as unknown as User;
   }
   return user;
 }

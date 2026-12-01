@@ -129,6 +129,11 @@ textarea{min-height:84px;resize:vertical}
       <button class="btn ghost" id="evalRunBtn" style="margin-top:8px">▶ Run evaluation</button>
       <p class="msg" id="evalMsg"></p>
       <pre id="evalOut" style="white-space:pre-wrap;font-size:12px"></pre>
+      <h2 style="margin-top:18px">🚀 Launch smoke eval (Phase 9)</h2>
+      <p class="sub">Five fixed cases against Onno Chat with real calls (arithmetic, Bengali script, keyword). A failure here means the pipeline, not a model's style.</p>
+      <button class="btn ghost" id="smokeBtn">▶ Run smoke eval</button>
+      <p class="msg" id="smokeMsg"></p>
+      <pre id="smokeOut" style="white-space:pre-wrap;font-size:12px"></pre>
     </div>
 
     <div class="card">
@@ -679,6 +684,16 @@ $('evalRunBtn').addEventListener('click', async () => {
     m.className = 'msg ok';
     out.textContent = d.results.map((r, i) => `${r.passed ? '✅' : '❌'} Case ${i + 1}: ${r.prompt}\n   → ${(r.reply || r.error || '').slice(0, 200)}`).join('\n');
   } catch (e) { m.textContent = '❌ ' + (e.message || 'Evaluation failed.'); m.className = 'msg err'; }
+});
+$('smokeBtn').addEventListener('click', async () => {
+  const m = $('smokeMsg'); const out = $('smokeOut');
+  m.textContent = 'Running real smoke eval…'; m.className = 'msg'; out.textContent = '';
+  try {
+    const d = await api('/api/owner/eval/smoke', { method: 'POST', headers: headers(), body: '{}' });
+    m.textContent = `Passed ${d.passed}/${d.total} (run #${d.runId}).`;
+    m.className = 'msg ' + (d.passed === d.total ? 'ok' : 'err');
+    out.textContent = d.results.map((r) => `${r.passed ? '✅' : '❌'} ${r.label}: ${(r.reply || r.error || '').slice(0, 120)}`).join('\n');
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Smoke eval failed.'); m.className = 'msg err'; }
 });
 async function loadCourses() {
   try {

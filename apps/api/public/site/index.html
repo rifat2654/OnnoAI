@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Onno AI — Think Beyond. Create More.</title>
+<meta name="description" content="Onno AI — a general AI platform for Bangladesh and the world: AI chat, agents, workflows, courses, a website builder and a digital marketplace, in Bengali and English.">
+<style>
+  :root{--bg:#070b16;--surface:#0e1526;--surface2:#131e36;--text:#eef2ff;--muted:#9aa7c7;--accent:#7c5cff;--accent2:#22d3ee;--border:#22304f}
+  *{box-sizing:border-box} body{margin:0;font-family:'Segoe UI',system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
+  a{color:var(--accent2)} .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+  header{position:sticky;top:0;backdrop-filter:blur(14px);background:rgba(7,11,22,.82);border-bottom:1px solid var(--border);z-index:10}
+  .nav{display:flex;align-items:center;gap:14px;padding:14px 0}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:20px;color:var(--text);text-decoration:none}
+  .nav nav{margin-left:auto;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+  .nav nav a{color:var(--muted);text-decoration:none;font-size:15px}
+  .btn{display:inline-block;background:linear-gradient(135deg,var(--accent),#4f46e5);color:#fff;border:none;padding:12px 22px;border-radius:12px;font-weight:700;cursor:pointer;text-decoration:none;font-size:15px}
+  .btn.ghost{background:var(--surface2);border:1px solid var(--border);color:var(--text)}
+  .langbtn{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:10px;padding:8px 14px;cursor:pointer;font-weight:700}
+  .hero{padding:72px 0 56px;text-align:center;background:radial-gradient(700px 340px at 50% -60px,rgba(124,92,255,.28),transparent)}
+  .hero h1{font-size:clamp(32px,6vw,54px);margin:10px 0;line-height:1.15}
+  .hero p{color:var(--muted);font-size:clamp(16px,2.4vw,20px);max-width:640px;margin:0 auto 26px}
+  .grad{background:linear-gradient(90deg,var(--accent2),var(--accent));-webkit-background-clip:text;background-clip:text;color:transparent}
+  section{padding:52px 0} h2{font-size:clamp(24px,4vw,34px);margin:0 0 8px} .sub{color:var(--muted);margin:0 0 26px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:22px}
+  .card .icon{font-size:30px} .card h3{margin:10px 0 6px} .card p{color:var(--muted);margin:0;font-size:15px}
+  .badge{display:inline-block;margin-top:12px;font-size:12px;font-weight:700;padding:4px 10px;border-radius:99px;background:rgba(52,211,153,.15);color:#34d399}
+  .price{display:flex;flex-direction:column;gap:8px} .price ul{margin:6px 0;padding-left:18px;color:var(--muted)}
+  .amount{font-size:32px;font-weight:800}
+  form{display:grid;gap:12px;max-width:440px}
+  input{padding:13px 14px;border-radius:12px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:15px;width:100%}
+  .msg{min-height:22px;font-size:14px} .msg.err{color:#f87171} .msg.ok{color:#34d399}
+  .faq details{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px 18px;margin-bottom:10px}
+  .faq summary{cursor:pointer;font-weight:700}
+  .faq p{color:var(--muted);margin:8px 0 0}
+  footer{border-top:1px solid var(--border);padding:30px 0;color:var(--muted);font-size:14px}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:34px;align-items:start}
+  @media(max-width:760px){.split{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><div class="wrap nav">
+  <a class="brand" href="/">
+    <svg width="34" height="34" viewBox="0 0 48 48" fill="none" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="48" y2="48"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#7c5cff"/></linearGradient></defs><circle cx="24" cy="24" r="21" stroke="url(#lg)" stroke-width="2.5"/><ellipse cx="24" cy="24" rx="21" ry="8.5" stroke="url(#lg)" stroke-width="2" transform="rotate(-24 24 24)"/><circle cx="24" cy="24" r="5.5" fill="url(#lg)"/><circle cx="40" cy="13" r="3" fill="url(#lg)"/></svg>
+    Onno AI
+  </a>
+  <nav>
+    <a href="#modules" data-i="navModules">মডিউল</a>
+    <a href="#pricing" data-i="navPricing">মূল্য</a>
+    <a href="#faq" data-i="navFaq">জিজ্ঞাসা</a>
+    <a href="#signup" data-i="navSignup">অ্যাকাউন্ট খুলুন</a>
+    <button class="langbtn" id="langToggle">EN</button>
+  </nav>
+</div></header>
+
+<div class="hero"><div class="wrap">
+  <h1 data-i="heroTitle">Think Beyond. <span class="grad">Create More.</span></h1>
+  <p data-i="heroSub">Onno AI — বাংলাদেশের জন্য তৈরি একটি সম্পূর্ণ AI প্ল্যাটফর্ম: AI চ্যাট, স্মার্ট এজেন্ট, অটোমেশন, কোর্স, ওয়েবসাইট বিল্ডার আর ডিজিটাল মার্কেটপ্লেস — বাংলা ও ইংরেজিতে।</p>
+  <a class="btn" href="https://t.me/OnnoAI_bot" target="_blank" rel="noopener" data-i="heroBot">Telegram-এ শুরু করুন</a>
+  <a class="btn ghost" href="#signup" data-i="heroWeb">ওয়েবে অ্যাকাউন্ট খুলুন</a>
+</div></div>
+
+<section id="modules"><div class="wrap">
+  <h2 data-i="modulesTitle">ছয়টি মডিউল, এক প্ল্যাটফর্ম</h2>
+  <p class="sub" data-i="modulesSub">সব মডিউল এখন লাইভ — একই অ্যাকাউন্টে, Telegram Mini App আর ওয়েবে।</p>
+  <div class="grid" id="moduleGrid"></div>
+</div></section>
+
+<section id="pricing" style="background:var(--surface)"><div class="wrap">
+  <h2 data-i="pricingTitle">মূল্য পরিকল্পনা</h2>
+  <p class="sub" data-i="pricingSub">এখন সবাই Free প্ল্যানে আছেন। পেমেন্ট চালু হয়নি — Premium চালু হলে এখানেই দাম দেখা যাবে।</p>
+  <div class="grid" id="planGrid"></div>
+</div></section>
+
+<section id="signup"><div class="wrap split">
+  <div>
+    <h2 data-i="signupTitle">ওয়েবে অ্যাকাউন্ট খুলুন</h2>
+    <p class="sub" data-i="signupSub">Telegram ছাড়াই ইমেইল দিয়ে অ্যাকাউন্ট খুলুন। যাচাই শেষে ওয়েব অ্যাপে লগ ইন করুন — চাইলে পরে Telegram লিংক করতে পারবেন।</p>
+    <form id="signupForm">
+      <input id="suName" type="text" maxlength="80" data-i-ph="phName" placeholder="আপনার নাম">
+      <input id="suEmail" type="email" required data-i-ph="phEmail" placeholder="ইমেইল ঠিকানা">
+      <input id="suPass" type="password" required minlength="8" data-i-ph="phPass" placeholder="পাসওয়ার্ড (কমপক্ষে ৮ অক্ষর)">
+      <button class="btn" type="submit" data-i="signupBtn">অ্যাকাউন্ট খুলুন</button>
+      <p class="msg" id="suMsg"></p>
+    </form>
+    <form id="verifyForm" style="display:none">
+      <input id="vfCode" type="text" inputmode="numeric" maxlength="6" required data-i-ph="phCode" placeholder="ইমেইলে পাঠানো ৬-সংখ্যার কোড">
+      <button class="btn" type="submit" data-i="verifyBtn">যাচাই করুন</button>
+      <p class="msg" id="vfMsg"></p>
+    </form>
+  </div>
+  <div>
+    <h2 data-i="howTitle">কীভাবে কাজ করে</h2>
+    <div class="card" style="margin-bottom:12px"><h3 data-i="how1t">১. অ্যাকাউন্ট খুলুন</h3><p data-i="how1">Telegram বটে অথবা এখানে ওয়েবে — ইমেইল যাচাই করলেই তৈরি।</p></div>
+    <div class="card" style="margin-bottom:12px"><h3 data-i="how2t">২. চ্যাট ও এজেন্ট ব্যবহার করুন</h3><p data-i="how2">সাধারণ AI চ্যাট, ১২টি রেডি টেমপ্লেট থেকে নিজের এজেন্ট, Knowledge Base আর মেমোরি।</p></div>
+    <div class="card"><h3 data-i="how3t">৩. অটোমেট ও শিখুন</h3><p data-i="how3">Flow দিয়ে কাজ অটোমেট করুন, Academy-তে কোর্স করুন, Studio দিয়ে ওয়েবসাইট বানান।</p></div>
+  </div>
+</div></section>
+
+<section id="faq" class="faq"><div class="wrap">
+  <h2 data-i="faqTitle">সাধারণ জিজ্ঞাসা</h2>
+  <details><summary data-i="q1">Onno AI কি ফ্রি?</summary><p data-i="a1">হ্যাঁ — এখন সব ফিচার Free প্ল্যানে ব্যবহার করা যায় (দৈনিক চ্যাট সীমা প্রযোজ্য)। পেমেন্ট সিস্টেম এখনো চালু হয়নি।</p></details>
+  <details><summary data-i="q2">Telegram ছাড়া ব্যবহার করা যাবে?</summary><p data-i="a2">যাবে। এই পেজেই ইমেইল দিয়ে অ্যাকাউন্ট খুলুন, তারপর ওয়েব অ্যাপে লগ ইন করুন। Telegram ব্যবহারকারীরা বটের ভেতরের Mini App-এ একই অ্যাকাউন্ট ব্যবহার করেন।</p></details>
+  <details><summary data-i="q3">কোন কোন ভাষা সাপোর্ট করে?</summary><p data-i="a3">ইন্টারফেস বাংলা, ইংরেজি, হিন্দি ও আরবিতে। AI বাংলা, ইংরেজি ও বাংলিশ — তিনটিতেই উত্তর দেয়।</p></details>
+  <details><summary data-i="q4">আমার ডেটা কি নিরাপদ?</summary><p data-i="a4">আপনার চ্যাট, ফাইল ও Knowledge Base শুধু আপনার অ্যাকাউন্টেই থাকে — অন্য ব্যবহারকারী তা দেখতে পারে না। পাসওয়ার্ড হ্যাশ করে রাখা হয়, কখনো প্লেইন টেক্সটে নয়।</p></details>
+</div></section>
+
+<footer><div class="wrap">
+  <span>© 2026 Onno AI · Think Beyond. Create More. · </span>
+  <a href="https://t.me/OnnoAI_bot" target="_blank" rel="noopener">@OnnoAI_bot</a>
+  <span> · </span><a href="/app" data-i="footApp">ওয়েব অ্যাপ</a>
+  <span> · </span><a href="/app" data-i="footPrivacy">গোপনীয়তা ও নিরাপত্তা (অ্যাপে)</a>
+</div></footer>
+
+<script>
+const STR = {
+  bn: null, // Bengali is the server-rendered default text.
+  en: {
+    navModules: 'Modules', navPricing: 'Pricing', navFaq: 'FAQ', navSignup: 'Create account',
+    heroTitle: 'Think Beyond. Create More.',
+    heroSub: 'Onno AI — a complete AI platform built for Bangladesh: AI chat, smart agents, automation, courses, a website builder and a digital marketplace — in Bengali and English.',
+    heroBot: 'Start on Telegram', heroWeb: 'Create a web account',
+    modulesTitle: 'Six modules, one platform', modulesSub: 'Every module is live now — one account, in the Telegram Mini App and on the web.',
+    pricingTitle: 'Pricing', pricingSub: 'Everyone is on the Free plan today. Payments are not enabled yet — when Premium launches, its price will appear here.',
+    signupTitle: 'Create your web account', signupSub: 'Sign up with email, no Telegram needed. After verification, log in to the web app — you can link Telegram later.',
+    phName: 'Your name', phEmail: 'Email address', phPass: 'Password (at least 8 characters)', phCode: 'The 6-digit code sent to your email',
+    signupBtn: 'Create account', verifyBtn: 'Verify',
+    howTitle: 'How it works',
+    how1t: '1. Create an account', how1: 'In the Telegram bot or right here on the web — verify your email and you are in.',
+    how2t: '2. Chat and build agents', how2: 'General AI chat, your own agents from 12 ready templates, a Knowledge Base and memory.',
+    how3t: '3. Automate and learn', how3: 'Automate work with Flow, take courses in Academy, build websites with Studio.',
+    faqTitle: 'Frequently asked questions',
+    q1: 'Is Onno AI free?', a1: 'Yes — every feature is available on the Free plan today (a daily chat quota applies). Payments are not enabled yet.',
+    q2: 'Can I use it without Telegram?', a2: 'Yes. Create an account with email on this page, then log in to the web app. Telegram users get the same account inside the bot\u2019s Mini App.',
+    q3: 'Which languages are supported?', a3: 'The interface is available in Bengali, English, Hindi and Arabic. The AI answers in Bengali, English and Banglish.',
+    q4: 'Is my data safe?', a4: 'Your chats, files and Knowledge Base belong to your account only — no other user can see them. Passwords are stored hashed, never in plain text.',
+    footApp: 'Web app', footPrivacy: 'Privacy',
+    live: 'LIVE', free: 'Free', priceTba: 'Price to be announced', paymentsOff: 'Payments are not enabled yet.',
+    codeSent: 'Account created! Enter the 6-digit code sent to your email.', verified: 'Email verified! You can now log in to the web app.',
+    genericError: 'Something went wrong. Please try again.'
+  }
+};
+const BN = {};
+document.querySelectorAll('[data-i]').forEach((el) => { BN[el.dataset.i] = el.innerHTML; });
+document.querySelectorAll('[data-i-ph]').forEach((el) => { BN['ph:' + el.dataset.iPh] = el.placeholder; });
+let lang = 'bn';
+document.getElementById('langToggle').addEventListener('click', () => {
+  lang = lang === 'bn' ? 'en' : 'bn';
+  document.getElementById('langToggle').textContent = lang === 'bn' ? 'EN' : 'বাংলা';
+  document.documentElement.lang = lang;
+  const dict = lang === 'en' ? STR.en : BN;
+  document.querySelectorAll('[data-i]').forEach((el) => { const v = dict[el.dataset.i]; if (v != null) el.innerHTML = v; });
+  document.querySelectorAll('[data-i-ph]').forEach((el) => { const v = dict['ph:' + el.dataset.iPh]; if (v != null) el.placeholder = v; });
+  renderPlans(window.__plans || []);
+  renderModules(window.__sections || []);
+});
+const MODULE_TEXT = {
+  agents: ['AI agents that work for you', 'আপনার জন্য কাজ করা AI এজেন্ট'],
+  flow: ['Automations & workflows', 'অটোমেশন ও ওয়ার্কফ্লো'],
+  studio: ['Build websites & apps with AI', 'AI দিয়ে ওয়েবসাইট ও অ্যাপ বানান'],
+  market: ['Digital products & services', 'ডিজিটাল পণ্য ও সেবা'],
+  books: ['Books & digital publications', 'বই ও ডিজিটাল প্রকাশনা'],
+  academy: ['Courses & learning', 'কোর্স ও শেখা'],
+};
+function renderModules(sections) {
+  window.__sections = sections;
+  const grid = document.getElementById('moduleGrid');
+  grid.innerHTML = sections.map((s) => { const mt = MODULE_TEXT[s.id] || [s.tagline, s.tagline]; return `<div class="card"><div class="icon">${s.emoji}</div><h3>${s.title}</h3><p>${lang === 'en' ? mt[0] : mt[1]}</p><span class="badge">${s.status === 'live' ? 'LIVE' : 'SOON'}</span></div>`; }).join('');
+}
+fetch('/api/config').then((r) => r.json()).then((cfg) => renderModules(cfg.sections)).catch(() => {});
+function renderPlans(plans) {
+  window.__plans = plans;
+  const en = lang === 'en';
+  document.getElementById('planGrid').innerHTML = plans.map((p) => `<div class="card price"><h3>${p.name}</h3>
+    <div class="amount">${p.priceTaka == null ? (en ? STR.en.priceTba : 'দাম শীঘ্রই ঘোষণা হবে') : (p.priceTaka === 0 ? (en ? 'Free' : 'ফ্রি') : '৳' + p.priceTaka)}</div>
+    <ul>${p.features.map((f) => `<li>${f}</li>`).join('')}</ul>
+    <span class="badge">${en ? STR.en.paymentsOff : 'পেমেন্ট এখনো চালু হয়নি'}</span></div>`).join('');
+}
+fetch('/api/plans').then((r) => r.json()).then((d) => renderPlans(d.plans)).catch(() => {});
+const api = async (path, body) => {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return { ok: r.ok, data: await r.json().catch(() => ({})) };
+};
+document.getElementById('signupForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById('suMsg');
+  const r = await api('/api/auth/register', { webSignup: true, name: document.getElementById('suName').value, email: document.getElementById('suEmail').value, password: document.getElementById('suPass').value });
+  if (!r.ok) { msg.textContent = r.data.error || STR.en.genericError; msg.className = 'msg err'; return; }
+  window.__signupEmail = document.getElementById('suEmail').value;
+  msg.textContent = lang === 'en' ? STR.en.codeSent : 'অ্যাকাউন্ট তৈরি হয়েছে! ইমেইলে পাঠানো ৬-সংখ্যার কোডটি দিন।';
+  msg.className = 'msg ok';
+  document.getElementById('verifyForm').style.display = 'grid';
+  if (r.data.devCode) document.getElementById('vfCode').value = r.data.devCode;
+});
+document.getElementById('verifyForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById('vfMsg');
+  const r = await api('/api/auth/verify-email', { email: window.__signupEmail, code: document.getElementById('vfCode').value });
+  if (!r.ok) { msg.textContent = r.data.error || STR.en.genericError; msg.className = 'msg err'; return; }
+  msg.innerHTML = (lang === 'en' ? STR.en.verified : 'ইমেইল যাচাই হয়েছে! এখন ওয়েব অ্যাপে লগ ইন করুন।') + ' <a href="/app">/app</a>';
+  msg.className = 'msg ok';
+});
+</script>
+</body>
+</html>

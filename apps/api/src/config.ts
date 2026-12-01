@@ -43,8 +43,8 @@ export const config = {
   allowDevAuth: bool(process.env.ALLOW_DEV_AUTH, false),
 };
 
-export function isOwner(telegramId: number): boolean {
-  return config.ownerTelegramIds.includes(telegramId);
+export function isOwner(telegramId: number | null | undefined): boolean {
+  return telegramId != null && config.ownerTelegramIds.includes(telegramId);
 }
 
 export function assertProductionSafety(): void {

@@ -1,4 +1,5 @@
 import express from 'express';
+import compression from 'compression';
 import cors from 'cors';
 import multer from 'multer';
 import { fileURLToPath } from 'node:url';
@@ -11,8 +12,8 @@ import { PRODUCT_SECTIONS, PRODUCT_CATEGORIES, isValidCategory } from './categor
 import {
   getUser, registerUser, countUsers,
   createProduct, updateProduct, getProduct, setProductStatus, setProductFiles, deleteProduct, listProducts,
-  createAgent, updateAgent, getAgent, setAgentStatus, deleteAgent, listAgents, listAgentsByOwner, canAccessAgent,
-  createUserAgent, countAgentsByOwner, setAgentPublication, listPendingSubmissions, MAX_USER_AGENTS, type AgentInput,
+  createAgent, updateAgent, getAgent, setAgentStatus, deleteAgent, listAgents, listAgentsByOwner, canAccessAgent, createWebUser,
+  createUserAgent, countAgentsByOwner, setAgentPublication, listPendingSubmissions, MAX_USER_AGENTS, type AgentInput, type User,
   addAgentMessage, listAgentMessages, countAgentMessages, clearAgentMessages,
   createConversation, getConversation, listConversations, ensureActiveConversation, listConversationMessages, deleteConversation,
   setAiModelEnabled, setAiDefaultModel,
@@ -171,6 +172,16 @@ export function createApp(db: Db) {
   // which is what the per-IP rate-limit buckets key on (§B2).
   app.set('trust proxy', 1);
   app.use(cors());
+  // Compression for ordinary responses — but NEVER for SSE streams:
+  // wrapping res.write breaks flush timing and disconnect detection
+  // that the chat streaming finalizer depends on (Phase 1 CT-4).
+  app.use(compression({
+    filter: (req: express.Request, res: express.Response) => {
+      if (String(res.getHeader('Content-Type') ?? '').includes('text/event-stream')) return false;
+      if (String(req.headers.accept ?? '').includes('text/event-stream')) return false;
+      return compression.filter(req, res);
+    },
+  }));
   app.use(express.json());
 
   mkdirSync(join(config.uploadsDir, 'covers'), { recursive: true });
@@ -272,7 +283,7 @@ export function createApp(db: Db) {
     // response; later opens refresh in the background when it changed.
     if (!u.telegram_photo_file) {
       await importTelegramPhotoBounded(db, u);
-      const fresh = getUser(db, u.telegram_id);
+      const fresh = u.telegram_id != null ? getUser(db, u.telegram_id) : undefined;
       return res.json(withAccount(fresh ?? u));
     }
     void importTelegramPhoto(db, u);
@@ -283,7 +294,28 @@ export function createApp(db: Db) {
   app.post('/api/auth/register', async (req, res) => {
     if (!authRateOk(req, res)) return;
     const u = telegramUser(req);
-    if (!u) return res.status(401).json({ error: 'Open ONNO AI from Telegram to create your account.' });
+    if (!u) {
+      // Phase 9 (G1): website-only signup — no Telegram identity. The
+      // account is a real users row with telegram_id NULL; everything
+      // (chat, agents, courses…) works with the email login, and the
+      // user can link Telegram later.
+      if (req.body?.webSignup !== true) return res.status(401).json({ error: 'Open ONNO AI from Telegram to create your account.' });
+      const email = String(req.body?.email ?? '').trim().toLowerCase();
+      const password = String(req.body?.password ?? '');
+      if (!validEmail(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
+      if (!validPassword(password)) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+      if (getAccountByEmail(db, email)) return res.status(409).json({ error: 'This email is already registered. Please log in instead.' });
+      const name = String(req.body?.name ?? '').trim() || email.split('@')[0];
+      const webUser = createWebUser(db, name);
+      const acc = createAccount(db, webUser.id, email, password);
+      const code = issueCode(db, acc.id, 'verify');
+      const mail = codeEmail('verify', code);
+      const sent = await sendMail(email, mail.subject, mail.text);
+      return res.status(201).json({
+        account: publicAccount(acc), emailSent: sent, emailServiceConfigured: mailerConfigured(), webOnly: true,
+        ...(config.allowDevAuth ? { devCode: code } : {}),
+      });
+    }
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
     if (!validEmail(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
@@ -312,6 +344,37 @@ export function createApp(db: Db) {
       account: publicAccount(acc), emailSent: sent, emailServiceConfigured: mailerConfigured(),
       ...(config.allowDevAuth ? { devCode: code } : {}),
     });
+  });
+
+  /** Phase 9 (G1): link a Telegram identity to a website-only account.
+   *  Requires BOTH a valid email session (the web account) and a
+   *  verified Telegram identity (initData or dev user). Refuses when
+   *  the Telegram identity already belongs to a different account —
+   *  merging two accounts' data is never done silently. */
+  app.post('/api/auth/link-telegram', (req, res) => {
+    const token = (req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
+    const acc = token ? getSessionAccount(db, token) : undefined;
+    if (!acc) return res.status(401).json({ error: 'Log in with your email account first.' });
+    const me = db.prepare('SELECT * FROM users WHERE id = ?').get(acc.user_id) as unknown as User | undefined;
+    if (!me) return res.status(404).json({ error: 'Account not found.' });
+    if (me.telegram_id != null) return res.status(400).json({ error: 'This account is already linked to Telegram.' });
+    let tg: { id: number; username?: string; first_name?: string } | null = null;
+    if (config.allowDevAuth && req.body?.devUser) {
+      tg = { id: Number(req.body.devUser.id), username: req.body.devUser.username, first_name: req.body.devUser.first_name };
+    } else {
+      const initData: string = req.body?.initData ?? req.header('x-init-data') ?? '';
+      const v = verifyInitData(initData, config.botToken);
+      if (v) tg = { id: v.id, username: v.username, first_name: v.first_name };
+    }
+    if (!tg || !Number.isFinite(tg.id)) return res.status(401).json({ error: 'Telegram identity could not be verified.' });
+    const existing = getUser(db, tg.id);
+    if (existing && existing.id !== me.id) {
+      return res.status(409).json({ error: 'This Telegram account already belongs to another ONNO AI account. Please contact support instead of linking.' });
+    }
+    db.prepare("UPDATE users SET telegram_id = ?, username = COALESCE(?, username), updated_at = datetime('now') WHERE id = ?")
+      .run(tg.id, tg.username ?? null, me.id);
+    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(me.id) as unknown as User;
+    return res.json({ ok: true, user: updated });
   });
 
   // Fresh verification code for the signed-in Telegram user's unverified account.
@@ -387,7 +450,7 @@ export function createApp(db: Db) {
     // answer with the fresh row so THIS response already carries the photo.
     if (!u.telegram_photo_file) {
       await importTelegramPhotoBounded(db, u);
-      u = getUser(db, u.telegram_id) ?? u;
+      u = (u.telegram_id != null ? getUser(db, u.telegram_id) : undefined) ?? u;
     }
     return res.json(getAccountSummary(db, u));
   });
@@ -503,7 +566,7 @@ export function createApp(db: Db) {
     if (!firstName || firstName.length > 60) return res.status(400).json({ error: 'Name is required (max 60 chars).' });
     const lastName = String(req.body?.lastName ?? '').trim().slice(0, 60) || null;
     updateProfileName(db, u.id, firstName, lastName);
-    return res.json(withAccount(getUser(db, u.telegram_id)!));
+    return res.json(withAccount((u.telegram_id != null ? getUser(db, u.telegram_id) : undefined) ?? u));
   });
 
   app.post('/api/auth/change-password', (req, res) => {
@@ -1516,6 +1579,34 @@ export function createApp(db: Db) {
     writeAudit(db, 'owner', 'agent.eval', { detail: { agentId: a.id, passed, total: results.length } });
     return res.json({ runId: Number(run.lastInsertRowid), passed, total: results.length, results });
   });
+  /** Phase 9: launch smoke eval — five fixed cases against Onno Chat
+   *  with REAL calls. Checks are chosen to be model-independent
+   *  (arithmetic fact, script detection, a keyword) so a failure means
+   *  the pipeline, not a model's style. Stored as an eval run. */
+  app.post('/api/owner/eval/smoke', ownerOnly, async (req, res) => {
+    const sys = getSystemAgent(db);
+    const cases: Array<{ prompt: string; check: (t: string) => boolean; label: string }> = [
+      { prompt: 'What is 17 + 25? Answer with just the number.', label: 'arithmetic', check: (t) => t.includes('42') },
+      { prompt: 'Translate the words "thank you" into Bengali (Bangla script). Reply with the translation only.', label: 'bengali-script', check: (t) => /[\u0980-\u09FF]/.test(t) },
+      { prompt: 'Reply with exactly one word: the English word for being prepared.', label: 'keyword', check: (t) => /ready/i.test(t) },
+      { prompt: 'আসসালামু আলাইকুম — উত্তর দিন।', label: 'bengali-reply', check: (t) => /[\u0980-\u09FF]/.test(t) },
+      { prompt: 'Name one primary color.', label: 'primary-color', check: (t) => /(red|blue|yellow)/i.test(t) },
+    ];
+    const results = [];
+    for (const c of cases) {
+      try {
+        const r = await engineComplete(db, { systemPrompt: sys.system_prompt, history: [], message: c.prompt });
+        results.push({ prompt: c.prompt, label: c.label, reply: r.text.slice(0, 300), passed: c.check(r.text), model: r.model });
+      } catch (e: any) {
+        results.push({ prompt: c.prompt, label: c.label, reply: '', passed: false, error: String(e?.message ?? 'call failed').slice(0, 200) });
+      }
+    }
+    const passed = results.filter((r) => r.passed).length;
+    const run = db.prepare('INSERT INTO eval_runs (agent_id, cases_json, results_json, passed, total) VALUES (?, ?, ?, ?, ?)')
+      .run(sys.id, JSON.stringify(cases.map((c) => ({ prompt: c.prompt, label: c.label }))), JSON.stringify(results), passed, results.length);
+    writeAudit(db, 'owner', 'eval.smoke', { detail: { passed, total: results.length } });
+    return res.json({ runId: Number(run.lastInsertRowid), passed, total: results.length, results });
+  });
   app.get('/api/owner/agents/:id/evals', ownerOnly, (req, res) => {
     const rows = db.prepare('SELECT id, passed, total, created_at FROM eval_runs WHERE agent_id = ? ORDER BY id DESC LIMIT 20').all(Number(req.params.id));
     return res.json({ evals: rows });
@@ -2290,6 +2381,10 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
     setHeaders: (res, filePath) => { if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); },
   }));
   app.use('/admin', express.static(join(__dirname, '../public/admin')));
+  // Phase 9: the public website (same backend, same data) at the root.
+  app.use('/', express.static(join(__dirname, '../public/site'), {
+    setHeaders: (res, filePath) => { if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); },
+  }));
 
   app.use((err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (err instanceof multer.MulterError || err.message === 'File type not allowed') {

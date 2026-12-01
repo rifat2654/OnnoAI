@@ -40,8 +40,8 @@ function backKeyboard(): InlineKeyboard {
  * fully translated in all four languages.) Keyboard button labels stay
  * as product names, exactly like the Mini App's section titles. */
 type BotLang = 'en' | 'bn';
-function langOf(db: Db, telegramId: number): BotLang {
-  const u = getUser(db, telegramId);
+function langOf(db: Db, telegramId: number | null): BotLang {
+  const u = telegramId != null ? getUser(db, telegramId) : undefined;
   return u && getSettings(db, u.id).language === 'bn' ? 'bn' : 'en';
 }
 
