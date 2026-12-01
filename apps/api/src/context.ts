@@ -64,9 +64,26 @@ export function buildContext(db: Db, input: {
     systemPrompt: summary
       ? `${input.systemPrompt}\n\nSummary of the earlier part of this conversation (provided by the system; continue naturally from it):\n${summary.content}`
       : input.systemPrompt,
-    history: kept.map((m) => ({ role: m.role, content: m.content })),
+    history: kept.map((m) => ({ role: m.role, content: withFileNote(db, m) })),
     summaryUsed: !!summary,
   };
+}
+
+/** Phase 3: a replayed turn keeps a trace of its attachment — a document
+ *  contributes a short excerpt, an image an honest marker (image bytes
+ *  are sent only on the live turn, never re-uploaded from history). */
+function withFileNote(db: Db, m: AgentMessage): string {
+  if (!m.file_id) return m.content;
+  const f = db.prepare('SELECT kind, original_name, extracted_text FROM files WHERE id = ?')
+    .get(m.file_id) as { kind: string; original_name: string; extracted_text: string | null } | undefined;
+  if (!f) return m.content;
+  if (f.kind === 'document') {
+    return m.content + (f.extracted_text
+      ? `\n[Document attached: "${f.original_name}". Excerpt: ${f.extracted_text.slice(0, 2_000)}]`
+      : `\n[Document attached: "${f.original_name}" — text extraction was not possible.]`);
+  }
+  if (f.kind === 'image' || f.kind === 'generated') return `${m.content}\n[An image was attached to this message.]`;
+  return m.content;
 }
 
 /** Summarize older messages when the unsummarized context exceeds the

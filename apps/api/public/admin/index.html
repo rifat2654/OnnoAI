@@ -114,6 +114,12 @@ textarea{min-height:84px;resize:vertical}
       <p class="sub" id="aiProvState">Loading providers…</p>
       <div id="aiProvList"></div>
       <p class="sub" style="margin-top:8px">A provider becomes usable only after a REAL test generation succeeds with its server key (Railway Variables: OPENAI_API_KEY, ANTHROPIC_API_KEY, DEEPSEEK_API_KEY, GROQ_API_KEY, XAI_API_KEY). Until then it stays “Not Configured” / “Not Verified” and its models cannot be selected. Keys are never shown here.</p>
+      <h2 style="margin-top:18px">👁️🎨 Media verification (Phase 3) — real Gemini calls</h2>
+      <button class="btn ghost" id="visionTestBtn">👁️ Test vision (real call)</button>
+      <button class="btn ghost" id="imageTestBtn">🎨 Test image generation (real call)</button>
+      <p class="msg" id="mediaTestMsg"></p>
+      <img id="imageTestPreview" alt="" style="max-width:220px;border-radius:10px;display:none">
+      <p class="sub">Vision: sends a tiny red image and checks the model answers “red”. Image generation unlocks for users only after a real image comes back here.</p>
     </div>
 
     <div class="card">
@@ -607,6 +613,24 @@ $('credCheckBtn').addEventListener('click', async () => {
     m.textContent = `User ${userId} balance: ${d.balance} credits (${(d.ledger || []).length} ledger entries shown).`;
     m.className = 'msg ok';
   } catch (e) { m.textContent = '❌ ' + (e.message || 'Could not check.'); m.className = 'msg err'; }
+});
+$('visionTestBtn').addEventListener('click', async () => {
+  const m = $('mediaTestMsg');
+  m.textContent = 'Testing vision — making a real Gemini call with a test image…'; m.className = 'msg';
+  try {
+    const d = await api('/api/owner/ai-test-vision', { method: 'POST', headers: headers(), body: '{}' });
+    m.textContent = d.ok ? `✅ Vision works — model ${d.model} answered "${d.answer}".` : `❌ The model answered "${d.answer}" — vision not confirmed.`;
+    m.className = 'msg ' + (d.ok ? 'ok' : 'err');
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Vision test failed.'); m.className = 'msg err'; }
+});
+$('imageTestBtn').addEventListener('click', async () => {
+  const m = $('mediaTestMsg');
+  m.textContent = 'Testing image generation — making a real call (can take up to a minute)…'; m.className = 'msg';
+  try {
+    const d = await api('/api/owner/ai-test-image', { method: 'POST', headers: headers(), body: '{}' });
+    m.textContent = `✅ Image generation works with ${d.model} — it is now unlocked for users.`;
+    m.className = 'msg ok';
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Image generation test failed.'); m.className = 'msg err'; }
 });
 $('loadBtn').addEventListener('click', () => setTimeout(loadAgents, 400));
 if (SECRET) setTimeout(loadAgents, 400);

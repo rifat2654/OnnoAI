@@ -143,6 +143,7 @@ export async function engineComplete(db: Db, req: EngineRequest): Promise<AiResu
     history: req.history,
     message: req.message,
     model,
+    attachments: req.attachments,
   });
 }
 
@@ -153,7 +154,7 @@ export async function engineStream(
   req: EngineRequest & { onDelta: (text: string) => void; signal?: AbortSignal },
 ): Promise<AiResult> {
   const { adapter, model } = resolveAdapter(db, req.agentModel);
-  const aiReq = { systemPrompt: req.systemPrompt, history: req.history, message: req.message, model };
+  const aiReq = { systemPrompt: req.systemPrompt, history: req.history, message: req.message, model, attachments: req.attachments };
   if (adapter.streamComplete) {
     return adapter.streamComplete(aiReq, { onDelta: req.onDelta, signal: req.signal });
   }

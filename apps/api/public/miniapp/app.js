@@ -662,6 +662,53 @@ function openModelSheet() {
     }
   }));
 }
+function bubbleHtml(m) {
+  let inner = '';
+  if (m.fileId && (m.fileKind === 'image' || m.fileKind === 'generated')) {
+    inner += `<img data-file-img="${m.fileId}" alt="" style="max-width:100%;border-radius:10px;display:block;margin-bottom:6px;min-height:60px;background:var(--surface2)">`;
+  } else if (m.fileId && m.fileKind === 'document') {
+    inner += `<div style="font-size:12.5px;opacity:.85;margin-bottom:4px">📄 ${t('docAttached')}</div>`;
+  }
+  inner += esc(m.content);
+  return inner;
+}
+function hydrateFileImages() {
+  document.querySelectorAll('[data-file-img]').forEach(async (img) => {
+    try {
+      const headers = {};
+      if (tg) headers['x-init-data'] = tg.initData;
+      if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+      const r = await fetch('/api/files/' + img.dataset.fileImg, { headers });
+      if (r.ok) img.src = URL.createObjectURL(await r.blob());
+    } catch {}
+  });
+}
+async function openImageGenSheet() {
+  document.getElementById('sheetTitle').textContent = t('genImageTitle');
+  document.getElementById('sheetClose').textContent = t('cancelBtn');
+  const body = document.getElementById('sheetBody');
+  sheetOverlay.hidden = false;
+  body.innerHTML = `
+    <div class="field"><label>${t('genImageTitle')}</label>
+    <input id="genPrompt" type="text" placeholder="${t('genImagePlaceholder')}" maxlength="300"></div>
+    <p class="form-msg" id="genMsg"></p>
+    <button class="btn" id="genGo" style="width:100%">${t('genImageBtn')}</button>`;
+  document.getElementById('genGo').onclick = async () => {
+    const prompt = document.getElementById('genPrompt').value.trim();
+    const msg = document.getElementById('genMsg');
+    if (!prompt) return;
+    msg.textContent = t('thinking'); msg.className = 'form-msg';
+    const { ok, data } = await apiSend('/api/images/generate', 'POST', { prompt });
+    if (!ok) {
+      msg.textContent = data.code === 'IMAGE_GEN_NOT_VERIFIED' ? t('genImageSoon') : (et(data.error) || t('loadError'));
+      msg.className = 'form-msg err';
+      return;
+    }
+    closeSheet(); haptic('success');
+    state.chatMessages.push({ role: 'assistant', content: prompt, fileId: data.file.id, fileKind: 'generated' });
+    chatView();
+  };
+}
 function updateStreamingBubble() {
   const el = document.getElementById('streamBubble');
   const b = (state.chatMessages || []).find((m) => m.streaming);
@@ -675,7 +722,9 @@ async function sendOnno(text) {
   if (!cid) return;
   const reuseId = state.pendingSend && state.pendingSend.text === text ? state.pendingSend.id : newClientMsgId();
   state.pendingSend = null;
-  state.chatMessages.push({ role: 'user', content: text });
+  const fileId = state.chatFile ? state.chatFile.id : null;
+  const fileKind = state.chatFile ? state.chatFile.kind : null;
+  state.chatMessages.push({ role: 'user', content: text, fileId, fileKind });
   const bubble = { role: 'assistant', content: '', streaming: true };
   state.chatMessages.push(bubble);
   state.chatStreaming = true;
@@ -688,7 +737,7 @@ async function sendOnno(text) {
     if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
     const resp = await fetch(`/api/chat/conversations/${cid}/messages`, {
       method: 'POST', headers, signal: ac.signal,
-      body: JSON.stringify({ initData: tg ? tg.initData : '', message: text, clientMessageId: reuseId, stream: true }),
+      body: JSON.stringify({ initData: tg ? tg.initData : '', message: text, clientMessageId: reuseId, stream: true, fileId }),
     });
     const ctype = resp.headers.get('content-type') || '';
     if (!resp.ok || !ctype.includes('text/event-stream')) {
@@ -734,6 +783,7 @@ async function sendOnno(text) {
   state.chatStreaming = false; state.chatAbort = null;
   state.chatMessages = state.chatMessages.filter((m) => m !== bubble);
   if (doneData) {
+    state.chatFile = null;
     state.chatMessages.push({ role: 'assistant', content: doneData.reply || bubble.content });
     chatView();
     return;
@@ -776,16 +826,17 @@ function chatView() {
       <div class="chat-head" style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
         <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
         <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
-        ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button>` : ''}
+        ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button><button class="chip" id="genImgBtn" style="cursor:pointer" title="${t('genImageTitle')}">🎨</button>` : ''}
       </div>
       <div class="chat-scroll" id="chatScroll">
         ${msgs.length
-          ? `<div class="chat-list">${msgs.map((m) => `<div class="bubble ${m.role === 'user' ? 'me' : 'them'}"${m.streaming ? ' id="streamBubble"' : ''}>${esc(m.content)}</div>`).join('')}</div>`
+          ? `<div class="chat-list">${msgs.map((m) => `<div class="bubble ${m.role === 'user' ? 'me' : 'them'}"${m.streaming ? ' id="streamBubble"' : ''}>${bubbleHtml(m)}</div>`).join('')}</div>`
           : emptyState(t('chatEmptyTitle'), t('chatEmptyText'))}
       </div>
       <div class="chat-dock">
         ${state.aiConfigured
-          ? `<div class="chat-bar"><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off">${state.chatStreaming ? `<button class="btn" id="chatStop" style="padding:12px 18px;background:#b91c1c">${t('stopGenerating')}</button>` : `<button class="btn" id="chatSend" style="padding:12px 18px">${t('sendBtn')}</button>`}</div>
+          ? `${state.chatFile ? `<div class="chip" style="margin:0 0 8px">${state.chatFile.kind === 'image' ? '🖼️' : state.chatFile.kind === 'audio' ? '🎙️' : '📄'} ${esc(state.chatFile.name)} <button id="attachClear" style="background:none;border:none;color:inherit;cursor:pointer;font-size:15px">✕</button></div>` : ''}
+             <div class="chat-bar"><button class="btn" id="attachBtn" style="padding:12px 14px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)" title="${t('attachBtn')}">📎</button><input id="chatFileInput" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,audio/*" hidden><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off">${state.chatStreaming ? `<button class="btn" id="chatStop" style="padding:12px 18px;background:#b91c1c">${t('stopGenerating')}</button>` : `<button class="btn" id="chatSend" style="padding:12px 18px">${t('sendBtn')}</button>`}</div>
              <p class="form-msg" id="chatMsg"></p>`
           : `<div class="state" style="padding:16px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}
       </div>
@@ -804,14 +855,20 @@ function chatView() {
   }
   const send = async () => {
     const input = document.getElementById('chatInput');
-    const text = input.value.trim();
-    if (!text || state.chatStreaming) return;
+    let text = input.value.trim();
+    if (state.chatStreaming) return;
+    if (!text && state.chatFile) {
+      text = state.chatFile.kind === 'image' ? t('attachImagePrompt') : state.chatFile.kind === 'document' ? t('attachDocPrompt') : t('attachAudioPrompt');
+    }
+    if (!text) return;
     input.value = '';
     if (state.chatMode === 'onno') { sendOnno(text); return; }
-    state.chatMessages.push({ role: 'user', content: text });
+    const fileId = state.chatFile ? state.chatFile.id : null;
+    const fileKind = state.chatFile ? state.chatFile.kind : null;
+    state.chatMessages.push({ role: 'user', content: text, fileId, fileKind });
     state.chatMessages.push({ role: 'assistant', content: t('thinking'), thinking: true });
     chatView();
-    const { ok, data } = await apiSend(`/api/agents/${a.id}/chat`, 'POST', { message: text, conversationId: state.chatConversationId, clientMessageId: newClientMsgId() });
+    const { ok, data } = await apiSend(`/api/agents/${a.id}/chat`, 'POST', { message: text, conversationId: state.chatConversationId, clientMessageId: newClientMsgId(), fileId });
     state.chatMessages = state.chatMessages.filter((m) => !m.thinking);
     if (!ok) {
       state.chatMessages.pop(); // remove the optimistic user bubble — nothing was stored
@@ -820,6 +877,7 @@ function chatView() {
       if (msg) formMsg(msg, data.code === 'AI_NOT_CONNECTED' ? t('aiNotConnectedText') : data.code === 'AI_TEMPORARILY_UNAVAILABLE' ? t('aiBusyText') : (et(data.error) || t('couldNotSend')));
       return;
     }
+    state.chatFile = null;
     state.chatMessages.push({ role: 'assistant', content: data.reply });
     chatView();
   };
@@ -829,6 +887,36 @@ function chatView() {
   if (stopBtn) stopBtn.onclick = () => { if (state.chatAbort) state.chatAbort.abort(); };
   const chip = document.getElementById('modelChip');
   if (chip) chip.onclick = () => { haptic('select'); openModelSheet(); };
+  const genBtn = document.getElementById('genImgBtn');
+  if (genBtn) genBtn.onclick = () => { haptic('select'); openImageGenSheet(); };
+  const attachBtn = document.getElementById('attachBtn');
+  const fileInput = document.getElementById('chatFileInput');
+  if (attachBtn && fileInput) {
+    attachBtn.onclick = () => fileInput.click();
+    fileInput.onchange = async () => {
+      const f = fileInput.files && fileInput.files[0];
+      if (!f) return;
+      try {
+        const fd = new FormData();
+        fd.append('file', f);
+        if (tg) fd.append('initData', tg.initData);
+        const headers = {};
+        if (tg) headers['x-init-data'] = tg.initData;
+        if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+        const r = await fetch('/api/files', { method: 'POST', headers, body: fd });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || 'upload failed');
+        state.chatFile = d.file;
+        chatView();
+      } catch (e) {
+        state.chatNotice = { text: t('attachFailed'), kind: 'err' };
+        chatView();
+      }
+    };
+  }
+  const attachClear = document.getElementById('attachClear');
+  if (attachClear) attachClear.onclick = () => { state.chatFile = null; chatView(); };
+  hydrateFileImages();
   const input = document.getElementById('chatInput');
   if (input) {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });

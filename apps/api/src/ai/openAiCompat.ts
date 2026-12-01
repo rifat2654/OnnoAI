@@ -33,11 +33,20 @@ function kindForStatus(status: number): AiError['kind'] {
 
 export function createOpenAiCompatAdapter(spec: OpenAiCompatSpec): ProviderAdapter {
   const key = () => (process.env[spec.envKey] ?? '').trim();
-  const messages = (req: AiRequest) => [
-    ...(req.systemPrompt ? [{ role: 'system', content: req.systemPrompt }] : []),
-    ...req.history.map((m) => ({ role: m.role, content: m.content })),
-    { role: 'user', content: req.message },
-  ];
+  const messages = (req: AiRequest) => {
+    const images = (req.attachments ?? []).filter((a) => a.kind === 'image');
+    const userContent: unknown = images.length
+      ? [
+          { type: 'text', text: req.message },
+          ...images.map((a) => ({ type: 'image_url', image_url: { url: `data:${a.mime};base64,${a.dataBase64}` } })),
+        ]
+      : req.message;
+    return [
+      ...(req.systemPrompt ? [{ role: 'system', content: req.systemPrompt }] : []),
+      ...req.history.map((m) => ({ role: m.role, content: m.content })),
+      { role: 'user', content: userContent },
+    ];
+  };
   return {
     id: spec.id,
     capabilities: spec.capabilities,

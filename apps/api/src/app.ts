@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import multer from 'multer';
 import { fileURLToPath } from 'node:url';
-import { dirname, join, extname } from 'node:path';
+import { dirname, join, extname, resolve } from 'node:path';
 import { mkdirSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { config, isOwner } from './config.js';
@@ -20,7 +20,10 @@ import {
   setProviderVerified, setProviderError, writeAudit, listAudit,
   type Db, type Product, type Agent,
 } from './db.js';
-import { aiConfigured, geminiKeyCount, discoverModels, getGeminiKeys, type Attempt } from './chatProvider.js';
+import { aiConfigured, geminiKeyCount, discoverModels, getGeminiKeys, generateImage, type Attempt, type ChatAttachment } from './chatProvider.js';
+import { createFile, getFile, listFiles, deleteFileRecord, getConfigValue, setConfigValue } from './db.js';
+import { detectKind, extractText, documentTurnText } from './files.js';
+import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
   getAiLimits, setAiLimits, recordDirect, getUsageRow, type AttemptRecord,
@@ -161,6 +164,7 @@ export function createApp(db: Db) {
   mkdirSync(join(config.uploadsDir, 'covers'), { recursive: true });
   mkdirSync(join(config.uploadsDir, 'files'), { recursive: true });
   mkdirSync(join(config.uploadsDir, 'avatars'), { recursive: true });
+  mkdirSync(join(config.uploadsDir, 'userfiles'), { recursive: true });
   const storage = multer.diskStorage({
     destination: (req, _file, cb) => cb(null, join(config.uploadsDir, req.path.includes('/cover') ? 'covers' : 'files')),
     filename: (_req, file, cb) => cb(null, `${Date.now()}-${randomBytes(6).toString('hex')}${extname(file.originalname).toLowerCase()}`),
@@ -830,7 +834,7 @@ export function createApp(db: Db) {
     if (!a || isSystemAgent(a) || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
     const conversationId = ensureActiveConversation(db, u.id, a.id);
     const messages = listConversationMessages(db, u.id, a.id, conversationId, 100).reverse()
-      .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at }));
+      .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at, fileId: m.file_id ?? null, fileKind: m.file_id ? (db.prepare('SELECT kind FROM files WHERE id = ?').get(m.file_id) as { kind: string } | undefined)?.kind ?? null : null }));
     return res.json({ messages, conversationId, messageCount: countAgentMessages(db, u.id, a.id), aiConfigured: aiConfigured() });
   });
 
@@ -870,7 +874,7 @@ export function createApp(db: Db) {
     const c = getConversation(db, u.id, a.id, Number(req.params.cid));
     if (!c) return res.status(404).json({ error: 'Conversation not found' });
     const messages = listConversationMessages(db, u.id, a.id, c.id, 100).reverse()
-      .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at }));
+      .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at, fileId: m.file_id ?? null, fileKind: m.file_id ? (db.prepare('SELECT kind FROM files WHERE id = ?').get(m.file_id) as { kind: string } | undefined)?.kind ?? null : null }));
     return res.json({ messages, conversationId: c.id, aiConfigured: aiConfigured() });
   });
 
@@ -935,9 +939,14 @@ export function createApp(db: Db) {
     const requestId = admission.requestId;
     const history = listConversationMessages(db, u.id, a.id, conversationId, 20).reverse()
       .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+    const attached = Number.isInteger(req.body?.fileId) ? resolveChatAttachment(u.id, Number(req.body.fileId), message) : null;
     let result: Awaited<ReturnType<typeof engineComplete>>;
     try {
-      result = await engineComplete(db, { systemPrompt: a.system_prompt + languageRule(db, u.id), history, message, agentModel: agentRoute.model });
+      result = await engineComplete(db, {
+        systemPrompt: a.system_prompt + languageRule(db, u.id), history,
+        message: attached?.modelMessage ?? message, attachments: attached?.attachments,
+        agentModel: agentRoute.model,
+      });
     } catch (e) {
       const ae = e instanceof AiError ? e : null;
       finalize(db, requestId, 'error', {
@@ -959,6 +968,7 @@ export function createApp(db: Db) {
         userId: u.id, agentId: a.id, conversationId,
         userContent: message, assistantContent: result.text, clientMessageId,
         userTokenCount: estimateTokens(message), assistantTokenCount: result.usage?.completionTokens ?? estimateTokens(result.text),
+        fileId: attached?.fileId ?? null,
       },
     });
     return res.json({ reply: result.text, messageId: fin.assistantMessageId, conversationId, messageCount: countAgentMessages(db, u.id, a.id) });
@@ -995,6 +1005,164 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     return res.json({ usage: getUsageSummary(db, u.id), credits: { balance: getCreditBalance(db, u.id) } });
+  });
+
+  /* ================= Phase 3: files + multimodal ======================
+   * User files (images for vision, documents for context, audio) live on
+   * disk under uploads/userfiles with a `files` row as the record.
+   * Extraction is real (unpdf / UTF-8) or honestly absent. */
+  const publicFile = (f: ReturnType<typeof createFile>) => ({
+    id: f.id, kind: f.kind, name: f.original_name, mime: f.mime, size: f.size,
+    hasText: !!f.extracted_text, createdAt: f.created_at, url: `/api/files/${f.id}`,
+  });
+  const fileDiskPath = (storageName: string) => join(resolve(config.uploadsDir), 'userfiles', storageName);
+  const fileUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+
+  app.post('/api/files', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    fileUpload.single('file')(req, res, async (err: unknown) => {
+      if (err) return res.status(400).json({ error: 'Upload failed (max 10 MB).' });
+      if (!req.file) return res.status(400).json({ error: 'No file was uploaded.' });
+      const kind = detectKind(req.file.mimetype, req.file.originalname);
+      if (!kind) return res.status(400).json({ error: 'Unsupported file type. Images (JPG/PNG/WebP/GIF), PDF/text documents and audio are supported.' });
+      if (kind === 'image' && req.file.size > 5 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Images can be at most 5 MB.' });
+      }
+      const ext = (req.file.originalname.split('.').pop() ?? 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin';
+      const storageName = `${randomUUID()}.${ext}`;
+      writeFileSync(fileDiskPath(storageName), req.file.buffer);
+      const extracted = kind === 'document' ? await extractText(req.file.buffer, req.file.mimetype, req.file.originalname) : null;
+      const f = createFile(db, {
+        userId: u.id, kind, originalName: req.file.originalname.slice(0, 200),
+        mime: req.file.mimetype, size: req.file.size, storageName, extractedText: extracted,
+      });
+      return res.status(201).json({ file: publicFile(f) });
+    });
+  });
+
+  app.get('/api/files', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ files: listFiles(db, u.id).map(publicFile) });
+  });
+
+  app.get('/api/files/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const f = getFile(db, u.id, Number(req.params.id));
+    if (!f) return res.status(404).json({ error: 'File not found' });
+    const path = fileDiskPath(f.storage_name);
+    if (!existsSync(path)) return res.status(404).json({ error: 'File is missing from storage.' });
+    res.setHeader('Content-Type', f.mime);
+    return res.sendFile(path);
+  });
+
+  app.delete('/api/files/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const f = getFile(db, u.id, Number(req.params.id));
+    if (!f) return res.status(404).json({ error: 'File not found' });
+    deleteFileRecord(db, u.id, f.id);
+    const path = fileDiskPath(f.storage_name);
+    if (existsSync(path)) unlinkSync(path);
+    return res.json({ ok: true });
+  });
+
+  /** Resolve a chat attachment into engine inputs. Returns null when the
+   *  file does not exist / is not the user's / is unusable in chat. */
+  const resolveChatAttachment = (userId: number, fileId: number, userMessage: string) => {
+    const f = getFile(db, userId, fileId);
+    if (!f) return null;
+    if (f.kind === 'image' || f.kind === 'audio') {
+      const path = fileDiskPath(f.storage_name);
+      if (!existsSync(path)) return null;
+      const dataBase64 = readFileSync(path).toString('base64');
+      return {
+        fileId: f.id, modelMessage: userMessage,
+        attachments: [{ kind: f.kind, mime: f.mime, dataBase64 }] as ChatAttachment[],
+      };
+    }
+    if (f.kind === 'document') {
+      return { fileId: f.id, modelMessage: documentTurnText(f.original_name, f.extracted_text, userMessage), attachments: undefined };
+    }
+    return { fileId: f.id, modelMessage: userMessage, attachments: undefined };
+  };
+
+  /* Image generation: gated on a REAL successful generation in
+   * production (owner test below). Until verified, users get an honest
+   * 501 — the feature is never simulated. */
+  const IMAGE_GEN_DEFAULT_MODEL = 'gemini-2.5-flash-image';
+  const imageGenModel = () => getConfigValue(db, 'imagegen.verified_model');
+  app.post('/api/owner/ai-test-image', ownerOnly, async (_req, res) => {
+    const model = process.env.IMAGE_GEN_MODEL || IMAGE_GEN_DEFAULT_MODEL;
+    try {
+      const img = await generateImage(model, 'A simple red circle centered on a plain white background.');
+      setConfigValue(db, 'imagegen.verified_model', img.model);
+      writeAudit(db, 'owner', 'imagegen.verify', { detail: { model: img.model, ok: true } });
+      return res.json({ ok: true, model: img.model, mime: img.mime, preview: `data:${img.mime};base64,${img.dataBase64.slice(0, 4096)}…` });
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      writeAudit(db, 'owner', 'imagegen.verify', { detail: { model, ok: false, error: detail.slice(0, 200) } });
+      return res.status(502).json({ ok: false, error: `Image generation test failed: ${detail}`, code: 'IMAGE_GEN_FAILED' });
+    }
+  });
+  app.get('/api/images/status', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const model = imageGenModel();
+    return res.json({ available: !!model, model });
+  });
+  app.post('/api/images/generate', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const model = imageGenModel();
+    if (!model) {
+      return res.status(501).json({
+        error: 'Image generation is not available yet — it has not passed verification on this server.',
+        code: 'IMAGE_GEN_NOT_VERIFIED',
+      });
+    }
+    const prompt = String(req.body?.prompt ?? '').trim().slice(0, 1000);
+    if (!prompt) return res.status(400).json({ error: 'Describe the image you want.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    try {
+      const img = await generateImage(model, prompt);
+      const ext = img.mime.includes('jpeg') ? 'jpg' : 'png';
+      const storageName = `${randomUUID()}.${ext}`;
+      writeFileSync(fileDiskPath(storageName), Buffer.from(img.dataBase64, 'base64'));
+      const f = createFile(db, {
+        userId: u.id, kind: 'generated', originalName: prompt.slice(0, 120),
+        mime: img.mime, size: Math.floor(img.dataBase64.length * 3 / 4), storageName,
+      });
+      recordDirect(db, { userId: u.id, taskType: 'image_generation', status: 'ok', provider: 'gemini', model: img.model });
+      return res.status(201).json({ file: publicFile(f), model: img.model });
+    } catch (e) {
+      recordDirect(db, { userId: u.id, taskType: 'image_generation', status: 'error', provider: 'gemini', model });
+      return res.status(502).json({ error: 'Image generation failed. Please try again later.', code: 'IMAGE_GEN_FAILED' });
+    }
+  });
+
+  /* Owner vision test: one REAL image-understanding call with a known
+   * 1×1 red PNG. Success (the model answers "red") is the production
+   * proof for image input; the result is recorded for the Dashboard. */
+  app.post('/api/owner/ai-test-vision', ownerOnly, async (_req, res) => {
+    const RED_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+    try {
+      const r = await engineComplete(db, {
+        systemPrompt: 'You answer with exactly one word.',
+        history: [], message: 'What color is this image? Answer with one word.',
+        attachments: [{ kind: 'image', mime: 'image/png', dataBase64: RED_PNG }],
+      });
+      const ok = /red/i.test(r.text);
+      setConfigValue(db, 'vision.verified', ok ? '1' : '0');
+      writeAudit(db, 'owner', 'vision.verify', { detail: { model: r.model, ok, answer: r.text.slice(0, 40) } });
+      return res.json({ ok, model: r.model, answer: r.text.slice(0, 80) });
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      writeAudit(db, 'owner', 'vision.verify', { detail: { ok: false, error: detail.slice(0, 200) } });
+      return res.status(502).json({ ok: false, error: `Vision test failed: ${detail}`, code: 'VISION_FAILED' });
+    }
   });
 
   /* Owner AI limits: every value lives in app_config and is read fresh
@@ -1135,7 +1303,7 @@ export function createApp(db: Db) {
     const c = getConversation(db, u.id, agent.id, Number(req.params.cid));
     if (!c) return res.status(404).json({ error: 'Conversation not found' });
     const messages = listConversationMessages(db, u.id, agent.id, c.id, 100).reverse()
-      .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at }));
+      .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at, fileId: m.file_id ?? null, fileKind: m.file_id ? (db.prepare('SELECT kind FROM files WHERE id = ?').get(m.file_id) as { kind: string } | undefined)?.kind ?? null : null }));
     return res.json({ messages, conversationId: c.id, model: c.model ?? null, aiConfigured: engineConfigured() });
   });
 
@@ -1173,6 +1341,7 @@ export function createApp(db: Db) {
     req: express.Request, res: express.Response,
     u: NonNullable<ReturnType<typeof anyUser>>, conversationId: number,
     message: string, clientMessageId: string, wantsStream: boolean,
+    fileId?: number | null,
   ): Promise<void> {
     const agent = getSystemAgent(db);
     if (!chatRateOk(req, res, u.id)) return;
@@ -1235,11 +1404,18 @@ export function createApp(db: Db) {
       systemPrompt: agent.system_prompt + languageRule(db, u.id),
     });
     const chosenModel = route.model;
+    // Phase 3: an attached file changes what the MODEL sees (image bytes
+    // or document text), never what the user typed — the stored user
+    // message keeps the original text + the file reference.
+    const attached = fileId ? resolveChatAttachment(u.id, fileId, message) : null;
+    const modelMessage = attached?.modelMessage ?? message;
+    const attachments = attached?.attachments;
     const pairFor = (text: string, usage?: { completionTokens?: number }) => ({
       userId: u.id, agentId: agent.id, conversationId,
       userContent: message, assistantContent: text, clientMessageId,
       userTokenCount: estimateTokens(message),
       assistantTokenCount: usage?.completionTokens ?? estimateTokens(text),
+      fileId: attached?.fileId ?? null,
     });
 
     if (wantsStream && CHAT_STREAMING_ENABLED) {
@@ -1259,7 +1435,7 @@ export function createApp(db: Db) {
       };
       try {
         const result = await engineStream(db, {
-          systemPrompt: ctx.systemPrompt, history: ctx.history, message,
+          systemPrompt: ctx.systemPrompt, history: ctx.history, message: modelMessage, attachments,
           agentModel: chosenModel,
           onDelta: (d) => sendEvent('delta', { text: d }),
           signal: ac.signal,
@@ -1295,7 +1471,7 @@ export function createApp(db: Db) {
     // admission, accounting and persistence — only the delivery differs.
     try {
       const result = await engineComplete(db, {
-        systemPrompt: ctx.systemPrompt, history: ctx.history, message, agentModel: chosenModel,
+        systemPrompt: ctx.systemPrompt, history: ctx.history, message: modelMessage, attachments, agentModel: chosenModel,
       });
       const fin = finalize(db, requestId, 'ok', {
         provider: result.provider, model: result.model,
@@ -1331,7 +1507,8 @@ export function createApp(db: Db) {
       return res.status(400).json({ error: 'A clientMessageId (8-80 characters) is required for every send.', code: 'CLIENT_MESSAGE_ID_REQUIRED' });
     }
     const wantsStream = req.body?.stream === true || String(req.headers.accept || '').includes('text/event-stream');
-    await generalChatSend(req, res, u, c.id, message, clientMessageId, wantsStream);
+    const fileId = Number.isInteger(req.body?.fileId) ? Number(req.body.fileId) : null;
+    await generalChatSend(req, res, u, c.id, message, clientMessageId, wantsStream, fileId);
   });
 
   /* ---------- Onno Agents: owner management ---------- */

@@ -1,8 +1,10 @@
 import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { config, isOwner } from './config.js';
 import { SECTIONS, getSection } from './sections.js';
-import { registerUser, getUser, countUsers, countPublished, countPublishedAgents, type Db } from './db.js';
+import { registerUser, getUser, countUsers, countPublished, countPublishedAgents, getSystemAgent, ensureActiveConversation, listConversationMessages, type Db } from './db.js';
 import { getAccountSummary, getSettings } from './accountInfo.js';
+import { engineComplete } from './ai/engine.js';
+import { admit, finalize, getStoredPair } from './usage.js';
 import { recordReferral } from './referrals.js';
 import { importTelegramPhoto } from './telegramPhoto.js';
 
@@ -177,6 +179,73 @@ export function createBot(db: Db): Bot {
       await ctx.reply(sectionText(s.id, ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() });
     });
   }
+  /* Phase 3 — Telegram voice messages: download → Gemini transcription
+   * (audio attachment through the unified engine) → a normal Onno Chat
+   * turn in the user's system-agent conversation. The send runs through
+   * the same admission/finalizer as the Mini App (idempotent per
+   * file_unique_id — a redelivered update replays the stored answer;
+   * the daily quota applies). Failures are reported honestly. */
+  bot.on('message:voice', async (ctx) => {
+    const u = ensure(ctx);
+    const voice = ctx.message?.voice;
+    if (!u || !voice) return;
+    const lang = langOf(db, u.telegram_id);
+    const agent = getSystemAgent(db);
+    const conversationId = ensureActiveConversation(db, u.id, agent.id);
+    const clientMessageId = `tgvoice-${voice.file_unique_id}`.slice(0, 80);
+    const admission = admit(db, {
+      userId: u.id, agentId: agent.id, conversationId, clientMessageId,
+      taskType: 'chat', enforceQuota: true, routeMode: 'auto', routingReason: 'auto:telegram_voice',
+    });
+    if (admission.kind === 'stored') {
+      const pair = getStoredPair(db, conversationId, clientMessageId);
+      if (pair) await ctx.reply(pair.reply, { reply_markup: mainKeyboard() });
+      return;
+    }
+    if (admission.kind === 'in_progress') {
+      await ctx.reply(lang === 'bn' ? '⏳ আগের মেসেজের উত্তর এখনো তৈরি হচ্ছে, একটু অপেক্ষা করুন…' : '⏳ Still answering your previous message — one moment…');
+      return;
+    }
+    if (admission.kind === 'quota') {
+      await ctx.reply(lang === 'bn' ? 'আজকের মেসেজ সীমা শেষ। আগামীকাল আবার চেষ্টা করুন।' : "You've reached today's message limit. It resets at midnight (Dhaka time).");
+      return;
+    }
+    const requestId = admission.requestId;
+    try {
+      await ctx.reply(lang === 'bn' ? '🎙️ শুনছি…' : '🎙️ Listening…');
+      const file = await ctx.api.getFile(voice.file_id);
+      if (!file.file_path) throw new Error('Telegram returned no file path');
+      const resp = await fetch(`https://api.telegram.org/file/bot${config.botToken}/${file.file_path}`);
+      if (!resp.ok) throw new Error('Voice download failed');
+      const buf = Buffer.from(await resp.arrayBuffer());
+      const tr = await engineComplete(db, {
+        systemPrompt: 'Transcribe the attached audio exactly, in its original language. Output ONLY the transcript text.',
+        history: [], message: 'Transcribe this voice message.',
+        attachments: [{ kind: 'audio', mime: voice.mime_type ?? 'audio/ogg', dataBase64: buf.toString('base64') }],
+      });
+      const transcript = tr.text.trim();
+      if (!transcript) throw new Error('Empty transcript');
+      const history = listConversationMessages(db, u.id, agent.id, conversationId, 20).reverse()
+        .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+      const answer = await engineComplete(db, { systemPrompt: agent.system_prompt, history, message: transcript });
+      finalize(db, requestId, 'ok', {
+        provider: answer.provider, model: answer.model,
+        promptTokens: answer.usage?.promptTokens ?? null, completionTokens: answer.usage?.completionTokens ?? null,
+        attempts: (answer.attempts ?? []).map((a) => ({ model: a.model, httpStatus: typeof a.status === 'number' ? a.status : null, latencyMs: a.latencyMs })),
+        pair: {
+          userId: u.id, agentId: agent.id, conversationId,
+          userContent: transcript, assistantContent: answer.text, clientMessageId,
+        },
+      });
+      const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      await ctx.reply(`🎙️ <i>${esc(transcript.slice(0, 500))}</i>\n\n${esc(answer.text)}`, { parse_mode: 'HTML', reply_markup: mainKeyboard() });
+    } catch (e) {
+      finalize(db, requestId, 'error', {});
+      console.error('[bot] voice handling failed:', e instanceof Error ? e.message : e);
+      await ctx.reply(lang === 'bn' ? '❌ ভয়েস মেসেজটা প্রসেস করতে পারিনি। আবার চেষ্টা করুন।' : '❌ I could not process that voice message. Please try again.');
+    }
+  });
+
   bot.on('message:text', async (ctx) => {
     ensure(ctx);
     const lang: BotLang = ctx.from ? langOf(db, ctx.from.id) : 'en';

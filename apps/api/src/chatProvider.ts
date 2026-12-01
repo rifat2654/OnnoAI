@@ -35,11 +35,23 @@
  * discovery returns a ranked LIST and the caller walks it.
  */
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
+/** Phase 3 multimodal attachment (image for vision, audio for
+ *  transcription). Carried as base64; sent to Gemini as inline_data. */
+export interface ChatAttachment { kind: 'image' | 'audio'; mime: string; dataBase64: string }
 export interface ChatRequest {
   systemPrompt: string;
   history: ChatMessage[];
   message: string;
   model?: string | null;
+  attachments?: ChatAttachment[];
+}
+/** Gemini v1beta user-turn parts: the text plus any inline attachments. */
+export function userParts(req: ChatRequest): Array<Record<string, unknown>> {
+  const parts: Array<Record<string, unknown>> = [{ text: req.message }];
+  for (const a of req.attachments ?? []) {
+    parts.push({ inline_data: { mime_type: a.mime, data: a.dataBase64 } });
+  }
+  return parts;
 }
 export interface StreamCallbacks {
   onDelta: (text: string) => void;
@@ -100,6 +112,48 @@ export function classifyAiError(e: unknown): string {
   return 'network_or_unknown';
 }
 
+/** Phase 3 — Image generation via Gemini generateContent with IMAGE
+ *  response modality. Returns the first image part, or throws a
+ *  GeminiError with the provider's real status (e.g. 404 when the image
+ *  model is restricted for this project — the caller reports that
+ *  honestly; nothing here simulates an image). */
+export async function generateImage(model: string, prompt: string): Promise<{ mime: string; dataBase64: string; model: string }> {
+  const keys = getGeminiKeys();
+  if (!keys.length) throw new GeminiError(401, 'No Gemini API key is configured on the server.');
+  let lastErr: unknown;
+  for (const apiKey of keys) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+          }),
+          signal: AbortSignal.timeout(90_000),
+        },
+      );
+      if (!res.ok) {
+        const detail = (await res.text().catch(() => '')).slice(0, 300);
+        throw new GeminiError(res.status, detail);
+      }
+      const data = (await res.json()) as any;
+      const parts = data?.candidates?.[0]?.content?.parts ?? [];
+      const img = parts.find((p: any) => p?.inline_data?.data ?? p?.inlineData?.data);
+      const raw = img?.inline_data ?? img?.inlineData;
+      if (!raw?.data) throw new GeminiError(502, 'The model returned no image.');
+      return { mime: raw.mime_type ?? raw.mimeType ?? 'image/png', dataBase64: raw.data, model };
+    } catch (e) {
+      lastErr = e;
+      if (e instanceof GeminiError && (e.status === 400 || e.status === 403)) continue; // try next key
+      throw e;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new GeminiError(502, 'Image generation failed.');
+}
+
 /** Attempt record of the most recent provider call (either outcome).
  *  Contains ONLY model ids, statuses and latencies — never keys or content.
  *  Used by the Owner diagnostics endpoint; does not affect call logic. */
@@ -151,7 +205,7 @@ async function geminiOnce(apiKey: string, model: string, req: ChatRequest): Prom
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: m.content }],
     })),
-    { role: 'user', parts: [{ text: req.message }] },
+    { role: 'user', parts: userParts(req) },
   ];
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -320,7 +374,7 @@ async function geminiStreamOnce(
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: m.content }],
     })),
-    { role: 'user', parts: [{ text: req.message }] },
+    { role: 'user', parts: userParts(req) },
   ];
   const signals: AbortSignal[] = [AbortSignal.timeout(timeoutMs() * 2)];
   if (cb.signal) signals.push(cb.signal);

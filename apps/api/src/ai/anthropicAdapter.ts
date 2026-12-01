@@ -46,7 +46,16 @@ export const anthropicAdapter: ProviderAdapter = {
           ...(req.systemPrompt ? { system: req.systemPrompt } : {}),
           messages: [
             ...req.history.map((m) => ({ role: m.role, content: m.content })),
-            { role: 'user', content: req.message },
+            {
+              role: 'user',
+              content: (req.attachments ?? []).some((a) => a.kind === 'image')
+                ? [
+                    { type: 'text', text: req.message },
+                    ...(req.attachments ?? []).filter((a) => a.kind === 'image')
+                      .map((a) => ({ type: 'image', source: { type: 'base64', media_type: a.mime, data: a.dataBase64 } })),
+                  ]
+                : req.message,
+            },
           ],
         }),
       });

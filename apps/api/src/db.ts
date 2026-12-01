@@ -248,7 +248,7 @@ export function migrate(db: Db): void {
     user_id INTEGER REFERENCES users(id),
     agent_id INTEGER REFERENCES agents(id),
     conversation_id INTEGER REFERENCES agent_conversations(id),
-    task_type TEXT NOT NULL DEFAULT 'chat' CHECK (task_type IN ('chat','summarization','owner_test')),
+    task_type TEXT NOT NULL DEFAULT 'chat' CHECK (task_type IN ('chat','summarization','owner_test','image_generation')),
     status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress','ok','error','cancelled')),
     final_provider TEXT,
     final_model TEXT,
@@ -401,6 +401,53 @@ export function migrate(db: Db): void {
   );
   CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at);
   `);
+  /* ---- Phase 3: multimodal files ---- */
+  // ai_usage.task_type CHECK widening for 'image_generation': databases
+  // created in Phase 1/2 carry the 3-value CHECK. Same data-preserving
+  // rebuild pattern as user_settings; the table's indexes are recreated
+  // explicitly (DROP removes them). Nothing references ai_usage by FK
+  // (attempts link by request_id text), so the rebuild is safe.
+  const auRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ai_usage'")
+    .get() as { sql: string } | undefined;
+  if (auRow?.sql && /task_type[^,]*CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i.test(auRow.sql) && !auRow.sql.includes('image_generation')) {
+    const newSql = auRow.sql
+      .replace(/CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i, "CHECK (task_type IN ('chat','summarization','owner_test','image_generation'))")
+      .replace(/CREATE TABLE\s+(IF NOT EXISTS\s+)?"?ai_usage"?/i, 'CREATE TABLE ai_usage_new');
+    const cols = (db.prepare('PRAGMA table_info(ai_usage)').all() as unknown as Array<{ name: string }>)
+      .map((c) => c.name).join(', ');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(newSql);
+      db.exec(`INSERT INTO ai_usage_new (${cols}) SELECT ${cols} FROM ai_usage`);
+      db.exec('DROP TABLE ai_usage');
+      db.exec('ALTER TABLE ai_usage_new RENAME TO ai_usage');
+      db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_usage_send ON ai_usage(user_id, conversation_id, client_message_id);
+        CREATE INDEX IF NOT EXISTS idx_ai_usage_user_time ON ai_usage(user_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_ai_usage_model_time ON ai_usage(final_model, created_at);`);
+      db.exec('COMMIT');
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch { /* no transaction open */ }
+      throw e;
+    }
+  }
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL CHECK (kind IN ('image','document','audio','generated')),
+    original_name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    storage_name TEXT NOT NULL,
+    extracted_text TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_files_user ON files(user_id, id);
+  `);
+  const fmcols = db.prepare('PRAGMA table_info(agent_messages)').all() as unknown as Array<{ name: string }>;
+  if (!fmcols.some((c) => c.name === 'file_id')) {
+    db.exec('ALTER TABLE agent_messages ADD COLUMN file_id INTEGER');
+  }
   seedSystemAgent(db);
 }
 
@@ -616,6 +663,37 @@ export interface AgentMessage {
   id: number; user_id: number; agent_id: number; role: 'user' | 'assistant'; content: string; created_at: string;
   conversation_id?: number | null; kind?: string; token_count?: number | null;
   covers_until?: number | null; client_message_id?: string | null;
+  file_id?: number | null;
+}
+
+/* ---------------- Phase 3: user files --------------------------------- */
+export interface UserFile {
+  id: number; user_id: number; kind: 'image' | 'document' | 'audio' | 'generated';
+  original_name: string; mime: string; size: number; storage_name: string;
+  extracted_text: string | null; created_at: string;
+}
+export function createFile(db: Db, input: {
+  userId: number; kind: UserFile['kind']; originalName: string; mime: string;
+  size: number; storageName: string; extractedText?: string | null;
+}): UserFile {
+  const r = db.prepare(`INSERT INTO files (user_id, kind, original_name, mime, size, storage_name, extracted_text)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(input.userId, input.kind, input.originalName, input.mime, input.size, input.storageName, input.extractedText ?? null);
+  return db.prepare('SELECT * FROM files WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as UserFile;
+}
+export function getFile(db: Db, userId: number, id: number): UserFile | undefined {
+  return db.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?').get(id, userId) as unknown as UserFile | undefined;
+}
+export function getFileAnyOwner(db: Db, id: number): UserFile | undefined {
+  return db.prepare('SELECT * FROM files WHERE id = ?').get(id) as unknown as UserFile | undefined;
+}
+export function listFiles(db: Db, userId: number, limit = 50): UserFile[] {
+  return db.prepare('SELECT * FROM files WHERE user_id = ? ORDER BY id DESC LIMIT ?')
+    .all(userId, limit) as unknown as UserFile[];
+}
+export function deleteFileRecord(db: Db, userId: number, id: number): boolean {
+  const r = db.prepare('DELETE FROM files WHERE id = ? AND user_id = ?').run(id, userId);
+  return Number(r.changes) > 0;
 }
 export function addAgentMessage(db: Db, userId: number, agentId: number, role: 'user' | 'assistant', content: string, conversationId?: number | null): AgentMessage {
   const r = db.prepare('INSERT INTO agent_messages (user_id, agent_id, role, content, conversation_id) VALUES (?, ?, ?, ?, ?)')

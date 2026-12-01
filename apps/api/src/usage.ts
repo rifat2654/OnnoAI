@@ -29,7 +29,7 @@ import type { Db } from './db.js';
 import { getConfigValue, setConfigValue } from './db.js';
 import { getModel } from './ai/registry.js';
 
-export type UsageTaskType = 'chat' | 'summarization' | 'owner_test';
+export type UsageTaskType = 'chat' | 'summarization' | 'owner_test' | 'image_generation';
 export type TerminalStatus = 'ok' | 'error' | 'cancelled';
 
 export interface AttemptRecord {
@@ -219,6 +219,8 @@ export function finalize(db: Db, requestId: string, terminal: TerminalStatus, op
     userId: number; agentId: number; conversationId: number;
     userContent: string; assistantContent: string; clientMessageId: string;
     userTokenCount?: number | null; assistantTokenCount?: number | null;
+    /** Phase 3: file attached to the user message (image/document). */
+    fileId?: number | null;
   };
 } = {}): FinalizeResult {
   db.exec('BEGIN IMMEDIATE');
@@ -241,9 +243,9 @@ export function finalize(db: Db, requestId: string, terminal: TerminalStatus, op
     if (terminal === 'ok' && opts.pair) {
       const p = opts.pair;
       const ru = db.prepare(`INSERT INTO agent_messages
-        (user_id, agent_id, role, content, conversation_id, kind, token_count, client_message_id)
-        VALUES (?, ?, 'user', ?, ?, 'chat', ?, ?)`)
-        .run(p.userId, p.agentId, p.userContent, p.conversationId, p.userTokenCount ?? null, p.clientMessageId);
+        (user_id, agent_id, role, content, conversation_id, kind, token_count, client_message_id, file_id)
+        VALUES (?, ?, 'user', ?, ?, 'chat', ?, ?, ?)`)
+        .run(p.userId, p.agentId, p.userContent, p.conversationId, p.userTokenCount ?? null, p.clientMessageId, p.fileId ?? null);
       const ra = db.prepare(`INSERT INTO agent_messages
         (user_id, agent_id, role, content, conversation_id, kind, token_count)
         VALUES (?, ?, 'assistant', ?, ?, 'chat', ?)`)

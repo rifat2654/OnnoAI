@@ -17,9 +17,9 @@
  * No type here carries secrets or message content beyond the request
  * itself (which the caller already owns).
  */
-import type { AiUsage, Attempt } from '../chatProvider.js';
+import type { AiUsage, Attempt, ChatAttachment } from '../chatProvider.js';
 
-export type { AiUsage, Attempt };
+export type { AiUsage, Attempt, ChatAttachment };
 
 export interface AiMessage { role: 'user' | 'assistant'; content: string }
 
@@ -29,6 +29,8 @@ export interface AiRequest {
   message: string;
   /** Explicit model id (already resolved by the engine for adapters). */
   model?: string | null;
+  /** Phase 3: image (vision) / audio (transcription) attachments. */
+  attachments?: ChatAttachment[];
 }
 
 export interface AiResult {
