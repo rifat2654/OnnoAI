@@ -379,6 +379,18 @@ function exploreView() {
         <span class="tile t-agents">${ICONS.agents}</span>
         <span><h3>${t('onnoChat')}</h3><p>${t('onnoChatSub')}</p></span>
         <span class="badge" style="margin:0 0 0 auto">${t('badgeLive')}</span></button>` : ''}
+    ${(!q || ('knowledge base ' + t('kbTitle')).toLowerCase().includes(q)) ? `<button class="row-card" id="kbRow">
+        <span class="tile t-books">📚</span>
+        <span><h3>${t('kbTitle')}</h3><p>${t('kbSub')}</p></span>
+        <span class="badge" style="margin:0 0 0 auto">${t('badgeLive')}</span></button>` : ''}
+    ${(!q || ('deep research ' + t('researchTitle')).toLowerCase().includes(q)) ? `<button class="row-card" id="researchRow">
+        <span class="tile t-agents">🔬</span>
+        <span><h3>${t('researchTitle')}</h3><p>${t('researchSub')}</p></span>
+        <span class="badge" style="margin:0 0 0 auto">${t('badgeLive')}</span></button>` : ''}
+    ${(!q || ('my memory ' + t('memoryTitle')).toLowerCase().includes(q)) ? `<button class="row-card" id="memoryRow">
+        <span class="tile t-market">🧠</span>
+        <span><h3>${t('memoryTitle')}</h3><p>${t('memorySub')}</p></span>
+        <span class="badge" style="margin:0 0 0 auto">${t('badgeLive')}</span></button>` : ''}
     ${secs.length ? secs.map((s) => { const L = secL(s); return `<button class="row-card" data-section="${s.id}">
         <span class="tile ${TILE[s.id]}">${ICONS[s.id]}</span>
         <span><h3>${esc(s.title)}</h3><p>${esc(L.description)}</p></span>
@@ -390,6 +402,12 @@ function exploreView() {
   bindCards($app);
   const ocr = document.getElementById('onnoChatRow');
   if (ocr) ocr.onclick = () => { haptic(); openOnnoChat(); };
+  const kbRow = document.getElementById('kbRow');
+  if (kbRow) kbRow.onclick = () => { haptic(); navigate('kb'); };
+  const rsRow = document.getElementById('researchRow');
+  if (rsRow) rsRow.onclick = () => { haptic(); navigate('research'); };
+  const memRow = document.getElementById('memoryRow');
+  if (memRow) memRow.onclick = () => { haptic(); navigate('memory'); };
 }
 async function apiGet(path) {
   const headers = {};
@@ -610,6 +628,10 @@ async function openOnnoChat() {
   state.chatMessages = msgs.data.messages;
   chatView();
   loadModels();
+  // Phase 4: reflect the saved KB-chat switch on the 📚 chip.
+  apiGet('/api/me/summary').then((r) => {
+    if (r.ok && state.view === 'chat') { state.chatKb = !!r.data.settings.kbChatEnabled; chatView(); }
+  }).catch(() => {});
 }
 async function loadModels() {
   try {
@@ -664,6 +686,9 @@ function openModelSheet() {
 }
 function bubbleHtml(m) {
   let inner = '';
+  if (m.sources && m.sources.length) {
+    inner += `<div style="font-size:11.5px;opacity:.8;margin-top:6px;border-top:1px solid var(--border);padding-top:5px">${t('sourcesLabel')}: ${m.sources.map((x, i) => `[${i + 1}] ${esc(x.title)}`).join(' · ')}</div>`;
+  }
   if (m.fileId && (m.fileKind === 'image' || m.fileKind === 'generated')) {
     inner += `<img data-file-img="${m.fileId}" alt="" style="max-width:100%;border-radius:10px;display:block;margin-bottom:6px;min-height:60px;background:var(--surface2)">`;
   } else if (m.fileId && m.fileKind === 'document') {
@@ -688,6 +713,13 @@ async function openImageGenSheet() {
   document.getElementById('sheetClose').textContent = t('cancelBtn');
   const body = document.getElementById('sheetBody');
   sheetOverlay.hidden = false;
+  // Honesty rule: check the real availability BEFORE showing a form —
+  // an unverified feature is never presented as ready.
+  const st = await apiGet('/api/images/status');
+  if (!st.ok || !st.data.available) {
+    body.innerHTML = `<p class="muted" style="margin:6px 2px">${t('genImageSoon')}</p>`;
+    return;
+  }
   body.innerHTML = `
     <div class="field"><label>${t('genImageTitle')}</label>
     <input id="genPrompt" type="text" placeholder="${t('genImagePlaceholder')}" maxlength="300"></div>
@@ -784,7 +816,7 @@ async function sendOnno(text) {
   state.chatMessages = state.chatMessages.filter((m) => m !== bubble);
   if (doneData) {
     state.chatFile = null;
-    state.chatMessages.push({ role: 'assistant', content: doneData.reply || bubble.content });
+    state.chatMessages.push({ role: 'assistant', content: doneData.reply || bubble.content, sources: doneData.sources || [] });
     chatView();
     return;
   }
@@ -826,7 +858,7 @@ function chatView() {
       <div class="chat-head" style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
         <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
         <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
-        ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button><button class="chip" id="genImgBtn" style="cursor:pointer" title="${t('genImageTitle')}">🎨</button>` : ''}
+        ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button><button class="chip" id="kbChip" style="cursor:pointer" title="${t('kbTitle')}">📚 ${state.chatKb ? t('onWord') : t('offWord')}</button><button class="chip" id="genImgBtn" style="cursor:pointer" title="${t('genImageTitle')}">🎨</button>` : ''}
       </div>
       <div class="chat-scroll" id="chatScroll">
         ${msgs.length
@@ -889,6 +921,13 @@ function chatView() {
   if (chip) chip.onclick = () => { haptic('select'); openModelSheet(); };
   const genBtn = document.getElementById('genImgBtn');
   if (genBtn) genBtn.onclick = () => { haptic('select'); openImageGenSheet(); };
+  const kbChip = document.getElementById('kbChip');
+  if (kbChip) kbChip.onclick = async () => {
+    haptic('select');
+    state.chatKb = !state.chatKb;
+    await apiSend('/api/me/settings', 'PUT', { kbChatEnabled: state.chatKb });
+    chatView();
+  };
   const attachBtn = document.getElementById('attachBtn');
   const fileInput = document.getElementById('chatFileInput');
   if (attachBtn && fileInput) {
@@ -1281,7 +1320,114 @@ function bindGoto(root) {
 }
 
 /* ---------- navigation ---------- */
-const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView };
+/* ================= Phase 4 views: Knowledge Base / Memory / Research ============ */
+async function kbView() {
+  $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>📚 ${t('kbTitle')}</h2></div><p class="muted">${t('thinking')}</p>`;
+  const [docs, files] = await Promise.all([apiGet('/api/kb/documents'), apiGet('/api/files')]);
+  const kbDocs = docs.ok ? docs.data.documents : [];
+  const inKb = new Set(kbDocs.map((d) => d.fileId));
+  const addable = files.ok ? files.data.files.filter((f) => f.kind === 'document' && f.hasText && !inKb.has(f.id)) : [];
+  state.kbHits = state.kbHits || null;
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>📚 ${t('kbTitle')}</h2><span>${kbDocs.length}</span></div>
+    <p class="muted" style="margin:0 2px 12px">${t('kbIntro')}</p>
+    ${kbDocs.length ? kbDocs.map((d) => `<div class="row-card" style="cursor:default"><span class="tile t-books">📄</span><span><h3>${esc(d.title)}</h3><p>${d.chunks} ${t('kbChunks')}</p></span><button class="btn" data-kb-del="${d.id}" style="margin:0 0 0 auto;padding:8px 14px;background:#b91c1c">${t('removeBtn')}</button></div>`).join('') : emptyState(t('kbEmptyTitle'), t('kbEmptyText'))}
+    <div class="section-title"><h2>${t('kbAddTitle')}</h2></div>
+    ${addable.length ? addable.map((f) => `<button class="row-card" data-kb-add="${f.id}"><span class="tile t-books">📄</span><span><h3>${esc(f.name)}</h3><p>${t('kbAdd')}</p></span></button>`).join('') : `<p class="muted" style="margin:0 2px">${t('kbNoFiles')}</p>`}
+    <input id="kbFileInput" type="file" accept=".pdf,.txt,.md,.csv,.json" hidden>
+    <button class="btn" id="kbUpload" style="width:100%;margin-top:10px">${t('kbUploadBtn')}</button>
+    <div class="section-title"><h2>${t('kbSearchTitle')}</h2></div>
+    <div class="chat-bar"><input id="kbQuery" type="text" placeholder="${t('kbSearchPlaceholder')}"><button class="btn" id="kbSearchBtn" style="padding:12px 18px">${t('searchBtn')}</button></div>
+    <div id="kbResults">${state.kbHits ? state.kbHits.map((h) => `<div class="card" style="margin-top:10px"><h4 style="margin:0 0 4px">${esc(h.title)} · ${t('kbPart')} ${h.chunkIndex + 1}</h4><p style="margin:0;white-space:pre-wrap">${esc(h.text.slice(0, 400))}</p></div>`).join('') : ''}</div>`;
+  $app.querySelectorAll('[data-kb-del]').forEach((b) => b.onclick = async () => { await apiSend('/api/kb/documents/' + b.dataset.kbDel, 'DELETE', {}); kbView(); });
+  $app.querySelectorAll('[data-kb-add]').forEach((b) => b.onclick = async () => { const r = await apiSend('/api/kb/documents', 'POST', { fileId: Number(b.dataset.kbAdd) }); if (!r.ok) alert(et(r.data.error) || t('loadError')); kbView(); });
+  const kbInput = document.getElementById('kbFileInput');
+  document.getElementById('kbUpload').onclick = () => kbInput.click();
+  kbInput.onchange = async () => {
+    const f = kbInput.files && kbInput.files[0]; if (!f) return;
+    try {
+      const fd = new FormData(); fd.append('file', f); if (tg) fd.append('initData', tg.initData);
+      const headers = {}; if (tg) headers['x-init-data'] = tg.initData; if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+      const r = await fetch('/api/files', { method: 'POST', headers, body: fd });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'upload failed');
+      const add = await apiSend('/api/kb/documents', 'POST', { fileId: d.file.id });
+      if (!add.ok) alert(et(add.data.error) || t('loadError'));
+    } catch (e) { alert(t('attachFailed')); }
+    kbView();
+  };
+  document.getElementById('kbSearchBtn').onclick = async () => {
+    const q = document.getElementById('kbQuery').value.trim(); if (!q) return;
+    const r = await apiSend('/api/kb/search', 'POST', { query: q });
+    state.kbHits = r.ok ? r.data.hits : [];
+    kbView();
+  };
+}
+
+async function memoryView() {
+  $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>🧠 ${t('memoryTitle')}</h2></div><p class="muted">${t('thinking')}</p>`;
+  const [mem, sum] = await Promise.all([apiGet('/api/memories'), apiGet('/api/me/summary')]);
+  const memories = mem.ok ? mem.data.memories : [];
+  const enabled = sum.ok ? !!sum.data.settings.memoryEnabled : true;
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>🧠 ${t('memoryTitle')}</h2><span>${memories.length}</span></div>
+    <p class="muted" style="margin:0 2px 12px">${t('memoryIntro')}</p>
+    <div class="row-card" style="cursor:default"><span><h3>${t('memoryToggle')}</h3><p>${enabled ? t('onWord') : t('offWord')}</p></span><button class="btn" id="memToggle" style="margin:0 0 0 auto;padding:8px 16px">${enabled ? t('turnOff') : t('turnOn')}</button></div>
+    ${memories.length ? memories.map((m) => `<div class="row-card" style="cursor:default"><span><h3 style="font-weight:500">${esc(m.content)}</h3><p>${esc(String(m.created_at).slice(0, 10))}</p></span><button class="btn" data-mem-del="${m.id}" style="margin:0 0 0 auto;padding:8px 14px;background:#b91c1c">${t('removeBtn')}</button></div>`).join('') : emptyState(t('memoryEmptyTitle'), t('memoryEmptyText'))}
+    <div class="section-title"><h2>${t('memoryAddTitle')}</h2></div>
+    <div class="chat-bar"><input id="memInput" type="text" maxlength="500" placeholder="${t('memoryPlaceholder')}"><button class="btn" id="memAdd" style="padding:12px 18px">${t('saveBtn')}</button></div>
+    <p class="form-msg" id="memMsg"></p>`;
+  document.getElementById('memToggle').onclick = async () => { await apiSend('/api/me/settings', 'PUT', { memoryEnabled: !enabled }); memoryView(); };
+  $app.querySelectorAll('[data-mem-del]').forEach((b) => b.onclick = async () => { await apiSend('/api/memories/' + b.dataset.memDel, 'DELETE', {}); memoryView(); });
+  document.getElementById('memAdd').onclick = async () => {
+    const v = document.getElementById('memInput').value.trim(); if (!v) return;
+    const r = await apiSend('/api/memories', 'POST', { content: v });
+    if (!r.ok) { const m = document.getElementById('memMsg'); m.textContent = et(r.data.error) || t('loadError'); m.className = 'form-msg err'; return; }
+    memoryView();
+  };
+}
+
+async function researchView() {
+  const [jobs, st] = await Promise.all([apiGet('/api/research'), apiGet('/api/search/status')]);
+  const list = jobs.ok ? jobs.data.jobs : [];
+  const webReady = st.ok && st.data.configured;
+  state.researchMode = state.researchMode || 'kb';
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>🔬 ${t('researchTitle')}</h2></div>
+    <p class="muted" style="margin:0 2px 12px">${t('researchIntro')}</p>
+    <div style="display:flex;gap:8px;margin-bottom:10px">
+      <button class="chip" id="rsModeKb" style="cursor:pointer;${state.researchMode === 'kb' ? 'background:var(--accent);color:#fff' : ''}">📚 ${t('researchKbMode')}</button>
+      <button class="chip" id="rsModeWeb" style="cursor:pointer;${state.researchMode === 'web' ? 'background:var(--accent);color:#fff' : ''}">🌐 ${t('researchWebMode')}</button>
+    </div>
+    ${state.researchMode === 'web' && !webReady ? `<p class="form-msg err" style="margin:0 2px 10px">${t('researchWebSoon')}</p>` : ''}
+    <div class="field"><label>${t('researchQuestion')}</label><input id="rsQuestion" type="text" maxlength="500" placeholder="${t('researchPlaceholder')}"></div>
+    <button class="btn" id="rsGo" style="width:100%">${t('researchGo')}</button>
+    <p class="form-msg" id="rsMsg"></p>
+    <div class="section-title"><h2>${t('researchHistory')}</h2></div>
+    ${list.length ? list.map((j) => `<div class="card" style="margin-top:10px">
+      <h4 style="margin:0 0 4px">${esc(j.question)}</h4>
+      <p class="muted" style="margin:0 0 6px">${j.mode === 'web' ? '🌐' : '📚'} · ${j.status === 'done' ? '✅' : j.status === 'error' ? '❌' : '⏳'} ${esc(String(j.createdAt).slice(0, 16).replace('T', ' '))}</p>
+      ${j.status === 'error' ? `<p class="form-msg err" style="margin:0">${esc(j.error || '')}</p>` : ''}
+      ${j.status === 'done' && j.report ? `<div style="white-space:pre-wrap">${esc(j.report)}</div>${j.sources && j.sources.length ? `<p class="muted" style="margin:8px 0 0">${t('sourcesLabel')}: ${j.sources.map((x, i) => `[${i + 1}] ${esc(x.title)}`).join(' · ')}</p>` : ''}` : ''}
+      ${(j.status === 'queued' || j.status === 'running') ? `<p class="muted" style="margin:0">${t('researchRunning')}</p>` : ''}
+    </div>`).join('') : emptyState(t('researchEmptyTitle'), t('researchEmptyText'))}`;
+  document.getElementById('rsModeKb').onclick = () => { state.researchMode = 'kb'; researchView(); };
+  document.getElementById('rsModeWeb').onclick = () => { state.researchMode = 'web'; researchView(); };
+  document.getElementById('rsGo').onclick = async () => {
+    const q = document.getElementById('rsQuestion').value.trim();
+    const msg = document.getElementById('rsMsg');
+    if (q.length < 3) return;
+    const r = await apiSend('/api/research', 'POST', { question: q, mode: state.researchMode });
+    if (!r.ok) { msg.textContent = et(r.data.error) || t('loadError'); msg.className = 'form-msg err'; return; }
+    researchView();
+  };
+  if (list.some((j) => j.status === 'queued' || j.status === 'running')) {
+    clearTimeout(state.researchTimer);
+    state.researchTimer = setTimeout(() => { if (state.view === 'research') researchView(); }, 4000);
+  }
+}
+
+const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView, kb: kbView, memory: memoryView, research: researchView };
 const AUTH_VIEWS = { register: () => registerView(), login: () => loginView(), forgot: () => forgotView() };
 function navigate(view) {
   state.view = view; state.detail = null;

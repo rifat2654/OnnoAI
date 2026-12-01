@@ -300,9 +300,9 @@ describe('Program fix — user_settings language CHECK (hi/ar)', () => {
     const A = await bearerFor(920041, 'p2-lang@test.dev');
     const uid = userRowId(920041);
     void A;
-    saveSettings(dbRef, uid, { theme: 'auto', notifications: true, language: 'hi', responseLanguage: 'auto' });
+    saveSettings(dbRef, uid, { theme: 'auto', notifications: true, language: 'hi', responseLanguage: 'auto', kbChatEnabled: false, memoryEnabled: true });
     expect(getSettings(dbRef, uid).language).toBe('hi');
-    saveSettings(dbRef, uid, { theme: 'auto', notifications: true, language: 'ar', responseLanguage: 'auto' });
+    saveSettings(dbRef, uid, { theme: 'auto', notifications: true, language: 'ar', responseLanguage: 'auto', kbChatEnabled: false, memoryEnabled: true });
     expect(getSettings(dbRef, uid).language).toBe('ar');
   });
 
@@ -327,7 +327,7 @@ describe('Program fix — user_settings language CHECK (hi/ar)', () => {
     const row = db2.prepare('SELECT * FROM user_settings WHERE user_id = 1').get() as any;
     expect(row.language).toBe('bn'); // row preserved
     const { saveSettings, getSettings } = await import('../accountInfo.js');
-    saveSettings(db2, 1, { theme: 'auto', notifications: true, language: 'hi', responseLanguage: 'auto' });
+    saveSettings(db2, 1, { theme: 'auto', notifications: true, language: 'hi', responseLanguage: 'auto', kbChatEnabled: false, memoryEnabled: true });
     expect(getSettings(db2, 1).language).toBe('hi'); // now accepted
     db2.close();
     rmSync(dir, { recursive: true, force: true });

@@ -248,7 +248,7 @@ export function migrate(db: Db): void {
     user_id INTEGER REFERENCES users(id),
     agent_id INTEGER REFERENCES agents(id),
     conversation_id INTEGER REFERENCES agent_conversations(id),
-    task_type TEXT NOT NULL DEFAULT 'chat' CHECK (task_type IN ('chat','summarization','owner_test','image_generation')),
+    task_type TEXT NOT NULL DEFAULT 'chat' CHECK (task_type IN ('chat','summarization','owner_test','image_generation','research')),
     status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress','ok','error','cancelled')),
     final_provider TEXT,
     final_model TEXT,
@@ -409,9 +409,9 @@ export function migrate(db: Db): void {
   // (attempts link by request_id text), so the rebuild is safe.
   const auRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ai_usage'")
     .get() as { sql: string } | undefined;
-  if (auRow?.sql && /task_type[^,]*CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i.test(auRow.sql) && !auRow.sql.includes('image_generation')) {
+  if (auRow?.sql && /task_type[^,]*CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i.test(auRow.sql) && !auRow.sql.includes('research')) {
     const newSql = auRow.sql
-      .replace(/CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i, "CHECK (task_type IN ('chat','summarization','owner_test','image_generation'))")
+      .replace(/CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i, "CHECK (task_type IN ('chat','summarization','owner_test','image_generation','research'))")
       .replace(/CREATE TABLE\s+(IF NOT EXISTS\s+)?"?ai_usage"?/i, 'CREATE TABLE ai_usage_new');
     const cols = (db.prepare('PRAGMA table_info(ai_usage)').all() as unknown as Array<{ name: string }>)
       .map((c) => c.name).join(', ');
@@ -447,6 +447,55 @@ export function migrate(db: Db): void {
   const fmcols = db.prepare('PRAGMA table_info(agent_messages)').all() as unknown as Array<{ name: string }>;
   if (!fmcols.some((c) => c.name === 'file_id')) {
     db.exec('ALTER TABLE agent_messages ADD COLUMN file_id INTEGER');
+  }
+  /* ---- Phase 4: Knowledge Base, Memory Engine, Research ---- */
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS kb_documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    file_id INTEGER NOT NULL REFERENCES files(id),
+    title TEXT NOT NULL,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_id, file_id)
+  );
+  CREATE TABLE IF NOT EXISTS kb_chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kb_document_id INTEGER NOT NULL REFERENCES kb_documents(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    chunk_index INTEGER NOT NULL,
+    text TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_kb_chunks_user ON kb_chunks(user_id, kb_document_id);
+  CREATE TABLE IF NOT EXISTS user_memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    content TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user','chat')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_memories_user ON user_memories(user_id, id);
+  CREATE TABLE IF NOT EXISTS research_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    question TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'kb' CHECK (mode IN ('kb','web')),
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','error')),
+    report_text TEXT,
+    sources_json TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    completed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_research_user ON research_jobs(user_id, id);
+  `);
+  const p4cols = db.prepare('PRAGMA table_info(user_settings)').all() as unknown as Array<{ name: string }>;
+  if (!p4cols.some((c) => c.name === 'kb_chat_enabled')) {
+    db.exec('ALTER TABLE user_settings ADD COLUMN kb_chat_enabled INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!p4cols.some((c) => c.name === 'memory_enabled')) {
+    db.exec('ALTER TABLE user_settings ADD COLUMN memory_enabled INTEGER NOT NULL DEFAULT 1');
   }
   seedSystemAgent(db);
 }

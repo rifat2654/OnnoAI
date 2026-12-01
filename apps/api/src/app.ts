@@ -23,6 +23,10 @@ import {
 import { aiConfigured, geminiKeyCount, discoverModels, getGeminiKeys, generateImage, type Attempt, type ChatAttachment } from './chatProvider.js';
 import { createFile, getFile, listFiles, deleteFileRecord, getConfigValue, setConfigValue } from './db.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
+import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
+import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
+import { searchStatus, webSearch } from './search.js';
+import { createResearchJob, getResearchJob, listResearchJobs, runResearchJob } from './research.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
@@ -389,6 +393,8 @@ export function createApp(db: Db) {
       notifications: typeof req.body?.notifications === 'boolean' ? req.body.notifications : cur.notifications,
       language: ['en', 'bn', 'hi', 'ar'].includes(req.body?.language) ? req.body.language : cur.language,
       responseLanguage: ['auto', 'bn', 'en'].includes(req.body?.responseLanguage) ? req.body.responseLanguage : cur.responseLanguage,
+      kbChatEnabled: typeof req.body?.kbChatEnabled === 'boolean' ? req.body.kbChatEnabled : cur.kbChatEnabled,
+      memoryEnabled: typeof req.body?.memoryEnabled === 'boolean' ? req.body.memoryEnabled : cur.memoryEnabled,
     };
     return res.json({ settings: saveSettings(db, u.id, next) });
   });
@@ -942,8 +948,9 @@ export function createApp(db: Db) {
     const attached = Number.isInteger(req.body?.fileId) ? resolveChatAttachment(u.id, Number(req.body.fileId), message) : null;
     let result: Awaited<ReturnType<typeof engineComplete>>;
     try {
+      const agentAug = augmentChatPrompt(u.id, a.system_prompt + languageRule(db, u.id), message);
       result = await engineComplete(db, {
-        systemPrompt: a.system_prompt + languageRule(db, u.id), history,
+        systemPrompt: agentAug.systemPrompt, history,
         message: attached?.modelMessage ?? message, attachments: attached?.attachments,
         agentModel: agentRoute.model,
       });
@@ -1011,6 +1018,23 @@ export function createApp(db: Db) {
    * User files (images for vision, documents for context, audio) live on
    * disk under uploads/userfiles with a `files` row as the record.
    * Extraction is real (unpdf / UTF-8) or honestly absent. */
+  /** Phase 4: append the user's saved memories (when Memory is on) and
+   *  Knowledge Base excerpts (when KB chat is on) to a chat system prompt.
+   *  Returns the KB hits used so the reply can cite real sources. */
+  function augmentChatPrompt(userId: number, basePrompt: string, message: string): { systemPrompt: string; kbHits: KbHit[] } {
+    let systemPrompt = basePrompt;
+    let kbHits: KbHit[] = [];
+    try {
+      const st = getSettings(db, userId);
+      if (st.memoryEnabled) systemPrompt += memoryContextBlock(db, userId);
+      if (st.kbChatEnabled) {
+        kbHits = retrieveKb(db, userId, message, 4);
+        systemPrompt += kbContextBlock(kbHits);
+      }
+    } catch { /* augmentation must never break a chat send */ }
+    return { systemPrompt, kbHits };
+  }
+
   const publicFile = (f: ReturnType<typeof createFile>) => ({
     id: f.id, kind: f.kind, name: f.original_name, mime: f.mime, size: f.size,
     hasText: !!f.extracted_text, createdAt: f.created_at, url: `/api/files/${f.id}`,
@@ -1287,6 +1311,121 @@ export function createApp(db: Db) {
     });
   });
 
+  /* ================= Phase 4: Knowledge Base, Memory, Search, Research ============ */
+
+  app.get('/api/kb/documents', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({
+      documents: listKbDocuments(db, u.id).map((d) => ({ id: d.id, fileId: d.file_id, title: d.title, chunks: d.chunk_count, createdAt: d.created_at })),
+    });
+  });
+
+  app.post('/api/kb/documents', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const file = getFile(db, u.id, Number(req.body?.fileId));
+    if (!file) return res.status(404).json({ error: 'File not found.' });
+    try {
+      const doc = ingestDocument(db, u.id, file);
+      return res.status(201).json({ document: { id: doc.id, fileId: doc.file_id, title: doc.title, chunks: doc.chunk_count } });
+    } catch (e: any) {
+      return res.status(400).json({ error: String(e?.message ?? 'Could not add this document.') });
+    }
+  });
+
+  app.delete('/api/kb/documents/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!removeKbDocument(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Document not found.' });
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/kb/search', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const query = String(req.body?.query ?? '').trim();
+    if (!query) return res.status(400).json({ error: 'Write a search query.' });
+    return res.json({ hits: retrieveKb(db, u.id, query, 6) });
+  });
+
+  app.get('/api/memories', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ memories: listMemories(db, u.id) });
+  });
+
+  app.post('/api/memories', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    try {
+      return res.status(201).json({ memory: addMemory(db, u.id, String(req.body?.content ?? '')) });
+    } catch (e: any) {
+      return res.status(400).json({ error: String(e?.message ?? 'Could not save this memory.') });
+    }
+  });
+
+  app.delete('/api/memories/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!deleteMemory(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Memory not found.' });
+    return res.json({ ok: true });
+  });
+
+  app.get('/api/search/status', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json(searchStatus());
+  });
+
+  app.post('/api/search', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const query = String(req.body?.query ?? '').trim();
+    if (!query) return res.status(400).json({ error: 'Write a search query.' });
+    try {
+      const out = await webSearch(query, 8);
+      return res.json(out);
+    } catch (e: any) {
+      if (e?.code === 'SEARCH_NOT_CONFIGURED') {
+        return res.status(501).json({ error: 'Web search is not configured on the server yet.', code: 'SEARCH_NOT_CONFIGURED' });
+      }
+      return res.status(502).json({ error: 'The search provider could not answer just now.' });
+    }
+  });
+
+  const publicJob = (j: ReturnType<typeof getResearchJob>) => j && ({
+    id: j.id, question: j.question, mode: j.mode, status: j.status,
+    report: j.report_text, sources: j.sources_json ? JSON.parse(j.sources_json) : [],
+    error: j.error, createdAt: j.created_at, completedAt: j.completed_at,
+  });
+
+  app.post('/api/research', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const question = String(req.body?.question ?? '').trim();
+    const mode = req.body?.mode === 'web' ? 'web' : 'kb';
+    if (question.length < 3) return res.status(400).json({ error: 'Write a research question.' });
+    const job = createResearchJob(db, u.id, question, mode);
+    const lang = getSettings(db, u.id).responseLanguage;
+    void runResearchJob(db, job.id, lang).catch(() => { /* failures land on the job row */ });
+    return res.status(201).json({ job: publicJob(getResearchJob(db, job.id)) });
+  });
+
+  app.get('/api/research', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ jobs: listResearchJobs(db, u.id).map(publicJob) });
+  });
+
+  app.get('/api/research/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const job = getResearchJob(db, Number(req.params.id));
+    if (!job || job.user_id !== u.id) return res.status(404).json({ error: 'Research job not found.' });
+    return res.json({ job: publicJob(job) });
+  });
+
   app.post('/api/chat/conversations', (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
@@ -1399,10 +1538,14 @@ export function createApp(db: Db) {
         };
       },
     });
-    const ctx = buildContext(db, {
+    const baseCtx = buildContext(db, {
       userId: u.id, agentId: agent.id, conversationId,
       systemPrompt: agent.system_prompt + languageRule(db, u.id),
     });
+    // Phase 4: the user's memories + Knowledge Base ride in the prompt.
+    const aug = augmentChatPrompt(u.id, baseCtx.systemPrompt, message);
+    const ctx = { ...baseCtx, systemPrompt: aug.systemPrompt };
+    const sources = aug.kbHits.map((h) => ({ title: h.title, fileId: h.fileId, chunkIndex: h.chunkIndex }));
     const chosenModel = route.model;
     // Phase 3: an attached file changes what the MODEL sees (image bytes
     // or document text), never what the user typed — the stored user
@@ -1448,7 +1591,7 @@ export function createApp(db: Db) {
         });
         sendEvent('done', {
           reply: result.text, messageId: fin.assistantMessageId, conversationId,
-          model: result.model, usage: getUsageSummary(db, u.id).quota,
+          model: result.model, usage: getUsageSummary(db, u.id).quota, sources,
         });
       } catch (e) {
         const ae = e instanceof AiError ? e : null;
@@ -1481,7 +1624,7 @@ export function createApp(db: Db) {
       });
       res.json({
         reply: result.text, messageId: fin.assistantMessageId, conversationId,
-        model: result.model, usage: getUsageSummary(db, u.id).quota,
+        model: result.model, usage: getUsageSummary(db, u.id).quota, sources,
       });
     } catch (e) {
       const ae = e instanceof AiError ? e : null;

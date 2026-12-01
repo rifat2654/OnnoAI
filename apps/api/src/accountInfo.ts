@@ -17,25 +17,32 @@ export interface UserSettings {
   /** Independent AI response language (§C1 #6): 'auto' mirrors the
    *  language of the user's message; 'bn'/'en' force one. */
   responseLanguage: ResponseLanguage;
+  /** Phase 4: use the personal Knowledge Base in Onno Chat. */
+  kbChatEnabled: boolean;
+  /** Phase 4: Memory Engine master switch (saved memories feed chats). */
+  memoryEnabled: boolean;
 }
 
 export function getSettings(db: Db, userId: number): UserSettings {
-  const row = db.prepare('SELECT theme, notifications, language, response_language FROM user_settings WHERE user_id = ?')
-    .get(userId) as { theme: string; notifications: number; language: string; response_language?: string } | undefined;
-  if (!row) return { theme: 'auto', notifications: true, language: 'en', responseLanguage: 'auto' };
+  const row = db.prepare('SELECT theme, notifications, language, response_language, kb_chat_enabled, memory_enabled FROM user_settings WHERE user_id = ?')
+    .get(userId) as { theme: string; notifications: number; language: string; response_language?: string; kb_chat_enabled?: number; memory_enabled?: number } | undefined;
+  if (!row) return { theme: 'auto', notifications: true, language: 'en', responseLanguage: 'auto', kbChatEnabled: false, memoryEnabled: true };
   return {
     theme: (['auto', 'dark', 'light'].includes(row.theme) ? row.theme : 'auto') as UserSettings['theme'],
     notifications: !!row.notifications,
     language: (['bn', 'hi', 'ar'].includes(row.language) ? row.language : 'en') as AppLanguage,
     responseLanguage: (['bn', 'en'].includes(row.response_language ?? '') ? row.response_language : 'auto') as ResponseLanguage,
+    kbChatEnabled: !!row.kb_chat_enabled,
+    memoryEnabled: row.memory_enabled == null ? true : !!row.memory_enabled,
   };
 }
 
 export function saveSettings(db: Db, userId: number, s: UserSettings): UserSettings {
-  db.prepare(`INSERT INTO user_settings (user_id, theme, notifications, language, response_language) VALUES (?, ?, ?, ?, ?)
+  db.prepare(`INSERT INTO user_settings (user_id, theme, notifications, language, response_language, kb_chat_enabled, memory_enabled) VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET theme = excluded.theme, notifications = excluded.notifications,
-    language = excluded.language, response_language = excluded.response_language, updated_at = datetime('now')`)
-    .run(userId, s.theme, s.notifications ? 1 : 0, s.language, s.responseLanguage);
+    language = excluded.language, response_language = excluded.response_language,
+    kb_chat_enabled = excluded.kb_chat_enabled, memory_enabled = excluded.memory_enabled, updated_at = datetime('now')`)
+    .run(userId, s.theme, s.notifications ? 1 : 0, s.language, s.responseLanguage, s.kbChatEnabled ? 1 : 0, s.memoryEnabled ? 1 : 0);
   return getSettings(db, userId);
 }
 
