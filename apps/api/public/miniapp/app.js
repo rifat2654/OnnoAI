@@ -100,9 +100,9 @@ function displayName() {
   return (u && u.first_name) || t('friend');
 }
 function avatarHtml(cls) {
-  if (state.avatarUrl) return `<img class="avatar ${cls || ''}" src="${esc(state.avatarUrl)}" alt="">`;
+  if (state.avatarUrl) return `<img class="avatar ${cls || ''}" src="${esc(state.avatarUrl)}" alt="" loading="lazy" decoding="async">`;
   const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
-  if (u && u.photo_url) return `<img class="avatar ${cls || ''}" src="${esc(u.photo_url)}" alt="">`;
+  if (u && u.photo_url) return `<img class="avatar ${cls || ''}" src="${esc(u.photo_url)}" alt="" loading="lazy" decoding="async">`;
   const initials = (displayName().trim()[0] || 'O').toUpperCase();
   return `<div class="avatar avatar-fallback ${cls || ''}" aria-hidden="true">${esc(initials)}</div>`;
 }
@@ -155,7 +155,7 @@ function shopView() {
     <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:14px">${cats.map((c) => `<button data-cat="${esc(c)}" class="chip" style="cursor:pointer;${state.shopCategory === c ? 'background:var(--grad);color:#fff;border-color:transparent' : ''}">${esc(catLabel(c))}</button>`).join('')}</div>
     ${items.length ? `<div class="grid">${items.map((p) => `
       <button class="card" data-product="${p.id}" style="padding:0;overflow:hidden;text-align:left">
-        ${p.hasCover ? `<img src="${esc(p.coverUrl)}" alt="" style="width:100%;height:110px;object-fit:cover;display:block">` : `<span class="tile ${TILE[section]}" style="width:100%;height:110px;border-radius:0;margin:0">${ICONS[section]}</span>`}
+        ${p.hasCover ? `<img src="${esc(p.coverUrl)}" alt="" loading="lazy" decoding="async" style="width:100%;height:110px;object-fit:cover;display:block">` : `<span class="tile ${TILE[section]}" style="width:100%;height:110px;border-radius:0;margin:0">${ICONS[section]}</span>`}
         <span style="display:block;padding:12px 13px 13px"><h3>${esc(p.title)}</h3>
         <p style="min-height:30px">${esc(p.category)} • ${esc(p.description.slice(0, 60))}${p.description.length > 60 ? '…' : ''}</p>
         <span style="display:block;margin-top:8px">${priceText(p)}</span></span></button>`).join('')}</div>`
@@ -179,7 +179,7 @@ async function productView(id) {
     : `<button class="btn" id="buyBtn" style="width:100%">${t('buyNow')} — ৳${p.effectivePriceTaka}</button>
        <p style="text-align:center;color:var(--muted);font-size:12.5px;margin-top:10px">${t('paymentsNote')}</p>`;
   $app.innerHTML = `
-    ${p.hasCover ? `<img src="${esc(p.coverUrl)}" alt="" style="width:100%;height:210px;object-fit:cover;border-radius:20px;border:1px solid var(--border)">` : ''}
+    ${p.hasCover ? `<img src="${esc(p.coverUrl)}" alt="" decoding="async" style="width:100%;height:210px;object-fit:cover;border-radius:20px;border:1px solid var(--border)">` : ''}
     <div class="detail-hero" style="padding-top:16px"><span class="badge">${esc(p.category).toUpperCase()}</span>
       <h1 style="margin-top:8px">${esc(p.title)}</h1>
       <p>${esc(p.description || '')}</p>
@@ -579,18 +579,30 @@ function chatView() {
   const a = state.chatAgent;
   const msgs = state.chatMessages || [];
   $app.innerHTML = `
-    <div style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
-      <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
-      <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
-    </div>
-    ${msgs.length
-      ? `<div class="chat-list">${msgs.map((m) => `<div class="bubble ${m.role === 'user' ? 'me' : 'them'}">${esc(m.content)}</div>`).join('')}</div>`
-      : emptyState(t('chatEmptyTitle'), t('chatEmptyText'))}
-    ${state.aiConfigured
-      ? `<div class="chat-bar"><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off"><button class="btn" id="chatSend" style="padding:12px 18px">${t('sendBtn')}</button></div>
-         <p class="form-msg" id="chatMsg"></p>`
-      : `<div class="state" style="padding:16px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}`;
-  window.scrollTo({ top: document.body.scrollHeight });
+    <div class="chat-wrap">
+      <div class="chat-head" style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
+        <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
+        <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
+      </div>
+      <div class="chat-scroll" id="chatScroll">
+        ${msgs.length
+          ? `<div class="chat-list">${msgs.map((m) => `<div class="bubble ${m.role === 'user' ? 'me' : 'them'}">${esc(m.content)}</div>`).join('')}</div>`
+          : emptyState(t('chatEmptyTitle'), t('chatEmptyText'))}
+      </div>
+      <div class="chat-dock">
+        ${state.aiConfigured
+          ? `<div class="chat-bar"><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off"><button class="btn" id="chatSend" style="padding:12px 18px">${t('sendBtn')}</button></div>
+             <p class="form-msg" id="chatMsg"></p>`
+          : `<div class="state" style="padding:16px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}
+      </div>
+    </div>`;
+  state.chatNearBottom = true;
+  scrollChatBottom();
+  const scEl = document.getElementById('chatScroll');
+  if (scEl) scEl.addEventListener('scroll', () => {
+    state.chatNearBottom = scEl.scrollHeight - scEl.scrollTop - scEl.clientHeight < 140;
+    markScrolling();
+  }, { passive: true });
   if (state.chatNotice) {
     const n = document.getElementById('chatMsg');
     if (n) { n.textContent = state.chatNotice.text; n.className = 'form-msg ' + (state.chatNotice.kind || ''); }
@@ -619,7 +631,10 @@ function chatView() {
   const sendBtn = document.getElementById('chatSend');
   if (sendBtn) sendBtn.onclick = send;
   const input = document.getElementById('chatInput');
-  if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+  if (input) {
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+    input.addEventListener('focus', () => setTimeout(scrollChatBottom, 80));
+  }
 }
 
 function accountView() {
@@ -1001,14 +1016,28 @@ function setHeaderHidden(h) {
   headerHidden = h;
   document.body.classList.toggle('header-hidden', h);
 }
+let lastP = -1;
+let scrolledOn = false;
 function paintProgress() {
   const max = document.documentElement.scrollHeight - window.innerHeight;
   const p = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
-  progressEl.style.transform = 'scaleX(' + p + ')';
-  document.body.classList.toggle('scrolled', window.scrollY > 8);
+  if (Math.abs(p - lastP) > 0.0008) { lastP = p; progressEl.style.transform = 'scaleX(' + p + ')'; }
+  const on = window.scrollY > 8;
+  if (on !== scrolledOn) { scrolledOn = on; document.body.classList.toggle('scrolled', on); }
+}
+/* While the user is actively scrolling, decorative animations pause
+   (CSS: body.scrolling …) so the compositor spends its budget on the
+   scroll itself; they resume ~160ms after the last scroll frame. */
+let scrollingNow = false;
+let scrollIdleTimer = 0;
+function markScrolling() {
+  if (!scrollingNow) { scrollingNow = true; document.body.classList.add('scrolling'); }
+  clearTimeout(scrollIdleTimer);
+  scrollIdleTimer = setTimeout(() => { scrollingNow = false; document.body.classList.remove('scrolling'); }, 160);
 }
 function handleScroll() {
   scrollRaf = 0;
+  markScrolling();
   const y = window.scrollY || 0;
   const dy = y - lastY;
   lastY = y;
@@ -1039,6 +1068,32 @@ function applyTelegramInset() {
 }
 applyTelegramInset();
 if (tg && tg.onEvent) { tg.onEvent('contentSafeAreaChanged', applyTelegramInset); tg.onEvent('safeAreaChanged', applyTelegramInset); }
+/* Visible viewport height → --vvh. The chat column (composer docking)
+   sizes itself from this, so the composer sits directly above the
+   keyboard while it is open and docks above the bottom navigation when
+   it closes. visualViewport is the reliable keyboard signal in Android
+   WebViews; Telegram's viewportChanged and window resize back it up.
+   No hardcoded screen heights anywhere. */
+function scrollChatBottom() {
+  const sc = document.getElementById('chatScroll');
+  if (sc) sc.scrollTop = sc.scrollHeight;
+}
+let vvRaf = 0;
+function syncViewportHeight() {
+  vvRaf = 0;
+  const vv = window.visualViewport;
+  const h = Math.round(vv ? vv.height : window.innerHeight);
+  document.documentElement.style.setProperty('--vvh', h + 'px');
+  if (state.view === 'chat' && state.chatNearBottom !== false) scrollChatBottom();
+}
+function queueViewportSync() { if (!vvRaf) vvRaf = requestAnimationFrame(syncViewportHeight); }
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', queueViewportSync);
+  window.visualViewport.addEventListener('scroll', queueViewportSync);
+}
+window.addEventListener('resize', queueViewportSync);
+if (tg && tg.onEvent) tg.onEvent('viewportChanged', queueViewportSync);
+syncViewportHeight();
 /* View context: toggles the chat-only ⋮ button. Runs on view CHANGES
    only for scroll state — ordinary re-renders (typing in a search box,
    chat updates) must never reset the header mid-scroll. */
