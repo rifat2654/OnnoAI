@@ -13,7 +13,7 @@ import {
   getUser, registerUser, countUsers,
   createProduct, updateProduct, getProduct, setProductStatus, setProductFiles, deleteProduct, listProducts,
   createAgent, updateAgent, getAgent, setAgentStatus, deleteAgent, listAgents, listAgentsByOwner, canAccessAgent, createWebUser,
-  createUserAgent, countAgentsByOwner, setAgentPublication, listPendingSubmissions, MAX_USER_AGENTS, type AgentInput, type User,
+  createUserAgent, countAgentsByOwner, setAgentPublication, listPendingSubmissions, MAX_USER_AGENTS, type AgentInput, type User, countUserActivity, settingsAreDefault,
   addAgentMessage, listAgentMessages, countAgentMessages, clearAgentMessages,
   createConversation, getConversation, listConversations, ensureActiveConversation, listConversationMessages, deleteConversation,
   setAiModelEnabled, setAiDefaultModel,
@@ -369,12 +369,63 @@ export function createApp(db: Db) {
     if (!tg || !Number.isFinite(tg.id)) return res.status(401).json({ error: 'Telegram identity could not be verified.' });
     const existing = getUser(db, tg.id);
     if (existing && existing.id !== me.id) {
-      return res.status(409).json({ error: 'This Telegram account already belongs to another ONNO AI account. Please contact support instead of linking.' });
+      // Post-launch P1: opening the bot/Mini App auto-creates a users
+      // row for every Telegram visitor. If that row is an untouched
+      // SHELL — no email account, zero activity in every data table,
+      // default settings only — it holds nothing that can be lost, so
+      // linking resolves it: the shell is removed and the identity
+      // attaches to THIS account. A row with ANY real data keeps the
+      // hard 409: accounts are never merged.
+      const shell = !getAccountByUserId(db, existing.id)
+        && countUserActivity(db, existing.id) === 0
+        && settingsAreDefault(db, existing.id);
+      if (!shell) {
+        return res.status(409).json({ error: 'This Telegram account already belongs to another ONNO AI account. Please contact support instead of linking.' });
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare('DELETE FROM user_settings WHERE user_id = ?').run(existing.id);
+        db.prepare('DELETE FROM users WHERE id = ?').run(existing.id);
+        db.prepare("UPDATE users SET telegram_id = ?, username = COALESCE(?, username), updated_at = datetime('now') WHERE id = ?")
+          .run(tg.id, tg.username ?? null, me.id);
+        db.exec('COMMIT');
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch { /* noop */ }
+        throw e;
+      }
+      const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(me.id) as unknown as User;
+      return res.json({ ok: true, user: updated, resolvedShell: true });
     }
     db.prepare("UPDATE users SET telegram_id = ?, username = COALESCE(?, username), updated_at = datetime('now') WHERE id = ?")
       .run(tg.id, tg.username ?? null, me.id);
     const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(me.id) as unknown as User;
     return res.json({ ok: true, user: updated });
+  });
+
+  /** Post-launch P1: can the signed-in (email session) account link the
+   *  Telegram identity behind this request? Read-only; mirrors the
+   *  link-telegram rules so the UI never offers a link that will fail. */
+  app.post('/api/auth/link-status', (req, res) => {
+    const token = (req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
+    const acc = token ? getSessionAccount(db, token) : undefined;
+    if (!acc) return res.status(401).json({ error: 'Log in with your email account first.' });
+    const me = db.prepare('SELECT * FROM users WHERE id = ?').get(acc.user_id) as unknown as User | undefined;
+    if (!me) return res.status(404).json({ error: 'Account not found.' });
+    if (me.telegram_id != null) return res.json({ linked: true, canLink: false, reason: 'already_linked' });
+    let tgId: number | null = null;
+    if (config.allowDevAuth && req.body?.devUser) tgId = Number(req.body.devUser.id);
+    else {
+      const initData: string = req.body?.initData ?? req.header('x-init-data') ?? '';
+      const v = verifyInitData(initData, config.botToken);
+      if (v) tgId = v.id;
+    }
+    if (tgId == null || !Number.isFinite(tgId)) return res.json({ linked: false, canLink: false, reason: 'no_telegram_identity' });
+    const existing = getUser(db, tgId);
+    if (!existing || existing.id === me.id) return res.json({ linked: false, canLink: true, reason: 'available' });
+    const shell = !getAccountByUserId(db, existing.id)
+      && countUserActivity(db, existing.id) === 0
+      && settingsAreDefault(db, existing.id);
+    return res.json({ linked: false, canLink: shell, reason: shell ? 'shell_will_resolve' : 'telegram_has_account' });
   });
 
   // Fresh verification code for the signed-in Telegram user's unverified account.

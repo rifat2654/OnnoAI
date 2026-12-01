@@ -307,6 +307,30 @@ function loginView(note) {
       return formMsg(msg, t('differentTelegram'));
     state.sessionToken = data.token; localStorage.setItem('onno-session', data.token);
     state.account = data.account;
+    // Post-launch P1: a website account (no Telegram linked yet) that
+    // logs in inside the Mini App gets ONE clear offer to unify the
+    // two identities — only when the server says it is safe.
+    try {
+      const ls = await apiPost('/api/auth/link-status', { initData: tg ? tg.initData : '' });
+      if (ls.ok && ls.data.canLink) return linkPromptView();
+    } catch { /* linking is optional; never block login */ }
+    haptic(); navigate('account');
+  };
+}
+function linkPromptView() {
+  state.view = 'link';
+  authShell(`
+    <h1>${t('linkTitle')}</h1>
+    <p class="sub">${t('linkSub')}</p>
+    <p class="form-msg" id="linkMsg"></p>
+    <button class="btn" id="linkBtn" style="width:100%">${t('linkBtn')}</button>
+    <div class="link-row"><button class="link-btn" id="linkSkip">${t('linkSkip')}</button><span></span></div>`);
+  document.getElementById('linkSkip').onclick = () => navigate('account');
+  document.getElementById('linkBtn').onclick = async () => {
+    const msg = document.getElementById('linkMsg');
+    const { ok, data } = await apiPost('/api/auth/link-telegram', { initData: tg ? tg.initData : '' });
+    if (!ok) return formMsg(msg, et(data.error) || t('somethingWrong'));
+    state.account = null; // force a fresh summary under the unified identity
     haptic(); navigate('account');
   };
 }

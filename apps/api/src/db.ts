@@ -769,6 +769,42 @@ export function createWebUser(db: Db, firstName: string): User {
   return user;
 }
 
+/** Post-launch P1: how much REAL data hangs off a users row. Used by
+ *  Telegram linking to distinguish an untouched shell row (created
+ *  automatically when someone opens the bot/Mini App) from an account
+ *  with genuine history. Only a zero-activity, account-less shell may
+ *  ever be resolved during linking — anything else is a hard 409. */
+export function countUserActivity(db: Db, userId: number): number {
+  const singles: Array<[string, string]> = [
+    ['accounts', 'user_id'], ['agent_conversations', 'user_id'], ['ai_usage', 'user_id'],
+    ['agents', 'owner_user_id'], ['files', 'user_id'], ['workflows', 'user_id'],
+    ['enrollments', 'user_id'], ['studio_projects', 'user_id'], ['code_projects', 'user_id'],
+    ['user_memories', 'user_id'], ['premium_grants', 'user_id'], ['user_credits', 'user_id'],
+    ['orders', 'user_id'], ['research_jobs', 'user_id'], ['notifications', 'user_id'],
+    ['reminders', 'user_id'], ['kb_documents', 'user_id'], ['certificates', 'user_id'],
+    ['credits_ledger', 'user_id'],
+  ];
+  let total = 0;
+  for (const [table, col] of singles) {
+    const r = db.prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE ${col} = ?`).get(userId) as unknown as { c: number };
+    total += r.c;
+  }
+  const refs = db.prepare('SELECT COUNT(*) AS c FROM referrals WHERE referrer_user_id = ? OR referred_user_id = ?')
+    .get(userId, userId) as unknown as { c: number };
+  return total + refs.c;
+}
+
+/** True when the user has no settings row, or the row holds only the
+ *  built-in defaults (nothing the user actually chose). */
+export function settingsAreDefault(db: Db, userId: number): boolean {
+  const row = db.prepare('SELECT theme, notifications, language, response_language, kb_chat_enabled, memory_enabled FROM user_settings WHERE user_id = ?')
+    .get(userId) as { theme: string; notifications: number; language: string; response_language?: string | null; kb_chat_enabled?: number; memory_enabled?: number } | undefined;
+  if (!row) return true;
+  return row.theme === 'auto' && row.notifications === 1 && row.language === 'en'
+    && (row.response_language == null || row.response_language === 'auto')
+    && !row.kb_chat_enabled && (row.memory_enabled == null || row.memory_enabled === 1);
+}
+
 export function getUser(db: Db, telegramId: number): User | undefined {
   return db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(telegramId) as unknown as User | undefined;
 }
