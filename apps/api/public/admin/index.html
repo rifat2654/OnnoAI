@@ -625,9 +625,11 @@ $('visionTestBtn').addEventListener('click', async () => {
 });
 $('imageTestBtn').addEventListener('click', async () => {
   const m = $('mediaTestMsg');
-  m.textContent = 'Testing image generation — making a real call (can take up to a minute)…'; m.className = 'msg';
+  m.textContent = 'Testing image generation — making real calls (can take up to a minute)…'; m.className = 'msg';
   try {
-    const d = await api('/api/owner/ai-test-image', { method: 'POST', headers: headers(), body: '{}' });
+    // force: true = a deliberate owner re-test (e.g. right after enabling
+    // billing). Without it, an active quota cooldown blocks repeat calls.
+    const d = await api('/api/owner/ai-test-image', { method: 'POST', headers: headers(), body: JSON.stringify({ force: true }) });
     m.textContent = `✅ Image generation works with ${d.model} — it is now unlocked for users.`;
     m.className = 'msg ok';
   } catch (e) { m.textContent = '❌ ' + (e.message || 'Image generation test failed.'); m.className = 'msg err'; }

@@ -732,7 +732,7 @@ async function openImageGenSheet() {
     msg.textContent = t('thinking'); msg.className = 'form-msg';
     const { ok, data } = await apiSend('/api/images/generate', 'POST', { prompt });
     if (!ok) {
-      msg.textContent = data.code === 'IMAGE_GEN_NOT_VERIFIED' ? t('genImageSoon') : (et(data.error) || t('loadError'));
+      msg.textContent = data.code === 'IMAGE_GEN_NOT_VERIFIED' ? t('genImageSoon') : data.code === 'IMAGE_GEN_QUOTA' ? t('genImageQuota') : (et(data.error) || t('loadError'));
       msg.className = 'form-msg err';
       return;
     }

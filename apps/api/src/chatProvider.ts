@@ -87,6 +87,12 @@ export class GeminiError extends Error {
   detail: string;
   retryAfterMs?: number;
   attempts?: Attempt[];
+  /** 429 classification (image generation + general): 'quota_zero' =
+   *  the project has NO allocation for this model (limit 0 — billing
+   *  required, retrying is pointless); 'quota_daily' = the daily cap is
+   *  spent; 'rate_limit' = per-minute throttling (short wait). */
+  quotaKind?: 'quota_zero' | 'quota_daily' | 'rate_limit';
+  retryAfterSeconds?: number;
   constructor(status: number, detail: string, retryAfterMs?: number) {
     super(`Gemini error ${status}: ${detail}`);
     this.status = status;
@@ -117,6 +123,36 @@ export function classifyAiError(e: unknown): string {
  *  GeminiError with the provider's real status (e.g. 404 when the image
  *  model is restricted for this project — the caller reports that
  *  honestly; nothing here simulates an image). */
+/** Classify a Gemini 429 body. Google returns QuotaFailure violations
+ *  (quotaValue '0' means the model has NO free-tier allocation at all)
+ *  and a RetryInfo delay. Exported for tests + owner diagnostics. */
+export function classifyGeminiQuota(status: number, bodyText: string): { kind: 'quota_zero' | 'quota_daily' | 'rate_limit'; retryAfterSeconds?: number } | null {
+  if (status !== 429) return null;
+  let retryAfterSeconds: number | undefined;
+  let zero = false;
+  let daily = false;
+  try {
+    const parsed = JSON.parse(bodyText) as any;
+    const details: any[] = parsed?.error?.details ?? [];
+    for (const d of details) {
+      const type = String(d?.['@type'] ?? '');
+      if (type.includes('RetryInfo') && typeof d.retryDelay === 'string') {
+        const secs = parseFloat(d.retryDelay.replace('s', ''));
+        if (Number.isFinite(secs)) retryAfterSeconds = Math.ceil(secs);
+      }
+      if (type.includes('QuotaFailure')) {
+        for (const v of d.violations ?? []) {
+          if (String(v?.quotaValue ?? '') === '0') zero = true;
+          if (String(v?.quotaId ?? '').toLowerCase().includes('perday')) daily = true;
+        }
+      }
+    }
+  } catch { /* non-JSON body — fall through to the generic kinds */ }
+  if (zero) return { kind: 'quota_zero', retryAfterSeconds };
+  if (daily) return { kind: 'quota_daily', retryAfterSeconds };
+  return { kind: 'rate_limit', retryAfterSeconds };
+}
+
 export async function generateImage(model: string, prompt: string): Promise<{ mime: string; dataBase64: string; model: string }> {
   const keys = getGeminiKeys();
   if (!keys.length) throw new GeminiError(401, 'No Gemini API key is configured on the server.');
@@ -136,8 +172,17 @@ export async function generateImage(model: string, prompt: string): Promise<{ mi
         },
       );
       if (!res.ok) {
-        const detail = (await res.text().catch(() => '')).slice(0, 300);
-        throw new GeminiError(res.status, detail);
+        const raw = await res.text().catch(() => '');
+        const quota = classifyGeminiQuota(res.status, raw);
+        const err = new GeminiError(res.status, raw.slice(0, 300));
+        if (quota) {
+          // Quota is per-PROJECT: rotating to another key of the same
+          // project cannot help, and callers must not retry in a loop.
+          err.quotaKind = quota.kind;
+          err.retryAfterSeconds = quota.retryAfterSeconds;
+          throw err;
+        }
+        throw err;
       }
       const data = (await res.json()) as any;
       const parts = data?.candidates?.[0]?.content?.parts ?? [];

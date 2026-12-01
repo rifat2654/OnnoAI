@@ -20,7 +20,7 @@ import {
   setProviderVerified, setProviderError, writeAudit, listAudit,
   type Db, type Product, type Agent,
 } from './db.js';
-import { aiConfigured, geminiKeyCount, discoverModels, getGeminiKeys, generateImage, type Attempt, type ChatAttachment } from './chatProvider.js';
+import { aiConfigured, geminiKeyCount, discoverModels, getGeminiKeys, generateImage, GeminiError, type Attempt, type ChatAttachment } from './chatProvider.js';
 import { createFile, getFile, listFiles, deleteFileRecord, getConfigValue, setConfigValue } from './db.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
@@ -1115,21 +1115,78 @@ export function createApp(db: Db) {
 
   /* Image generation: gated on a REAL successful generation in
    * production (owner test below). Until verified, users get an honest
-   * 501 — the feature is never simulated. */
-  const IMAGE_GEN_DEFAULT_MODEL = 'gemini-2.5-flash-image';
+   * 501 — the feature is never simulated.
+   *
+   * 429 handling (Dec 2026 investigation): Gemini image models have NO
+   * free-tier allocation — Google returns 429 RESOURCE_EXHAUSTED with
+   * quota limit 0 until billing is enabled on the project. Errors are
+   * classified (quota_zero / quota_daily / rate_limit) and a server-side
+   * cooldown stops ANY further image calls until the window passes, so
+   * neither users nor repeated test presses can hammer a dead quota.
+   * The owner may deliberately re-test with { force: true } (e.g. right
+   * after enabling billing). */
+  const IMAGE_GEN_CANDIDATES = [
+    ...(process.env.IMAGE_GEN_MODEL ? [process.env.IMAGE_GEN_MODEL] : []),
+    'gemini-3.1-flash-lite-image',
+    'gemini-3.1-flash-image',
+    'gemini-2.5-flash-image',
+    'gemini-3-pro-image-preview',
+  ];
   const imageGenModel = () => getConfigValue(db, 'imagegen.verified_model');
-  app.post('/api/owner/ai-test-image', ownerOnly, async (_req, res) => {
-    const model = process.env.IMAGE_GEN_MODEL || IMAGE_GEN_DEFAULT_MODEL;
-    try {
-      const img = await generateImage(model, 'A simple red circle centered on a plain white background.');
-      setConfigValue(db, 'imagegen.verified_model', img.model);
-      writeAudit(db, 'owner', 'imagegen.verify', { detail: { model: img.model, ok: true } });
-      return res.json({ ok: true, model: img.model, mime: img.mime, preview: `data:${img.mime};base64,${img.dataBase64.slice(0, 4096)}…` });
-    } catch (e) {
-      const detail = e instanceof Error ? e.message : String(e);
-      writeAudit(db, 'owner', 'imagegen.verify', { detail: { model, ok: false, error: detail.slice(0, 200) } });
-      return res.status(502).json({ ok: false, error: `Image generation test failed: ${detail}`, code: 'IMAGE_GEN_FAILED' });
+  const imageGenCooldown = (): { until: string; reason: string } | null => {
+    const until = getConfigValue(db, 'imagegen.cooldown_until');
+    if (!until || until <= new Date().toISOString()) return null;
+    return { until, reason: getConfigValue(db, 'imagegen.cooldown_reason') ?? 'Gemini image quota is exhausted.' };
+  };
+  const setImageGenCooldown = (kind: 'quota_zero' | 'quota_daily' | 'rate_limit', retryAfterSeconds?: number): string => {
+    const secs = kind === 'quota_zero' ? 24 * 3600 : kind === 'quota_daily' ? (retryAfterSeconds ?? 6 * 3600) : (retryAfterSeconds ?? 120);
+    const until = new Date(Date.now() + secs * 1000).toISOString();
+    const reason = kind === 'quota_zero'
+      ? 'Gemini image generation has ZERO quota on this project (free tier limit: 0). It will not work until billing is enabled on the Google AI project — retrying cannot help.'
+      : kind === 'quota_daily'
+        ? 'The daily Gemini image quota for this project is used up. It resets with the daily quota window.'
+        : 'Gemini is rate-limiting image requests for this project right now (per-minute limit).';
+    setConfigValue(db, 'imagegen.cooldown_until', until);
+    setConfigValue(db, 'imagegen.cooldown_reason', reason);
+    return reason;
+  };
+  const quotaKindOf = (e: unknown): 'quota_zero' | 'quota_daily' | 'rate_limit' | null =>
+    (e as GeminiError)?.quotaKind ?? null;
+
+  app.post('/api/owner/ai-test-image', ownerOnly, async (req, res) => {
+    const cd = imageGenCooldown();
+    if (cd && req.body?.force !== true) {
+      return res.status(429).json({
+        ok: false, code: 'IMAGE_GEN_QUOTA', retryAt: cd.until,
+        error: `${cd.reason} Automatic re-tests are paused until ${cd.until} — or press the test again after fixing billing (the Dashboard button forces one real attempt).`,
+      });
     }
+    const attempts: Array<{ model: string; ok: boolean; error?: string }> = [];
+    for (const model of IMAGE_GEN_CANDIDATES) {
+      try {
+        const img = await generateImage(model, 'A simple red circle centered on a plain white background.');
+        setConfigValue(db, 'imagegen.verified_model', img.model);
+        setConfigValue(db, 'imagegen.cooldown_until', '');
+        writeAudit(db, 'owner', 'imagegen.verify', { detail: { model: img.model, ok: true, attempts } });
+        return res.json({ ok: true, model: img.model, mime: img.mime, attempts, preview: `data:${img.mime};base64,${img.dataBase64.slice(0, 4096)}…` });
+      } catch (e) {
+        const kind = quotaKindOf(e);
+        const detail = e instanceof Error ? e.message : String(e);
+        attempts.push({ model, ok: false, error: detail.slice(0, 160) });
+        writeAudit(db, 'owner', 'imagegen.verify', { detail: { model, ok: false, kind, error: detail.slice(0, 200) } });
+        if (kind) {
+          // Project-level quota: every other candidate shares it — stop.
+          const reason = setImageGenCooldown(kind, (e as GeminiError).retryAfterSeconds);
+          return res.status(429).json({ ok: false, code: 'IMAGE_GEN_QUOTA', kind, attempts, error: reason });
+        }
+        // Non-quota failure (e.g. model not found for this project):
+        // fall through to the next candidate model.
+      }
+    }
+    return res.status(502).json({
+      ok: false, code: 'IMAGE_GEN_FAILED', attempts,
+      error: `No image model worked for this project. Tried: ${attempts.map((a) => a.model).join(', ')}. Last error: ${attempts[attempts.length - 1]?.error ?? 'unknown'}`,
+    });
   });
   app.get('/api/images/status', (req, res) => {
     const u = anyUser(req);
@@ -1150,6 +1207,11 @@ export function createApp(db: Db) {
     const prompt = String(req.body?.prompt ?? '').trim().slice(0, 1000);
     if (!prompt) return res.status(400).json({ error: 'Describe the image you want.' });
     if (!chatRateOk(req, res, u.id)) return;
+    const cd = imageGenCooldown();
+    if (cd) {
+      // No API call is made while the quota cooldown is active.
+      return res.status(429).json({ error: cd.reason, code: 'IMAGE_GEN_QUOTA', retryAt: cd.until });
+    }
     try {
       const img = await generateImage(model, prompt);
       const ext = img.mime.includes('jpeg') ? 'jpg' : 'png';
@@ -1163,6 +1225,11 @@ export function createApp(db: Db) {
       return res.status(201).json({ file: publicFile(f), model: img.model });
     } catch (e) {
       recordDirect(db, { userId: u.id, taskType: 'image_generation', status: 'error', provider: 'gemini', model });
+      const kind = quotaKindOf(e);
+      if (kind) {
+        const reason = setImageGenCooldown(kind, (e as GeminiError).retryAfterSeconds);
+        return res.status(429).json({ error: reason, code: 'IMAGE_GEN_QUOTA' });
+      }
       return res.status(502).json({ error: 'Image generation failed. Please try again later.', code: 'IMAGE_GEN_FAILED' });
     }
   });
