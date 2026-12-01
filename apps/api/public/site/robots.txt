@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://onnoai-production.up.railway.app/sitemap.xml

@@ -9,6 +9,19 @@
 <link rel="icon" type="image/png" href="/icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#070b16">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://onnoai-production.up.railway.app/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Onno AI">
+<meta property="og:title" content="Onno AI — Think Beyond. Create More.">
+<meta property="og:description" content="One platform for AI conversations, intelligent agents, automation, creative tools, learning, and digital experiences.">
+<meta property="og:url" content="https://onnoai-production.up.railway.app/">
+<meta property="og:image" content="https://onnoai-production.up.railway.app/icon-512.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Onno AI — Think Beyond. Create More.">
+<meta name="twitter:description" content="One platform for AI conversations, intelligent agents, automation, creative tools, learning, and digital experiences.">
+<meta name="twitter:image" content="https://onnoai-production.up.railway.app/icon-512.png">
 <style>
   :root{--bg:#070b16;--surface:#0e1526;--surface2:#131e36;--text:#eef2ff;--muted:#9aa7c7;--accent:#7c5cff;--accent2:#22d3ee;--border:#22304f}
   *{box-sizing:border-box} body{margin:0;font-family:'Segoe UI',system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
@@ -40,6 +53,16 @@
   .faq p{color:var(--muted);margin:8px 0 0}
   footer{border-top:1px solid var(--border);padding:30px 0;color:var(--muted);font-size:14px}
   .split{display:grid;grid-template-columns:1fr 1fr;gap:34px;align-items:start}
+  .card{transition:transform .25s ease,border-color .25s ease}
+  .card:hover{transform:translateY(-3px);border-color:var(--accent)}
+  @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+  .hero h1,.hero p,.hero .btn{animation:rise .6s ease both}
+  .hero p{animation-delay:.08s}.hero .btn{animation-delay:.16s}
+  @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+  .footgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:22px}
+  .footgrid h4{margin:0 0 10px;color:var(--text);font-size:15px}
+  .footgrid a{display:block;color:var(--muted);text-decoration:none;margin-bottom:7px;font-size:14px}
+  .cta-band{text-align:center;background:radial-gradient(600px 260px at 50% 0,rgba(124,92,255,.25),transparent)}
   @media(max-width:760px){.split{grid-template-columns:1fr}}
 </style>
 </head>
@@ -70,6 +93,32 @@
   <h2 data-i="modulesTitle">Six modules, one platform</h2>
   <p class="sub" data-i="modulesSub">Every module is live now — one account, on the web and in the Telegram Mini App.</p>
   <div class="grid" id="moduleGrid"></div>
+</div></section>
+
+<section id="why"><div class="wrap">
+  <h2 data-i="whyTitle">Why choose Onno AI</h2>
+  <p class="sub" data-i="whySub">Built to be genuinely useful — and honest about what works.</p>
+  <div class="grid">
+    <div class="card"><div class="icon">🔗</div><h3 data-i="why1t">One account, everywhere</h3><p data-i="why1">The same account and the same data on the web, in the Telegram Mini App and in the bot. Start anywhere, continue anywhere.</p></div>
+    <div class="card"><div class="icon">🔒</div><h3 data-i="why2t">Your data stays yours</h3><p data-i="why2">Chats, files and your Knowledge Base are visible only to your account. Passwords are stored hashed — never in plain text.</p></div>
+    <div class="card"><div class="icon">🗣️</div><h3 data-i="why3t">AI that speaks your language</h3><p data-i="why3">Replies in English, Bengali or Banglish — your choice. The app interface comes in English, Bengali, Hindi and Arabic.</p></div>
+    <div class="card"><div class="icon">✅</div><h3 data-i="why4t">Honest by design</h3><p data-i="why4">Features show their real status. Nothing is labelled available until it has been verified working — no fake demos, no invented numbers.</p></div>
+  </div>
+</div></section>
+
+<section id="capabilities" style="background:var(--surface)"><div class="wrap">
+  <h2 data-i="capTitle">Capabilities</h2>
+  <p class="sub" data-i="capSub">Everything below is live and usable today with a free account.</p>
+  <div class="grid">
+    <div class="card"><h3 data-i="cap1t">💬 AI Chat</h3><p data-i="cap1">Streaming answers with a Stop button, conversation history and per-chat model choice.</p></div>
+    <div class="card"><h3 data-i="cap2t">🤖 Agents</h3><p data-i="cap2">Build your own agents from 12 templates — with skill tiers, real tools and multi-agent teams.</p></div>
+    <div class="card"><h3 data-i="cap3t">📚 Knowledge &amp; Memory</h3><p data-i="cap3">Your documents become a searchable Knowledge Base; saved memories personalize every chat.</p></div>
+    <div class="card"><h3 data-i="cap4t">⚡ Flow</h3><p data-i="cap4">Workflows with schedules and webhooks, reminders and notifications that actually arrive.</p></div>
+    <div class="card"><h3 data-i="cap5t">💻 Code</h3><p data-i="cap5">A project workspace with real syntax checking and an AI coding assistant.</p></div>
+    <div class="card"><h3 data-i="cap6t">🛠️ Studio</h3><p data-i="cap6">Describe a website and get a working page you can preview instantly.</p></div>
+    <div class="card"><h3 data-i="cap7t">🎓 Academy</h3><p data-i="cap7">Structured courses with progress tracking and verifiable certificates.</p></div>
+    <div class="card"><h3 data-i="cap8t">🛒 Market &amp; Books</h3><p data-i="cap8">Digital products and publications published by the owner — browsable today.</p></div>
+  </div>
 </div></section>
 
 <section id="pricing" style="background:var(--surface)"><div class="wrap">
@@ -132,6 +181,12 @@
   </div>
 </div></section>
 
+<section class="cta-band"><div class="wrap">
+  <h2 data-i="ctaTitle">Ready to think beyond?</h2>
+  <p class="sub" data-i="ctaSub">Create your free account — it takes a minute, and no Telegram is required.</p>
+  <a class="btn" href="#signup" data-i="heroPrimary">Get Started Free</a>
+</div></section>
+
 <section id="faq" class="faq"><div class="wrap">
   <h2 data-i="faqTitle">Frequently asked questions</h2>
   <details><summary data-i="q1">Is Onno AI free?</summary><p data-i="a1">Yes — every feature is available on the Free plan today (a daily chat quota applies). Payments are not enabled yet.</p></details>
@@ -141,10 +196,28 @@
 </div></section>
 
 <footer><div class="wrap">
-  <span>© 2026 Onno AI · Think Beyond. Create More. · </span>
-  <a href="https://t.me/OnnoAI_bot" target="_blank" rel="noopener">@OnnoAI_bot</a>
-  <span> · </span><a href="/app" data-i="footApp">Web app</a>
-  <span> · </span><a href="/app" data-i="footPrivacy">Privacy &amp; security (in the app)</a>
+  <div class="footgrid">
+    <div>
+      <h4>Onno AI</h4>
+      <p style="margin:0" data-i="footAbout">One platform for AI conversations, intelligent agents, automation, creative tools, learning, and digital experiences.</p>
+    </div>
+    <div>
+      <h4 data-i="footModulesH">Modules</h4>
+      <a href="/app">Onno Chat</a><a href="/app">Onno Agents</a><a href="/app">Onno Flow</a><a href="/app">Onno Studio</a><a href="/app">Onno Market</a><a href="/app">Onno Books</a><a href="/app">Onno Academy</a>
+    </div>
+    <div>
+      <h4 data-i="footHelpH">Help</h4>
+      <a href="#faq" data-i="navFaq">FAQ</a>
+      <a href="/app" data-i="footApp">Web app</a>
+      <a href="https://t.me/OnnoAI_bot" target="_blank" rel="noopener">Telegram — @OnnoAI_bot</a>
+    </div>
+    <div>
+      <h4 data-i="footLegalH">Legal</h4>
+      <a href="/privacy.html" data-i="footPrivacy">Privacy Policy</a>
+      <a href="/terms.html" data-i="footTerms">Terms of Service</a>
+    </div>
+  </div>
+  <p style="margin:22px 0 0">© 2026 Onno AI · Think Beyond. Create More.</p>
 </div></footer>
 
 <script>
@@ -172,7 +245,24 @@ const STR = {
     q2: 'Can I use it without Telegram?', a2: 'Yes. Create an account with email on this page, then log in to the web app. Telegram users get the same account inside the bot\u2019s Mini App.',
     q3: 'Which languages are supported?', a3: 'This website is in English and Bengali. The app interface is available in English, Bengali, Hindi and Arabic, and the AI answers in English, Bengali and Banglish.',
     q4: 'Is my data safe?', a4: 'Your chats, files and Knowledge Base belong to your account only — no other user can see them. Passwords are stored hashed, never in plain text.',
-    footApp: 'Web app', footPrivacy: 'Privacy & security (in the app)',
+    footApp: 'Web app', footPrivacy: 'Privacy Policy', footTerms: 'Terms of Service',
+    footAbout: 'One platform for AI conversations, intelligent agents, automation, creative tools, learning, and digital experiences.',
+    footModulesH: 'Modules', footHelpH: 'Help', footLegalH: 'Legal', openApp: 'Open',
+    whyTitle: 'Why choose Onno AI', whySub: 'Built to be genuinely useful — and honest about what works.',
+    why1t: 'One account, everywhere', why1: 'The same account and the same data on the web, in the Telegram Mini App and in the bot. Start anywhere, continue anywhere.',
+    why2t: 'Your data stays yours', why2: 'Chats, files and your Knowledge Base are visible only to your account. Passwords are stored hashed — never in plain text.',
+    why3t: 'AI that speaks your language', why3: 'Replies in English, Bengali or Banglish — your choice. The app interface comes in English, Bengali, Hindi and Arabic.',
+    why4t: 'Honest by design', why4: 'Features show their real status. Nothing is labelled available until it has been verified working — no fake demos, no invented numbers.',
+    capTitle: 'Capabilities', capSub: 'Everything below is live and usable today with a free account.',
+    cap1t: '💬 AI Chat', cap1: 'Streaming answers with a Stop button, conversation history and per-chat model choice.',
+    cap2t: '🤖 Agents', cap2: 'Build your own agents from 12 templates — with skill tiers, real tools and multi-agent teams.',
+    cap3t: '📚 Knowledge & Memory', cap3: 'Your documents become a searchable Knowledge Base; saved memories personalize every chat.',
+    cap4t: '⚡ Flow', cap4: 'Workflows with schedules and webhooks, reminders and notifications that actually arrive.',
+    cap5t: '💻 Code', cap5: 'A project workspace with real syntax checking and an AI coding assistant.',
+    cap6t: '🛠️ Studio', cap6: 'Describe a website and get a working page you can preview instantly.',
+    cap7t: '🎓 Academy', cap7: 'Structured courses with progress tracking and verifiable certificates.',
+    cap8t: '🛒 Market & Books', cap8: 'Digital products and publications published by the owner — browsable today.',
+    ctaTitle: 'Ready to think beyond?', ctaSub: 'Create your free account — it takes a minute, and no Telegram is required.',
     codeSent: 'Account created! Enter the 6-digit code sent to your email.',
     codeSent2: 'A new code was sent. Check your inbox (and Spam folder).',
     verified: 'Email verified! You can now log in to the web app.',
@@ -206,7 +296,24 @@ const STR = {
     q2: 'Telegram ছাড়া ব্যবহার করা যাবে?', a2: 'যাবে। এই পেজেই ইমেইল দিয়ে অ্যাকাউন্ট খুলুন, তারপর ওয়েব অ্যাপে লগ ইন করুন। Telegram ব্যবহারকারীরা বটের ভেতরের Mini App-এ একই অ্যাকাউন্ট ব্যবহার করেন।',
     q3: 'কোন কোন ভাষা সাপোর্ট করে?', a3: 'এই ওয়েবসাইট ইংরেজি ও বাংলায়। অ্যাপের ইন্টারফেস ইংরেজি, বাংলা, হিন্দি ও আরবিতে, আর AI ইংরেজি, বাংলা ও বাংলিশে উত্তর দেয়।',
     q4: 'আমার ডেটা কি নিরাপদ?', a4: 'আপনার চ্যাট, ফাইল ও Knowledge Base শুধু আপনার অ্যাকাউন্টেই থাকে — অন্য ব্যবহারকারী তা দেখতে পারে না। পাসওয়ার্ড হ্যাশ করে রাখা হয়, কখনো প্লেইন টেক্সটে নয়।',
-    footApp: 'ওয়েব অ্যাপ', footPrivacy: 'গোপনীয়তা ও নিরাপত্তা (অ্যাপে)',
+    footApp: 'ওয়েব অ্যাপ', footPrivacy: 'গোপনীয়তা নীতি', footTerms: 'ব্যবহারের শর্তাবলী',
+    footAbout: 'AI কথোপকথন, বুদ্ধিমান এজেন্ট, অটোমেশন, সৃজনশীল টুল, শেখা আর ডিজিটাল অভিজ্ঞতার জন্য একটাই প্ল্যাটফর্ম।',
+    footModulesH: 'মডিউল', footHelpH: 'সাহায্য', footLegalH: 'আইনি', openApp: 'খুলুন',
+    whyTitle: 'কেন Onno AI', whySub: 'সত্যিকারের কাজের জন্য তৈরি — আর কী কাজ করে তা নিয়ে সৎ।',
+    why1t: 'এক অ্যাকাউন্ট, সবখানে', why1: 'ওয়েবে, Telegram Mini App-এ আর বটে — একই অ্যাকাউন্ট, একই ডেটা। যেকোনো জায়গা থেকে শুরু করে সেখানেই চালিয়ে যান।',
+    why2t: 'আপনার ডেটা আপনারই', why2: 'চ্যাট, ফাইল আর আপনার Knowledge Base শুধু আপনার অ্যাকাউন্টেই দেখা যায়। পাসওয়ার্ড হ্যাশ করে রাখা হয় — কখনো প্লেইন টেক্সটে নয়।',
+    why3t: 'আপনার ভাষায় AI', why3: 'ইংরেজি, বাংলা বা বাংলিশে উত্তর — আপনার পছন্দমতো। অ্যাপের ইন্টারফেস ইংরেজি, বাংলা, হিন্দি ও আরবিতে।',
+    why4t: 'নকশাতেই সততা', why4: 'প্রতিটি ফিচার তার আসল অবস্থা দেখায়। যাচাই হয়ে কাজ না করলে কিছুই \u201cavailable\u201d লেখা হয় না — ভুয়া ডেমো বা বানানো সংখ্যা নেই।',
+    capTitle: 'সক্ষমতা', capSub: 'নিচের সবকিছু আজই লাইভ — ফ্রি অ্যাকাউন্টেই ব্যবহার করা যায়।',
+    cap1t: '💬 AI চ্যাট', cap1: 'Stop বাটনসহ স্ট্রিমিং উত্তর, কথোপকথনের ইতিহাস আর চ্যাট অনুযায়ী মডেল বাছাই।',
+    cap2t: '🤖 এজেন্ট', cap2: '১২টি টেমপ্লেট থেকে নিজের এজেন্ট বানান — দক্ষতার স্তর, আসল টুল আর মাল্টি-এজেন্ট টিমসহ।',
+    cap3t: '📚 Knowledge ও Memory', cap3: 'আপনার ডকুমেন্ট দিয়ে অনুসন্ধানযোগ্য Knowledge Base; সংরক্ষিত মেমোরি প্রতিটি চ্যাটকে ব্যক্তিগত করে।',
+    cap4t: '⚡ Flow', cap4: 'সময়সূচি ও webhookসহ ওয়ার্কফ্লো, রিমাইন্ডার আর সত্যিকারের পৌঁছানো নোটিফিকেশন।',
+    cap5t: '💻 Code', cap5: 'আসল syntax যাচাই আর AI কোডিং সহকারীসহ প্রজেক্ট ওয়ার্কস্পেস।',
+    cap6t: '🛠️ Studio', cap6: 'ওয়েবসাইটের বর্ণনা দিন, সাথে সাথে প্রিভিউ করা যায় এমন পেজ পেয়ে যান।',
+    cap7t: '🎓 Academy', cap7: 'অগ্রগতি ট্র্যাকিং আর যাচাইযোগ্য সার্টিফিকেটসহ সাজানো কোর্স।',
+    cap8t: '🛒 Market ও Books', cap8: 'মালিকের প্রকাশিত ডিজিটাল পণ্য ও প্রকাশনা — আজই দেখা যায়।',
+    ctaTitle: 'ভাবনার সীমানা পেরোতে তৈরি?', ctaSub: 'ফ্রি অ্যাকাউন্ট খুলুন — এক মিনিটেই হয়ে যাবে, Telegram লাগবে না।',
     codeSent: 'অ্যাকাউন্ট তৈরি হয়েছে! ইমেইলে পাঠানো ৬-সংখ্যার কোডটি দিন।',
     codeSent2: 'নতুন কোড পাঠানো হয়েছে। ইনবক্স (ও Spam ফোল্ডার) দেখুন।',
     verified: 'ইমেইল যাচাই হয়েছে! এখন ওয়েব অ্যাপে লগ ইন করুন।',
@@ -247,7 +354,7 @@ function renderModules(sections) {
   window.__sections = sections;
   const grid = document.getElementById('moduleGrid');
   if (!grid || !sections.length) return;
-  grid.innerHTML = sections.map((s) => { const mt = MODULE_TEXT[s.id] || [s.tagline, s.tagline]; return `<div class="card"><div class="icon">${s.emoji}</div><h3>${s.title}</h3><p>${lang === 'en' ? mt[0] : mt[1]}</p><span class="badge">${s.status === 'live' ? 'LIVE' : 'SOON'}</span></div>`; }).join('');
+  grid.innerHTML = sections.map((s) => { const mt = MODULE_TEXT[s.id] || [s.tagline, s.tagline]; return `<div class="card"><div class="icon">${s.emoji}</div><h3>${s.title}</h3><p>${lang === 'en' ? mt[0] : mt[1]}</p><span class="badge">${s.status === 'live' ? 'LIVE' : 'SOON'}</span>${s.status === 'live' ? ` <a href="/app" style="margin-left:8px;font-weight:700">${T().openApp} →</a>` : ''}</div>`; }).join('');
 }
 fetch('/api/config').then((r) => r.json()).then((cfg) => renderModules(cfg.sections)).catch(() => {});
 function renderPlans(plans) {
