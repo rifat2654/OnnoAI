@@ -28,6 +28,8 @@ import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './mem
 import { searchStatus, webSearch } from './search.js';
 import { createResearchJob, getResearchJob, listResearchJobs, runResearchJob } from './research.js';
 import { createProject, listProjects, getProject, deleteProject, listCodeFiles, upsertCodeFile, deleteCodeFile, staticCheck, projectContext, parseAssistReply, ASSIST_SYSTEM_PROMPT } from './code.js';
+import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
+import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
@@ -75,12 +77,14 @@ function publicProduct(p: Product) {
 
 /** Public agent shape — NEVER includes the system prompt (Owner-only data). */
 function publicAgent(a: Agent) {
-  return { id: a.id, name: a.name, icon: a.icon, category: a.category, description: a.description, status: a.status };
+  return { id: a.id, name: a.name, icon: a.icon, category: a.category, description: a.description, status: a.status, tier: a.tier ?? 'starter' };
 }
 function ownerAgent(a: Agent) {
   return {
     ...publicAgent(a), systemPrompt: a.system_prompt, model: a.model,
     ownerUserId: a.owner_user_id, visibility: a.visibility, approval: a.approval,
+    tier: a.tier ?? 'starter',
+    tools: (() => { try { return JSON.parse(a.tools_json ?? '[]'); } catch { return []; } })(),
     mine: a.owner_user_id != null, createdAt: a.created_at, updatedAt: a.updated_at,
   };
 }
@@ -665,7 +669,21 @@ export function createApp(db: Db) {
   });
 
   /** Agent Builder templates — prefilled forms, not agents. */
-  app.get('/api/agent-templates', (_req, res) => res.json({ templates: AGENT_TEMPLATES }));
+  app.get('/api/agent-templates', (_req, res) => res.json({
+    templates: AGENT_TEMPLATES.map((t) => ({
+      ...t,
+      tiers: {
+        starter: { ...TIER_META.starter, tools: [] as string[] },
+        professional: { ...TIER_META.professional, tools: TEMPLATE_TIERS[t.id]?.professional.tools ?? [] },
+        expert: { ...TIER_META.expert, tools: TEMPLATE_TIERS[t.id]?.expert.tools ?? [] },
+      },
+    })),
+    tierMeta: TIER_META,
+  }));
+  app.get('/api/tools', (req, res) => {
+    if (!anyUser(req)) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ tools: TOOL_CATALOG });
+  });
 
   function validAgentBody(body: any): { error: string } | { input: AgentInput } {
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
@@ -676,13 +694,29 @@ export function createApp(db: Db) {
     const category = typeof body?.category === 'string' && body.category.trim() ? body.category.trim().slice(0, 40) : 'General';
     const description = typeof body?.description === 'string' ? body.description.trim().slice(0, 500) : '';
     const model = typeof body?.model === 'string' && body.model.trim() ? body.model.trim().slice(0, 60) : null;
-    return { input: { name, icon, category, description, systemPrompt, model } };
+    const tier = (['starter', 'professional', 'expert'].includes(body?.tier) ? body.tier : 'starter') as AgentTier;
+    const tools = validTools(body?.tools);
+    return { input: { name, icon, category, description, systemPrompt, model, tier, tools } };
   }
 
   /** Builder: create a private agent (Phase 3). Born private; public needs Owner approval. */
   app.post('/api/me/agents', (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    // Phase 6: creating from a template + tier composes the prompt and
+    // tools SERVER-side (the client picks; the server is authoritative).
+    if (typeof req.body?.templateId === 'string') {
+      const t = AGENT_TEMPLATES.find((x) => x.id === req.body.templateId);
+      if (!t) return res.status(400).json({ error: 'Unknown template.' });
+      const tier = (['starter', 'professional', 'expert'].includes(req.body?.tier) ? req.body.tier : 'starter') as AgentTier;
+      const composed = templateAtTier(t, tier);
+      req.body = {
+        ...req.body,
+        name: typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name : t.name,
+        icon: t.icon, category: t.category, description: t.description,
+        systemPrompt: composed.systemPrompt, tier, tools: composed.tools,
+      };
+    }
     const v = validAgentBody(req.body);
     if ('error' in v) return res.status(400).json({ error: v.error });
     if (countAgentsByOwner(db, u.id) >= MAX_USER_AGENTS) {
@@ -944,17 +978,35 @@ export function createApp(db: Db) {
     }
     if (admission.kind !== 'generate') return res.status(500).json({ error: 'Server error' });
     const requestId = admission.requestId;
-    const history = listConversationMessages(db, u.id, a.id, conversationId, 20).reverse()
+    // Phase 6: chat memory depth follows the agent's tier.
+    const histLimit = TIER_META[(a.tier ?? 'starter') as AgentTier]?.historyLimit ?? 20;
+    const history = listConversationMessages(db, u.id, a.id, conversationId, histLimit).reverse()
       .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
     const attached = Number.isInteger(req.body?.fileId) ? resolveChatAttachment(u.id, Number(req.body.fileId), message) : null;
+    const agentTools = validTools((() => { try { return JSON.parse(a.tools_json ?? '[]'); } catch { return []; } })());
     let result: Awaited<ReturnType<typeof engineComplete>>;
     try {
       const agentAug = augmentChatPrompt(u.id, a.system_prompt + languageRule(db, u.id), message);
+      const fullPrompt = agentAug.systemPrompt + toolInstruction(agentTools);
       result = await engineComplete(db, {
-        systemPrompt: agentAug.systemPrompt, history,
+        systemPrompt: fullPrompt, history,
         message: attached?.modelMessage ?? message, attachments: attached?.attachments,
         agentModel: agentRoute.model,
       });
+      // Phase 6 Tool Runtime: if the model requested one of the agent's
+      // granted tools, execute it for real, log the run, and let the
+      // model answer with the actual result (one tool round per send).
+      const call = agentTools.length ? extractToolCall(result.text) : null;
+      if (call && agentTools.includes(call.tool)) {
+        const toolResult = await runTool(db, call.tool, call.args, { userId: u.id });
+        logToolRun(db, a.id, u.id, call.tool, call.args, toolResult);
+        const second = await engineComplete(db, {
+          systemPrompt: fullPrompt, history,
+          message: `${attached?.modelMessage ?? message}\n\n[Tool result — ${call.tool}]\n${toolResult.text}\n\nNow answer the user using this tool result. Do not output another tool call.`,
+          agentModel: agentRoute.model,
+        });
+        result = { ...second, attempts: [...(result.attempts ?? []), ...(second.attempts ?? [])] };
+      }
     } catch (e) {
       const ae = e instanceof AiError ? e : null;
       finalize(db, requestId, 'error', {
@@ -1377,6 +1429,93 @@ export function createApp(db: Db) {
       activeConversationId: activeId,
       aiConfigured: engineConfigured(),
     });
+  });
+
+  /* ================= Phase 6: Team, analytics, evals ================= */
+
+  /** Multi-agent delegation: up to 3 accessible agents answer the same
+   *  task independently, then one synthesis call merges their answers.
+   *  Every call is real and accounted in ai_usage. */
+  app.post('/api/agents/team', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const task = String(req.body?.task ?? '').trim().slice(0, 2000);
+    const ids = Array.isArray(req.body?.agentIds) ? [...new Set(req.body.agentIds.filter((x: unknown) => Number.isInteger(x)))].slice(0, 3) : [];
+    if (!task) return res.status(400).json({ error: 'Describe the task for the team.' });
+    if (ids.length < 2) return res.status(400).json({ error: 'Pick at least two agents for the team.' });
+    const agents = ids.map((id) => getAgent(db, Number(id))).filter((a) => a && canAccessAgent(a, u.id) && !isSystemAgent(a)) as Agent[];
+    if (agents.length < 2) return res.status(400).json({ error: 'Those agents are not available to you.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    try {
+      const answers = [];
+      for (const a of agents) {
+        const r = await engineComplete(db, {
+          systemPrompt: a.system_prompt + languageRule(db, u.id), history: [], message: task,
+          agentModel: a.model ?? undefined,
+        });
+        recordDirect(db, { userId: u.id, agentId: a.id, taskType: 'chat', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'team_member' });
+        answers.push({ agentId: a.id, name: a.name, icon: a.icon, text: r.text });
+      }
+      const synth = await engineComplete(db, {
+        systemPrompt: 'You are a team coordinator. Merge the agents\' answers into one clear, well-organized reply for the user. Credit each agent by name for their part, resolve contradictions by noting them, and do not invent facts none of them stated.' + languageRule(db, u.id),
+        history: [],
+        message: `Task: ${task}\n\n${answers.map((x) => `--- ${x.name} ---\n${x.text}`).join('\n\n')}`,
+      });
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: synth.provider, model: synth.model, promptTokens: synth.usage?.promptTokens ?? null, completionTokens: synth.usage?.completionTokens ?? null, routingReason: 'team_synthesis' });
+      return res.json({ answers, synthesis: synth.text });
+    } catch {
+      return res.status(502).json({ error: 'The team could not complete the task just now. Please try again.' });
+    }
+  });
+
+  /** Agent analytics for the agent's owner (real ai_usage data). */
+  app.get('/api/agents/:id/analytics', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || (a.owner_user_id !== u.id && !isOwner(u.telegram_id))) return res.status(404).json({ error: 'Agent not found' });
+    const totals = db.prepare(`SELECT COUNT(*) AS requests,
+      SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok,
+      SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors,
+      COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, COALESCE(SUM(completion_tokens), 0) AS completion_tokens
+      FROM ai_usage WHERE agent_id = ?`).get(a.id) as any;
+    const byModel = db.prepare(`SELECT final_model AS model, COUNT(*) AS n FROM ai_usage WHERE agent_id = ? AND final_model IS NOT NULL GROUP BY final_model ORDER BY n DESC LIMIT 5`).all(a.id);
+    const conversations = db.prepare('SELECT COUNT(*) AS c FROM agent_conversations WHERE agent_id = ?').get(a.id) as unknown as { c: number };
+    const toolRuns = db.prepare('SELECT tool, COUNT(*) AS n, SUM(ok) AS ok FROM agent_tool_runs WHERE agent_id = ? GROUP BY tool').all(a.id);
+    return res.json({ agentId: a.id, tier: a.tier ?? 'starter', totals, byModel, conversations: conversations.c, toolRuns });
+  });
+
+  /** Evaluation harness v1 (Owner): run fixed cases against an agent's
+   *  prompt with REAL model calls; scoring is deterministic
+   *  (mustContain / mustNotContain), runs are stored. */
+  app.post('/api/owner/agents/:id/eval', ownerOnly, async (req, res) => {
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || isSystemAgent(a)) return res.status(404).json({ error: 'Agent not found' });
+    const cases = Array.isArray(req.body?.cases) ? req.body.cases.slice(0, 10) : [];
+    if (!cases.length || !cases.every((c: any) => c && typeof c.prompt === 'string' && c.prompt.trim())) {
+      return res.status(400).json({ error: 'Provide cases: [{prompt, mustContain?, mustNotContain?}] (max 10).' });
+    }
+    const results = [];
+    for (const c of cases) {
+      try {
+        const r = await engineComplete(db, { systemPrompt: a.system_prompt, history: [], message: String(c.prompt).slice(0, 2000), agentModel: a.model ?? undefined });
+        const lower = r.text.toLowerCase();
+        const containsOk = !c.mustContain || lower.includes(String(c.mustContain).toLowerCase());
+        const notContainsOk = !c.mustNotContain || !lower.includes(String(c.mustNotContain).toLowerCase());
+        results.push({ prompt: c.prompt, reply: r.text.slice(0, 600), passed: containsOk && notContainsOk, model: r.model });
+      } catch (e: any) {
+        results.push({ prompt: c.prompt, reply: '', passed: false, error: String(e?.message ?? 'call failed').slice(0, 200) });
+      }
+    }
+    const passed = results.filter((r) => r.passed).length;
+    const run = db.prepare('INSERT INTO eval_runs (agent_id, cases_json, results_json, passed, total) VALUES (?, ?, ?, ?, ?)')
+      .run(a.id, JSON.stringify(cases), JSON.stringify(results), passed, results.length);
+    writeAudit(db, 'owner', 'agent.eval', { detail: { agentId: a.id, passed, total: results.length } });
+    return res.json({ runId: Number(run.lastInsertRowid), passed, total: results.length, results });
+  });
+  app.get('/api/owner/agents/:id/evals', ownerOnly, (req, res) => {
+    const rows = db.prepare('SELECT id, passed, total, created_at FROM eval_runs WHERE agent_id = ? ORDER BY id DESC LIMIT 20').all(Number(req.params.id));
+    return res.json({ evals: rows });
   });
 
   /* ================= Phase 4: Knowledge Base, Memory, Search, Research ============ */

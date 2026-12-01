@@ -506,7 +506,29 @@ export function migrate(db: Db): void {
     UNIQUE(project_id, path)
   );
   CREATE INDEX IF NOT EXISTS idx_code_files_project ON code_files(project_id);
+  CREATE TABLE IF NOT EXISTS agent_tool_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id INTEGER, user_id INTEGER NOT NULL,
+    tool TEXT NOT NULL, args_json TEXT, ok INTEGER NOT NULL DEFAULT 1,
+    result_preview TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_tool_runs_agent ON agent_tool_runs(agent_id, id);
+  CREATE TABLE IF NOT EXISTS eval_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id INTEGER NOT NULL,
+    cases_json TEXT NOT NULL, results_json TEXT NOT NULL,
+    passed INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   `);
+  const agcols = db.prepare('PRAGMA table_info(agents)').all() as unknown as Array<{ name: string }>;
+  if (!agcols.some((c) => c.name === 'tier')) {
+    db.exec("ALTER TABLE agents ADD COLUMN tier TEXT NOT NULL DEFAULT 'starter'");
+  }
+  if (!agcols.some((c) => c.name === 'tools_json')) {
+    db.exec('ALTER TABLE agents ADD COLUMN tools_json TEXT');
+  }
   const p4cols = db.prepare('PRAGMA table_info(user_settings)').all() as unknown as Array<{ name: string }>;
   if (!p4cols.some((c) => c.name === 'kb_chat_enabled')) {
     db.exec('ALTER TABLE user_settings ADD COLUMN kb_chat_enabled INTEGER NOT NULL DEFAULT 0');
@@ -618,6 +640,8 @@ export interface Agent {
   system_prompt: string; model: string | null; status: 'draft' | 'published';
   owner_user_id: number | null; visibility: 'private' | 'public'; approval: 'pending' | 'approved' | 'rejected';
   slug?: string | null;
+  tier?: 'starter' | 'professional' | 'expert';
+  tools_json?: string | null;
   created_by: number | null; created_at: string; updated_at: string;
 }
 
@@ -644,6 +668,8 @@ export function isSystemAgent(a: Agent | undefined | null): boolean {
 export type AgentInput = {
   name: string; icon?: string; category?: string; description?: string;
   systemPrompt: string; model?: string | null;
+  tier?: 'starter' | 'professional' | 'expert';
+  tools?: string[];
 };
 
 export function createAgent(db: Db, input: AgentInput, createdBy?: number): Agent {
@@ -654,9 +680,10 @@ export function createAgent(db: Db, input: AgentInput, createdBy?: number): Agen
 }
 /** A user-created agent: private by default; public listing needs Owner approval. */
 export function createUserAgent(db: Db, ownerUserId: number, input: AgentInput): Agent {
-  const r = db.prepare(`INSERT INTO agents (name, icon, category, description, system_prompt, model, status, owner_user_id, visibility, approval, created_by)
-    VALUES (?, ?, ?, ?, ?, ?, 'published', ?, 'private', 'approved', ?)`)
-    .run(input.name, input.icon || '🤖', input.category || 'General', input.description ?? '', input.systemPrompt, input.model ?? null, ownerUserId, ownerUserId);
+  const r = db.prepare(`INSERT INTO agents (name, icon, category, description, system_prompt, model, status, owner_user_id, visibility, approval, created_by, tier, tools_json)
+    VALUES (?, ?, ?, ?, ?, ?, 'published', ?, 'private', 'approved', ?, ?, ?)`)
+    .run(input.name, input.icon || '🤖', input.category || 'General', input.description ?? '', input.systemPrompt, input.model ?? null, ownerUserId, ownerUserId,
+      input.tier ?? 'starter', JSON.stringify(input.tools ?? []));
   return db.prepare('SELECT * FROM agents WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as Agent;
 }
 export function listAgentsByOwner(db: Db, ownerUserId: number): Agent[] {
@@ -690,8 +717,9 @@ export function canAccessAgent(a: Agent, userId: number | null): boolean {
   return userId != null && a.owner_user_id === userId;
 }
 export function updateAgent(db: Db, id: number, input: AgentInput): Agent | undefined {
-  db.prepare(`UPDATE agents SET name=?, icon=?, category=?, description=?, system_prompt=?, model=?, updated_at=datetime('now') WHERE id=?`)
-    .run(input.name, input.icon || '🤖', input.category || 'General', input.description ?? '', input.systemPrompt, input.model ?? null, id);
+  db.prepare(`UPDATE agents SET name=?, icon=?, category=?, description=?, system_prompt=?, model=?, tier=?, tools_json=?, updated_at=datetime('now') WHERE id=?`)
+    .run(input.name, input.icon || '🤖', input.category || 'General', input.description ?? '', input.systemPrompt, input.model ?? null,
+      input.tier ?? 'starter', JSON.stringify(input.tools ?? []), id);
   return getAgent(db, id);
 }
 export function getAgent(db: Db, id: number): Agent | undefined {

@@ -120,6 +120,15 @@ textarea{min-height:84px;resize:vertical}
       <p class="msg" id="mediaTestMsg"></p>
       <img id="imageTestPreview" alt="" style="max-width:220px;border-radius:10px;display:none">
       <p class="sub">Vision: sends a tiny red image and checks the model answers “red”. Image generation unlocks for users only after a real image comes back here.</p>
+      <h2 style="margin-top:18px">🧪 Agent evaluation (Phase 6) — real model calls</h2>
+      <div class="row">
+        <div><label>Agent ID</label><input id="evalAgentId" type="number" min="1" placeholder="e.g. 12"></div>
+      </div>
+      <label>Cases (JSON array: prompt + optional mustContain / mustNotContain)</label>
+      <textarea id="evalCases" rows="4" style="width:100%;box-sizing:border-box">[{"prompt":"Say hello in one short sentence.","mustContain":"hello"}]</textarea>
+      <button class="btn ghost" id="evalRunBtn" style="margin-top:8px">▶ Run evaluation</button>
+      <p class="msg" id="evalMsg"></p>
+      <pre id="evalOut" style="white-space:pre-wrap;font-size:12px"></pre>
     </div>
 
     <div class="card">
@@ -633,6 +642,20 @@ $('imageTestBtn').addEventListener('click', async () => {
     m.textContent = `✅ Image generation works with ${d.model} — it is now unlocked for users.`;
     m.className = 'msg ok';
   } catch (e) { m.textContent = '❌ ' + (e.message || 'Image generation test failed.'); m.className = 'msg err'; }
+});
+$('evalRunBtn').addEventListener('click', async () => {
+  const m = $('evalMsg'); const out = $('evalOut');
+  const id = Number($('evalAgentId').value);
+  let cases;
+  try { cases = JSON.parse($('evalCases').value); } catch { m.textContent = '❌ Cases are not valid JSON.'; m.className = 'msg err'; return; }
+  if (!id) { m.textContent = '❌ Enter an agent ID first.'; m.className = 'msg err'; return; }
+  m.textContent = 'Running real evaluation calls…'; m.className = 'msg'; out.textContent = '';
+  try {
+    const d = await api(`/api/owner/agents/${id}/eval`, { method: 'POST', headers: headers(), body: JSON.stringify({ cases }) });
+    m.textContent = `✅ Passed ${d.passed}/${d.total} (run #${d.runId}).`;
+    m.className = 'msg ok';
+    out.textContent = d.results.map((r, i) => `${r.passed ? '✅' : '❌'} Case ${i + 1}: ${r.prompt}\n   → ${(r.reply || r.error || '').slice(0, 200)}`).join('\n');
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Evaluation failed.'); m.className = 'msg err'; }
 });
 $('loadBtn').addEventListener('click', () => setTimeout(loadAgents, 400));
 if (SECRET) setTimeout(loadAgents, 400);

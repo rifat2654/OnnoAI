@@ -395,6 +395,10 @@ function exploreView() {
         <span class="tile t-flow">💻</span>
         <span><h3>${t('codeTitle')}</h3><p>${t('codeSub')}</p></span>
         <span class="badge" style="margin:0 0 0 auto">${t('badgeLive')}</span></button>` : ''}
+    ${(!q || ('agent team ' + t('teamTitle')).toLowerCase().includes(q)) ? `<button class="row-card" id="teamRow">
+        <span class="tile t-agents">👥</span>
+        <span><h3>${t('teamTitle')}</h3><p>${t('teamSub')}</p></span>
+        <span class="badge" style="margin:0 0 0 auto">${t('badgeLive')}</span></button>` : ''}
     ${secs.length ? secs.map((s) => { const L = secL(s); return `<button class="row-card" data-section="${s.id}">
         <span class="tile ${TILE[s.id]}">${ICONS[s.id]}</span>
         <span><h3>${esc(s.title)}</h3><p>${esc(L.description)}</p></span>
@@ -414,6 +418,8 @@ function exploreView() {
   if (memRow) memRow.onclick = () => { haptic(); navigate('memory'); };
   const codeRow = document.getElementById('codeRow');
   if (codeRow) codeRow.onclick = () => { haptic(); navigate('code'); };
+  const teamRow = document.getElementById('teamRow');
+  if (teamRow) teamRow.onclick = () => { haptic(); navigate('team'); };
 }
 async function apiGet(path) {
   const headers = {};
@@ -550,14 +556,41 @@ function builderView(existing, prefill) {
     <div class="field"><label for="bDesc">${t('fieldDesc')}</label><textarea id="bDesc" maxlength="500" rows="2">${esc(v.description || '')}</textarea></div>
     <div class="field"><label for="bPrompt">${t('fieldPrompt')} *</label><textarea id="bPrompt" maxlength="8000" rows="7">${esc(v.systemPrompt || v.system_prompt || '')}</textarea>
     <p class="sub" style="margin:6px 2px 0">${t('promptHint')}</p></div>
+    <div class="field"><label for="bTier">${t('tierLabel')}</label>
+      <select id="bTier" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <option value="starter" ${(!v.tier || v.tier === 'starter') ? 'selected' : ''}>Starter — ${t('tierStarterBlurb')}</option>
+        <option value="professional" ${v.tier === 'professional' ? 'selected' : ''}>Professional — ${t('tierProBlurb')}</option>
+        <option value="expert" ${v.tier === 'expert' ? 'selected' : ''}>Expert — ${t('tierExpertBlurb')}</option>
+      </select></div>
+    <div class="field"><label>${t('toolsLabel')}</label><div id="bTools" style="display:flex;flex-direction:column;gap:6px"><p class="sub">${t('thinking')}</p></div>
+    <p class="sub" style="margin:6px 2px 0">${t('toolsHint')}</p></div>
     <button class="btn" id="bSave" style="width:100%">${t('saveAgentBtn')}</button>
     <p class="form-msg" id="bMsg"></p>
     <button class="btn" id="bBack" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:10px">${t('backToAgents')}</button>`;
   document.getElementById('bBack').onclick = () => { state.view = 'agents'; state.agentTab = 'mine'; agentsView(); };
+  // Phase 6: tools catalog + tier defaults (template tiers pre-check their tools).
+  const renderTools = async (preChecked) => {
+    if (!state.toolCatalog) { const r = await apiGet('/api/tools'); state.toolCatalog = r.ok ? r.data.tools : []; }
+    const box = document.getElementById('bTools');
+    if (!box) return;
+    box.innerHTML = state.toolCatalog.map((tool) => `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-tool="${tool.id}" ${preChecked.includes(tool.id) ? 'checked' : ''}> <span>${esc(tool.name)} — <span class="sub">${esc(tool.description)}</span></span></label>`).join('') || `<p class="sub">${t('loadError')}</p>`;
+  };
+  renderTools(v.tools || []);
+  const tierSel = document.getElementById('bTier');
+  tierSel.onchange = () => {
+    if (v.tiers && v.tiers[tierSel.value]) renderTools(v.tiers[tierSel.value].tools || []);
+  };
   document.getElementById('bSave').onclick = async () => {
-    const body = { name: document.getElementById('bName').value, icon: document.getElementById('bIcon').value,
+    const tools = [...document.querySelectorAll('[data-tool]:checked')].map((c) => c.dataset.tool);
+    const promptVal = document.getElementById('bPrompt').value;
+    let body = { name: document.getElementById('bName').value, icon: document.getElementById('bIcon').value,
       category: document.getElementById('bCategory').value, description: document.getElementById('bDesc').value,
-      systemPrompt: document.getElementById('bPrompt').value };
+      systemPrompt: promptVal, tier: tierSel.value, tools };
+    // From a template with an UNEDITED prompt: let the server compose the
+    // tier's prompt + tools authoritatively.
+    if (!existing && v.templateId && promptVal.trim() === (v.systemPrompt || '').trim()) {
+      body = { templateId: v.templateId, tier: tierSel.value, name: body.name };
+    }
     const m = document.getElementById('bMsg');
     const { ok, data } = existing
       ? await apiSend(`/api/me/agents/${existing.id}`, 'PUT', body)
@@ -586,7 +619,7 @@ async function templatesView() {
   $app.querySelectorAll('[data-tpl]').forEach((el) => el.addEventListener('click', () => {
     const tp = templates[Number(el.dataset.tpl)];
     haptic();
-    builderView(null, { name: LANG === 'bn' && tp.nameBn ? tp.nameBn : tp.name, icon: tp.icon, category: tp.category, description: LANG === 'bn' && tp.descriptionBn ? tp.descriptionBn : tp.description, systemPrompt: tp.systemPrompt });
+    builderView(null, { name: LANG === 'bn' && tp.nameBn ? tp.nameBn : tp.name, icon: tp.icon, category: tp.category, description: LANG === 'bn' && tp.descriptionBn ? tp.descriptionBn : tp.description, systemPrompt: tp.systemPrompt, templateId: tp.id, tiers: tp.tiers, tools: [] });
   }));
   window.scrollTo({ top: 0 });
 }
@@ -603,7 +636,17 @@ async function agentDetail(id) {
     ${state.aiConfigured
       ? `<button class="btn" id="startChatBtn" style="width:100%">${t('startChat')}</button>`
       : `<div class="state" style="padding:18px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}
+    <div id="agentAnalytics"></div>
     <button class="btn" id="backAgents" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:12px">${t('backToAgents')}</button>`;
+  apiGet('/api/agents/' + a.id + '/analytics').then((r) => {
+    const box = document.getElementById('agentAnalytics');
+    if (!box || !r.ok) return;
+    const d = r.data;
+    box.innerHTML = `<div class="card" style="margin-top:12px"><h4 style="margin:0 0 6px">📊 ${t('analyticsTitle')} · ${esc(d.tier)}</h4>
+      <p class="muted" style="margin:0">${t('analyticsRequests')}: <b>${d.totals.requests}</b> (${d.totals.ok} ✅ / ${d.totals.errors} ❌) · ${t('analyticsConversations')}: <b>${d.conversations}</b></p>
+      <p class="muted" style="margin:4px 0 0">${t('analyticsTokens')}: ${d.totals.prompt_tokens} + ${d.totals.completion_tokens}</p>
+      ${d.toolRuns.length ? `<p class="muted" style="margin:4px 0 0">${t('analyticsTools')}: ${d.toolRuns.map((x) => `${esc(x.tool)} ×${x.n}`).join(' · ')}</p>` : ''}</div>`;
+  }).catch(() => {});
   const sc = document.getElementById('startChatBtn');
   if (sc) sc.onclick = () => { haptic(); agentChat(a); };
   document.getElementById('backAgents').onclick = () => { haptic(); state.view = 'agents'; agentsView(); };
@@ -1544,7 +1587,40 @@ async function codeEditorView() {
   };
 }
 
-const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView, kb: kbView, memory: memoryView, research: researchView, code: codeView, codeEditor: codeEditorView };
+/* ================= Phase 6 view: Agent Team ================= */
+async function teamView() {
+  const [mine, pub] = await Promise.all([apiGet('/api/me/agents'), apiGet('/api/agents')]);
+  const pool = [...(mine.ok ? mine.data.agents : []), ...(pub.ok ? pub.data.agents : [])];
+  const seen = new Set(); const agents = pool.filter((a) => !seen.has(a.id) && seen.add(a.id));
+  state.teamPick = state.teamPick || [];
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>👥 ${t('teamTitle')}</h2></div>
+    <p class="muted" style="margin:0 2px 12px">${t('teamIntro')}</p>
+    ${agents.length ? agents.map((a) => `<label class="row-card" style="cursor:pointer"><span class="tile t-agents">${esc(a.icon)}</span><span><h3>${esc(a.name)}</h3><p>${esc(a.category)} · ${esc(a.tier || 'starter')}</p></span><input type="checkbox" data-team-pick="${a.id}" ${state.teamPick.includes(a.id) ? 'checked' : ''} style="margin:0 0 0 auto;width:20px;height:20px"></label>`).join('') : emptyState(t('teamEmptyTitle'), t('teamEmptyText'))}
+    <div class="field" style="margin-top:12px"><label>${t('teamTaskLabel')}</label><input id="teamTask" type="text" maxlength="2000" placeholder="${t('teamTaskPlaceholder')}"></div>
+    <button class="btn" id="teamGo" style="width:100%">${t('teamGo')}</button>
+    <p class="form-msg" id="teamMsg"></p>
+    <div id="teamResults"></div>`;
+  $app.querySelectorAll('[data-team-pick]').forEach((c) => c.onchange = () => {
+    const id = Number(c.dataset.teamPick);
+    state.teamPick = c.checked ? [...state.teamPick, id].slice(0, 3) : state.teamPick.filter((x) => x !== id);
+    if (c.checked && state.teamPick.length >= 3) teamView();
+  });
+  document.getElementById('teamGo').onclick = async () => {
+    const task = document.getElementById('teamTask').value.trim();
+    const msg = document.getElementById('teamMsg');
+    const box = document.getElementById('teamResults');
+    if (state.teamPick.length < 2) { msg.textContent = t('teamPickTwo'); msg.className = 'form-msg err'; return; }
+    if (!task) return;
+    box.innerHTML = `<p class="muted">${t('thinking')}</p>`;
+    const r = await apiSend('/api/agents/team', 'POST', { agentIds: state.teamPick, task });
+    if (!r.ok) { box.innerHTML = ''; msg.textContent = et(r.data.error) || t('loadError'); msg.className = 'form-msg err'; return; }
+    box.innerHTML = r.data.answers.map((x) => `<div class="card" style="margin-top:10px"><h4 style="margin:0 0 4px">${esc(x.icon)} ${esc(x.name)}</h4><div style="white-space:pre-wrap">${esc(x.text)}</div></div>`).join('') +
+      `<div class="card" style="margin-top:10px;border:1px solid var(--accent)"><h4 style="margin:0 0 4px">🧩 ${t('teamSynthesis')}</h4><div style="white-space:pre-wrap">${esc(r.data.synthesis)}</div></div>`;
+  };
+}
+
+const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView, kb: kbView, memory: memoryView, research: researchView, code: codeView, codeEditor: codeEditorView, team: teamView };
 const AUTH_VIEWS = { register: () => registerView(), login: () => loginView(), forgot: () => forgotView() };
 function navigate(view) {
   state.view = view; state.detail = null;

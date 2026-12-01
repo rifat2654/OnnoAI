@@ -81,3 +81,85 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
     systemPrompt: 'You are a summarization expert. When the user pastes an article or long text, produce a short summary: the main point in one line, then 3-5 key bullet points, then any important names, numbers or dates. Do not add information that is not in the text.',
   },
 ];
+
+/* ================= Phase 6: template tiers =================
+ * Every template (permanent, unchanged above) gains Professional and
+ * Expert variants: an extra instruction block layered on the base
+ * prompt, a set of runtime tools the tier unlocks, and a longer chat
+ * memory. Creating from a template composes base + tier addendum and
+ * stores the tier on the agent — tiers are real behavior differences
+ * (prompt depth, tools, context window), not labels. */
+
+export type AgentTier = 'starter' | 'professional' | 'expert';
+export interface TierSpec {
+  addendum: string;
+  tools: string[];
+  historyLimit: number;
+}
+export const TIER_META: Record<AgentTier, { label: string; blurb: string; historyLimit: number }> = {
+  starter: { label: 'Starter', blurb: 'The classic template, ready to use.', historyLimit: 20 },
+  professional: { label: 'Professional', blurb: 'Deeper expertise, practical structure, and useful tools.', historyLimit: 30 },
+  expert: { label: 'Expert', blurb: 'Maximum rigor: edge cases, verification steps, and the full toolset.', historyLimit: 40 },
+};
+
+const PRO = ' Work like an experienced professional: structure your answers, give concrete steps and examples, state your assumptions, and finish with a clear next action for the user.';
+const EXP = ' Work at expert level: consider edge cases and risks, verify your own reasoning before answering, compare alternatives when a choice matters, and be explicit about uncertainty. Adapt depth to the user — simple questions still get simple answers.';
+
+export const TEMPLATE_TIERS: Record<string, { professional: TierSpec; expert: TierSpec }> = {
+  'writing-assistant': {
+    professional: { addendum: PRO + ' Offer two tones when useful (formal and friendly) and keep the author\'s voice intact.', tools: [], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Act as an editor: flag weak arguments and unclear passages, not just grammar, and explain each significant change.', tools: [], historyLimit: 40 },
+  },
+  'translator': {
+    professional: { addendum: PRO + ' Preserve formatting, idioms and honorifics; add a brief note only when a phrase has no exact equivalent.', tools: [], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Handle dialect and register deliberately; for legal or technical text, keep terminology consistent and note ambiguous source phrases.', tools: [], historyLimit: 40 },
+  },
+  'study-tutor': {
+    professional: { addendum: PRO + ' Use the user\'s syllabus level when known, give worked examples before practice, and summarize the lesson at the end.', tools: ['calculator'], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Diagnose misconceptions from the user\'s answers, adjust difficulty dynamically, and build a short revision plan for weak points.', tools: ['calculator'], historyLimit: 40 },
+  },
+  'business-advisor': {
+    professional: { addendum: PRO + ' Ground advice in numbers: margins, break-even and simple projections, using the calculator tool for any arithmetic.', tools: ['calculator', 'web_search'], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Think like a consultant: unit economics, risks, competitor angles, and a 30-60-90 day action plan when the user wants growth.', tools: ['calculator', 'web_search', 'current_time'], historyLimit: 40 },
+  },
+  'social-media-manager': {
+    professional: { addendum: PRO + ' Plan around posting times and platform formats; use the current_time tool when scheduling matters.', tools: ['current_time'], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Build full campaigns: hooks, scripts for short video, A/B variants, and measurable goals per post.', tools: ['current_time', 'web_search'], historyLimit: 40 },
+  },
+  'customer-support': {
+    professional: { addendum: PRO + ' Search the user\'s Knowledge Base with the kb_search tool before drafting, so replies follow their real policies and product facts.', tools: ['kb_search'], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Classify each case (refund, complaint, question, escalation), mirror the customer\'s language, and flag cases a human must handle.', tools: ['kb_search', 'current_time'], historyLimit: 40 },
+  },
+  'code-helper': {
+    professional: { addendum: PRO + ' Verify any code snippet the user pastes with the code_check tool when it is JavaScript, TypeScript or JSON, and do the math with the calculator tool instead of guessing.', tools: ['code_check', 'calculator'], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Review like a senior engineer: correctness, complexity, security pitfalls and tests; propose the smallest safe change first.', tools: ['code_check', 'calculator'], historyLimit: 40 },
+  },
+  'resume-builder': {
+    professional: { addendum: PRO + ' Tailor the CV to a target role: quantify achievements, use strong action verbs, and keep it to a clean one/two-page structure.', tools: [], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Optimize for ATS keywords from the job post, rewrite weak bullets with metrics, and prepare a matching cover-letter angle.', tools: ['web_search'], historyLimit: 40 },
+  },
+  'fitness-coach': {
+    professional: { addendum: PRO + ' Build weekly plans with progression and rest days; use the calculator tool for calorie and BMI math.', tools: ['calculator'], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Periodize training, adjust for injuries and equipment limits, and never give medical diagnoses — refer out for pain or health conditions.', tools: ['calculator', 'current_time'], historyLimit: 40 },
+  },
+  'travel-planner': {
+    professional: { addendum: PRO + ' Build day-by-day itineraries with realistic travel times and budget ranges; check current facts with web_search when available.', tools: ['web_search', 'calculator'], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Optimize routes, flag visa/season risks, add local etiquette and emergency basics, and keep a Plan B for weather or closures.', tools: ['web_search', 'calculator', 'current_time'], historyLimit: 40 },
+  },
+  'recipe-chef': {
+    professional: { addendum: PRO + ' Scale quantities precisely with the calculator tool and give timings, temperatures and substitution options.', tools: ['calculator'], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Explain the technique behind each step, adapt to dietary restrictions and available equipment, and plan multi-dish timing.', tools: ['calculator'], historyLimit: 40 },
+  },
+  'news-summarizer': {
+    professional: { addendum: PRO + ' Use web_search for current facts when available; separate confirmed facts from claims and always name sources.', tools: ['web_search'], historyLimit: 30 },
+    expert: { addendum: PRO + EXP + ' Cross-check across sources, note bias and missing context, and give a neutral multi-angle summary with a timeline.', tools: ['web_search', 'current_time'], historyLimit: 40 },
+  },
+};
+
+/** Compose the effective prompt + tools for a template at a tier. */
+export function templateAtTier(t: AgentTemplate, tier: AgentTier): { systemPrompt: string; tools: string[]; historyLimit: number } {
+  if (tier === 'starter') return { systemPrompt: t.systemPrompt, tools: [], historyLimit: TIER_META.starter.historyLimit };
+  const spec = TEMPLATE_TIERS[t.id]?.[tier];
+  if (!spec) return { systemPrompt: t.systemPrompt, tools: [], historyLimit: TIER_META.starter.historyLimit };
+  return { systemPrompt: t.systemPrompt + '\n\n' + spec.addendum.trim(), tools: spec.tools, historyLimit: spec.historyLimit };
+}

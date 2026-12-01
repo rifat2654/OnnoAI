@@ -1,0 +1,148 @@
+/**
+ * Phase 6 — Agent Tool Execution Runtime.
+ *
+ * A small catalog of REAL, safe, server-side tools an agent may be
+ * granted (per-agent tools list, set in the builder or by template
+ * tier). The model requests a tool by replying with a JSON object
+ * {"tool": "<id>", "args": {...}} — the server executes it, logs the
+ * run (agent_tool_runs), and makes one follow-up call with the real
+ * result. Nothing about a tool is simulated: the calculator really
+ * computes (a hand-written parser — no eval), kb_search really
+ * retrieves, web_search really calls the configured provider (and
+ * honestly reports when none is configured), code_check really parses.
+ */
+import type { Db } from './db.js';
+import { retrieveKb } from './kb.js';
+import { webSearch } from './search.js';
+import { staticCheck } from './code.js';
+
+export interface ToolDef { id: string; name: string; description: string; argsHint: string }
+export const TOOL_CATALOG: ToolDef[] = [
+  { id: 'calculator', name: 'Calculator', description: 'Exact arithmetic: + - * / % ^, parentheses, sqrt/abs/round.', argsHint: '{"expression": "1250 * 0.85 + 40"}' },
+  { id: 'current_time', name: 'Current time', description: 'The current date and time (Dhaka + UTC).', argsHint: '{}' },
+  { id: 'kb_search', name: 'Knowledge Base search', description: "Search the chatting user's own Knowledge Base documents.", argsHint: '{"query": "refund policy"}' },
+  { id: 'web_search', name: 'Web search', description: 'Search the live web (only works when a search provider is configured on the server).', argsHint: '{"query": "Dhaka metro rail new schedule"}' },
+  { id: 'code_check', name: 'Code check', description: 'Static syntax check for JavaScript / TypeScript / JSON / HTML snippets.', argsHint: '{"path": "main.js", "content": "...code..."}' },
+];
+export const TOOL_IDS = new Set(TOOL_CATALOG.map((t) => t.id));
+export function validTools(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  return [...new Set(input.filter((x): x is string => typeof x === 'string' && TOOL_IDS.has(x)))];
+}
+
+/* ---- Safe arithmetic evaluator (recursive descent; NO eval) ---- */
+export function evaluateExpression(input: string): number {
+  const src = String(input ?? '').slice(0, 500);
+  let i = 0;
+  const peek = () => src[i];
+  const eat = (ch?: string) => { while (src[i] === ' ') i++; if (ch && src[i] === ch) { i++; return true; } return false; };
+  function parseExpr(): number {
+    let v = parseTerm();
+    for (;;) { if (eat('+')) v += parseTerm(); else if (eat('-')) v -= parseTerm(); else return v; }
+  }
+  function parseTerm(): number {
+    let v = parseFactor();
+    for (;;) { if (eat('*')) v *= parseFactor(); else if (eat('/')) v /= parseFactor(); else if (eat('%')) v %= parseFactor(); else return v; }
+  }
+  function parseFactor(): number {
+    let base = parseUnary();
+    if (eat('^')) base = Math.pow(base, parseFactor());
+    return base;
+  }
+  function parseUnary(): number {
+    if (eat('-')) return -parseUnary();
+    if (eat('+')) return parseUnary();
+    return parseAtom();
+  }
+  function parseAtom(): number {
+    while (src[i] === ' ') i++;
+    if (peek() === '(') { i++; const v = parseExpr(); if (!eat(')')) throw new Error('Missing closing parenthesis'); return v; }
+    const num = /^[0-9]*\.?[0-9]+/.exec(src.slice(i));
+    if (num) { i += num[0].length; return parseFloat(num[0]); }
+    const fn = /^(sqrt|abs|round|floor|ceil)\b/.exec(src.slice(i));
+    if (fn) {
+      i += fn[0].length;
+      if (!eat('(')) throw new Error('Expected ( after function');
+      const v = parseExpr();
+      if (!eat(')')) throw new Error('Missing closing parenthesis');
+      return { sqrt: Math.sqrt, abs: Math.abs, round: Math.round, floor: Math.floor, ceil: Math.ceil }[fn[1] as 'sqrt'](v);
+    }
+    throw new Error(`Unexpected character: ${peek() ?? 'end of input'}`);
+  }
+  const value = parseExpr();
+  while (src[i] === ' ') i++;
+  if (i < src.length) throw new Error(`Unexpected trailing input: ${src.slice(i)}`);
+  if (!Number.isFinite(value)) throw new Error('The result is not a finite number.');
+  return value;
+}
+
+/* ---- Tool protocol ---- */
+export function toolInstruction(tools: string[]): string {
+  if (!tools.length) return '';
+  const lines = TOOL_CATALOG.filter((t) => tools.includes(t.id))
+    .map((t) => `- ${t.id}: ${t.description} Args example: ${t.argsHint}`).join('\n');
+  return `\n\nYou have tools. When a tool would give a more accurate answer, reply with ONLY a JSON object ` +
+    `{"tool": "<id>", "args": {...}} and nothing else — the system will run it and give you the real result, then you answer the user. ` +
+    `Never invent tool results. Available tools:\n${lines}`;
+}
+
+export function extractToolCall(text: string): { tool: string; args: Record<string, unknown> } | null {
+  const m = text.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try {
+    const j = JSON.parse(m[0]);
+    if (j && typeof j.tool === 'string' && TOOL_IDS.has(j.tool)) {
+      return { tool: j.tool, args: (j.args && typeof j.args === 'object') ? j.args : {} };
+    }
+  } catch { /* not a tool call */ }
+  return null;
+}
+
+/* ---- Execution ---- */
+export interface ToolRunResult { ok: boolean; text: string }
+export async function runTool(db: Db, toolId: string, args: Record<string, unknown>, ctx: { userId: number }): Promise<ToolRunResult> {
+  try {
+    switch (toolId) {
+      case 'calculator': {
+        const value = evaluateExpression(String(args.expression ?? ''));
+        return { ok: true, text: `${String(args.expression)} = ${Math.round(value * 1e10) / 1e10}` };
+      }
+      case 'current_time': {
+        const now = new Date();
+        const dhaka = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dhaka', dateStyle: 'full', timeStyle: 'short' }).format(now);
+        return { ok: true, text: `Now: ${dhaka} (Asia/Dhaka) · ${now.toISOString()} (UTC)` };
+      }
+      case 'kb_search': {
+        const hits = retrieveKb(db, ctx.userId, String(args.query ?? ''), 4);
+        if (!hits.length) return { ok: true, text: 'No matching passages were found in the Knowledge Base.' };
+        return { ok: true, text: hits.map((h, i) => `[${i + 1}] (from "${h.title}", part ${h.chunkIndex + 1}) ${h.text}`).join('\n\n') };
+      }
+      case 'web_search': {
+        try {
+          const { provider, results } = await webSearch(String(args.query ?? ''), 5);
+          if (!results.length) return { ok: true, text: 'The web search returned no results.' };
+          return { ok: true, text: results.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}\n${r.snippet}`).join('\n\n') + `\n(provider: ${provider})` };
+        } catch (e: any) {
+          if (e?.code === 'SEARCH_NOT_CONFIGURED') {
+            return { ok: false, text: 'Web search is NOT available on this server (no search provider is configured). Tell the user you cannot check the live web right now.' };
+          }
+          throw e;
+        }
+      }
+      case 'code_check': {
+        const r = await staticCheck({ path: String(args.path ?? 'snippet.js'), content: String(args.content ?? '') });
+        if (r.note && !r.errors.length && !r.ok) return { ok: false, text: r.note };
+        return { ok: true, text: r.ok ? `${r.path}: no syntax problems found (${r.language}).` : `${r.path}: problems found — ${r.errors.join('; ')}` };
+      }
+      default:
+        return { ok: false, text: `Unknown tool: ${toolId}` };
+    }
+  } catch (e: any) {
+    return { ok: false, text: `Tool ${toolId} failed: ${String(e?.message ?? 'unknown error').slice(0, 300)}` };
+  }
+}
+
+export function logToolRun(db: Db, agentId: number, userId: number, tool: string, args: unknown, result: ToolRunResult): void {
+  db.prepare('INSERT INTO agent_tool_runs (agent_id, user_id, tool, args_json, ok, result_preview) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(agentId, userId, tool, JSON.stringify(args).slice(0, 1000), result.ok ? 1 : 0, result.text.slice(0, 500));
+}
