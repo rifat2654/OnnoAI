@@ -6,3 +6,8 @@ dist/
 *.db-shm
 data/
 .DS_Store
+local.properties
+.gradle/
+build/
+app/build/
+*.apk

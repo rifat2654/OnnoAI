@@ -7,10 +7,26 @@ server-side matching engine verifies them against pending payments.
 
 ## Honest status
 
-**Source complete. NOT compiled and NOT tested on a real device yet**
-(no Android SDK on the build server). Build it with Android Studio,
-install it on the owner's phone, pair it, and run one small real
-payment per provider before relying on automatic verification.
+**Built and verified on 2026-12-02** (this machine): the Gradle build
+succeeds end-to-end — `app-debug.apk` (4.1 MB, debug-signed) and a
+release APK (3.3 MB, signed with the owner's local release key,
+signature verified with apksigner). Package `ai.onno.companion`,
+minSdk 26, targetSdk 34, permissions exactly RECEIVE_SMS / INTERNET /
+ACCESS_NETWORK_STATE. The release build was produced with the
+`lintVital` tasks excluded (the lint toolchain's own dependency graph
+was not vendored); all compile/package tasks ran for real. The
+release keystore lives OUTSIDE this repository (owner's machine,
+`~/tools/onno-companion-release.jks` + password file) — back both up;
+losing them means future updates must be installed as a fresh app.
+
+**Still NOT tested on a real device.** Install it on the owner's
+phone, pair it, and run one small real payment per provider before
+relying on automatic verification. No emulator was available either
+(no KVM on the build machine).
+
+Build locally with `./gradlew assembleDebug` (Android SDK 34 +
+JDK 17). In Android Studio: open this folder, let Gradle sync, then
+Build → Build APK(s).
 
 ## How it works
 
