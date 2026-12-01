@@ -19,19 +19,65 @@
  *     unified AiResult / AiError shapes.
  */
 import type { Db } from '../db.js';
-import { listAiModelConfig, getAiDefaultModel } from '../db.js';
-import { MODELS, CODE_DEFAULT_MODEL, getModel } from './registry.js';
+import { listAiModelConfig, getAiDefaultModel, getProviderState } from '../db.js';
+import { MODELS, PROVIDERS, CODE_DEFAULT_MODEL, getModel } from './registry.js';
 import { geminiAdapter } from './geminiAdapter.js';
+import { openaiAdapter, deepseekAdapter, groqAdapter, xaiAdapter } from './openAiCompat.js';
+import { anthropicAdapter } from './anthropicAdapter.js';
 import { AiError, type AiRequest, type AiResult, type ProviderAdapter } from './types.js';
 
 const ADAPTERS: Record<string, ProviderAdapter> = {
   gemini: geminiAdapter,
-  // B6+: openai / anthropic / deepseek / groq adapters register here,
-  // one at a time, each only with its own Owner-provided credentials.
+  openai: openaiAdapter,
+  anthropic: anthropicAdapter,
+  deepseek: deepseekAdapter,
+  groq: groqAdapter,
+  xai: xaiAdapter,
 };
 
 export function getAdapter(providerId: string): ProviderAdapter | null {
   return ADAPTERS[providerId] ?? null;
+}
+
+export type ProviderRuntimeState = 'verified' | 'key_present_unverified' | 'not_configured' | 'no_adapter';
+
+/** Phase 2 routability gate. A provider is routable only when an adapter
+ *  is registered, its server-side key exists, AND it has passed a REAL
+ *  generation verification. Gemini is the standing exception: its key +
+ *  generation path were verified in production on 2026-11-30 (Dashboard
+ *  test + live agent chats), so configured ⇒ verified for gemini. */
+export function providerRuntimeState(db: Db, providerId: string): ProviderRuntimeState {
+  const adapter = ADAPTERS[providerId];
+  if (!adapter) return 'no_adapter';
+  if (!adapter.isConfigured()) return 'not_configured';
+  if (providerId === 'gemini') return 'verified';
+  const st = getProviderState(db, providerId);
+  return st?.verified_at ? 'verified' : 'key_present_unverified';
+}
+
+export function providerReady(db: Db, providerId: string): boolean {
+  return providerRuntimeState(db, providerId) === 'verified';
+}
+
+/** Owner-facing per-provider status for the Control Center. */
+export function describeProviders(db: Db) {
+  return PROVIDERS.map((p) => {
+    const state = providerRuntimeState(db, p.id);
+    const st = getProviderState(db, p.id);
+    return {
+      id: p.id,
+      displayName: p.displayName,
+      /** Static catalog status (B1 field, kept for compatibility). */
+      status: p.status,
+      adapterRegistered: !!ADAPTERS[p.id],
+      configured: !!ADAPTERS[p.id]?.isConfigured(),
+      state,
+      verifiedAt: p.id === 'gemini' ? null : (st?.verified_at ?? null),
+      verifiedModel: p.id === 'gemini' ? null : (st?.verified_model ?? null),
+      lastError: st?.last_error ?? null,
+      models: MODELS.filter((m) => m.provider === p.id).map((m) => m.id),
+    };
+  });
 }
 
 function disabledSet(db: Db): Set<string> {
@@ -43,7 +89,7 @@ function candidateUsable(db: Db, disabled: Set<string>, candidate: string): bool
   if (!info) return true; // unknown id → legacy passthrough (transport protects)
   if (info.status !== 'active') return false;
   if (disabled.has(candidate)) return false;
-  if (!ADAPTERS[info.provider]) return false; // provider not connected
+  if (!providerReady(db, info.provider)) return false; // adapter + key + verified
   return true;
 }
 
@@ -60,7 +106,7 @@ export function resolveModel(db: Db, agentModel?: string | null): string {
     if (c && candidateUsable(db, disabled, c)) return c;
   }
   for (const m of MODELS) {
-    if (m.status === 'active' && !disabled.has(m.id) && ADAPTERS[m.provider]) return m.id;
+    if (m.status === 'active' && !disabled.has(m.id) && providerReady(db, m.provider)) return m.id;
   }
   return CODE_DEFAULT_MODEL;
 }
@@ -126,8 +172,9 @@ export function describeModels(db: Db) {
       ...m,
       enabled,
       isDefault: (row?.is_default ?? 0) === 1,
-      selectable: m.status === 'active' && enabled && !!ADAPTERS[m.provider],
+      selectable: m.status === 'active' && enabled && providerReady(db, m.provider),
       adapterRegistered: !!ADAPTERS[m.provider],
+      providerState: providerRuntimeState(db, m.provider),
     };
   });
 }

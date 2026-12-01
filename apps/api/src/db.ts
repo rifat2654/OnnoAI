@@ -105,7 +105,7 @@ export function migrate(db: Db): void {
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
     theme TEXT NOT NULL DEFAULT 'auto' CHECK (theme IN ('auto','dark','light')),
     notifications INTEGER NOT NULL DEFAULT 1,
-    language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en','bn')),
+    language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en','bn','hi','ar')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   -- Account deletion is a REQUEST the owner reviews (never instant, never silent).
@@ -313,6 +313,94 @@ export function migrate(db: Db): void {
   if (!scols.some((c) => c.name === 'response_language')) {
     db.exec("ALTER TABLE user_settings ADD COLUMN response_language TEXT NOT NULL DEFAULT 'auto'");
   }
+  /* ---- Phase 2 + program fixes (all additive / data-preserving) ---- */
+  // (a) user_settings language CHECK: databases created before the 4-language
+  // UI shipped carry CHECK (language IN ('en','bn')), which makes saving
+  // 'hi'/'ar' fail. Production's table predates the constraint entirely.
+  // Detect the restrictive CHECK in the table's SQL and rebuild the table
+  // with the widened CHECK, copying every row verbatim. Idempotent: once
+  // the SQL contains 'hi', this never runs again.
+  const usRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_settings'")
+    .get() as { sql: string } | undefined;
+  if (usRow?.sql && /language[^,]*CHECK\s*\(\s*language IN \('en','bn'\)\s*\)/i.test(usRow.sql)) {
+    const newSql = usRow.sql
+      .replace(/CHECK\s*\(\s*language IN \('en','bn'\)\s*\)/i, "CHECK (language IN ('en','bn','hi','ar'))")
+      .replace(/CREATE TABLE\s+(IF NOT EXISTS\s+)?"?user_settings"?/i, 'CREATE TABLE user_settings_new');
+    const cols = (db.prepare('PRAGMA table_info(user_settings)').all() as unknown as Array<{ name: string }>)
+      .map((c) => c.name).join(', ');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(newSql);
+      db.exec(`INSERT INTO user_settings_new (${cols}) SELECT ${cols} FROM user_settings`);
+      db.exec('DROP TABLE user_settings');
+      db.exec('ALTER TABLE user_settings_new RENAME TO user_settings');
+      db.exec('COMMIT');
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch { /* no transaction open */ }
+      throw e;
+    }
+  }
+  // (b) ai_usage.route_mode: 'manual' | 'auto' (Phase 2 Router).
+  const ucols = db.prepare('PRAGMA table_info(ai_usage)').all() as unknown as Array<{ name: string }>;
+  if (ucols.length && !ucols.some((c) => c.name === 'route_mode')) {
+    db.exec("ALTER TABLE ai_usage ADD COLUMN route_mode TEXT NOT NULL DEFAULT 'manual'");
+  }
+  db.exec(`
+  -- Provider fallback transitions observed during generation (Phase 2).
+  CREATE TABLE IF NOT EXISTS fallback_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT,
+    user_id INTEGER,
+    from_model TEXT,
+    to_model TEXT,
+    reason TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_fallback_events_created ON fallback_events(created_at);
+  -- Per-provider runtime verification state (Phase 2): a provider becomes
+  -- routable only after a REAL generation through its adapter succeeded
+  -- with the server-side key. No key material is ever stored here.
+  CREATE TABLE IF NOT EXISTS ai_provider_state (
+    provider TEXT PRIMARY KEY,
+    verified_at TEXT,
+    verified_model TEXT,
+    last_status TEXT,
+    last_error TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  -- Credits (Phase 2 architecture, GRANT-ONLY; payments OFF — no purchase
+  -- path exists; deductions arrive with entitlements in a later phase,
+  -- keyed idempotently on ai_usage.request_id).
+  CREATE TABLE IF NOT EXISTS user_credits (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS credits_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    delta INTEGER NOT NULL,
+    balance_after INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    reference TEXT,
+    note TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_credits_ledger_ref
+    ON credits_ledger(user_id, reason, reference) WHERE reference IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_credits_ledger_user ON credits_ledger(user_id, id);
+  -- Owner/system audit trail (Phase 2 Control Center v1).
+  CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor TEXT NOT NULL,
+    actor_user_id INTEGER,
+    action TEXT NOT NULL,
+    target TEXT,
+    detail TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at);
+  `);
   seedSystemAgent(db);
 }
 
@@ -671,4 +759,43 @@ export function setConfigValue(db: Db, key: string, value: string): void {
   db.prepare(`INSERT INTO app_config (key, value) VALUES (?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`)
     .run(key, value);
+}
+
+/* ---------------- Phase 2: provider verification state + audit -------- */
+export interface ProviderState {
+  provider: string; verified_at: string | null; verified_model: string | null;
+  last_status: string | null; last_error: string | null; updated_at: string;
+}
+export function getProviderState(db: Db, provider: string): ProviderState | undefined {
+  return db.prepare('SELECT * FROM ai_provider_state WHERE provider = ?').get(provider) as unknown as ProviderState | undefined;
+}
+export function listProviderStates(db: Db): ProviderState[] {
+  return db.prepare('SELECT * FROM ai_provider_state ORDER BY provider ASC').all() as unknown as ProviderState[];
+}
+export function setProviderVerified(db: Db, provider: string, model: string): void {
+  db.prepare(`INSERT INTO ai_provider_state (provider, verified_at, verified_model, last_status, last_error, updated_at)
+    VALUES (?, datetime('now'), ?, 'verified', NULL, datetime('now'))
+    ON CONFLICT(provider) DO UPDATE SET verified_at = datetime('now'), verified_model = excluded.verified_model,
+      last_status = 'verified', last_error = NULL, updated_at = datetime('now')`)
+    .run(provider, model);
+}
+export function setProviderError(db: Db, provider: string, status: string, error: string): void {
+  db.prepare(`INSERT INTO ai_provider_state (provider, verified_at, verified_model, last_status, last_error, updated_at)
+    VALUES (?, NULL, NULL, ?, ?, datetime('now'))
+    ON CONFLICT(provider) DO UPDATE SET last_status = excluded.last_status,
+      last_error = excluded.last_error, updated_at = datetime('now')`)
+    .run(provider, status, error.slice(0, 500));
+}
+
+/** Append one audit_log row. Detail must never contain secrets or message
+ *  content — callers pass short structured summaries only. */
+export function writeAudit(db: Db, actor: string, action: string, opts: {
+  actorUserId?: number | null; target?: string | null; detail?: unknown;
+} = {}): void {
+  db.prepare('INSERT INTO audit_log (actor, actor_user_id, action, target, detail) VALUES (?, ?, ?, ?, ?)')
+    .run(actor, opts.actorUserId ?? null, action, opts.target ?? null,
+      opts.detail == null ? null : JSON.stringify(opts.detail).slice(0, 1000));
+}
+export function listAudit(db: Db, limit = 50): Array<Record<string, unknown>> {
+  return db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(limit) as unknown as Array<Record<string, unknown>>;
 }

@@ -46,16 +46,25 @@ describe('B1 model registry', () => {
     expect(getModel('gemini-9.9-ultra')).toBeNull();
   });
 
-  it('future providers are listed as not_connected and have NO adapter', async () => {
+  it('future providers: adapters registered (Phase 2) but NOT routable without key + verification', async () => {
+    // Phase 2 supersedes the B1 "no adapter" contract: adapters now exist,
+    // but the routability gate moved to key presence + a real generation
+    // verification (ai_provider_state). Without both, a provider can never
+    // be selected or routed to — the protection is equivalent, the
+    // mechanism is the Phase 2 one.
     const { listProviders } = await import('../ai/registry.js');
-    const { getAdapter } = await import('../ai/engine.js');
+    const { getAdapter, providerReady, describeModels } = await import('../ai/engine.js');
     const byId = Object.fromEntries(listProviders().map((p) => [p.id, p.status]));
     expect(byId.gemini).toBe('connected');
-    for (const id of ['openai', 'anthropic', 'deepseek', 'groq']) {
-      expect(byId[id]).toBe('not_connected');
-      expect(getAdapter(id)).toBeNull();
+    for (const id of ['openai', 'anthropic', 'deepseek', 'groq', 'xai']) {
+      expect(byId[id]).toBe('not_connected'); // static catalog status
+      expect(getAdapter(id)).not.toBeNull(); // Phase 2: adapter registered
+      expect(providerReady(db, id)).toBe(false); // but NOT routable
     }
     expect(getAdapter('gemini')).not.toBeNull();
+    for (const m of describeModels(db).filter((m: any) => m.provider !== 'gemini')) {
+      expect(m.selectable).toBe(false);
+    }
   });
 });
 

@@ -17,19 +17,22 @@ import {
   createConversation, getConversation, listConversations, ensureActiveConversation, listConversationMessages, deleteConversation,
   setAiModelEnabled, setAiDefaultModel,
   getSystemAgent, isSystemAgent, setConversationModel,
+  setProviderVerified, setProviderError, writeAudit, listAudit,
   type Db, type Product, type Agent,
 } from './db.js';
 import { aiConfigured, geminiKeyCount, discoverModels, getGeminiKeys, type Attempt } from './chatProvider.js';
 import {
-  admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals,
+  admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
   getAiLimits, setAiLimits, recordDirect, getUsageRow, type AttemptRecord,
 } from './usage.js';
+import { routeRequest } from './ai/router.js';
+import { getCreditBalance, grantCredits, listCreditLedger, getCreditsTotals } from './credits.js';
 import { checkLimit } from './rateLimit.js';
 import { buildContext, maybeSummarize, estimateTokens } from './context.js';
 import { getSettings } from './accountInfo.js';
 import { randomUUID } from 'node:crypto';
-import { engineComplete, engineStream, engineConfigured, resolveModel, describeModels } from './ai/engine.js';
-import { getModel, listProviders } from './ai/registry.js';
+import { engineComplete, engineStream, engineConfigured, resolveModel, describeModels, describeProviders, getAdapter } from './ai/engine.js';
+import { getModel } from './ai/registry.js';
 import { AiError } from './ai/types.js';
 import { buildBackupArchive } from './backup.js';
 import { AGENT_TEMPLATES } from './agentTemplates.js';
@@ -775,7 +778,7 @@ export function createApp(db: Db) {
    * credentials — only model metadata and flags. */
   app.get('/api/owner/ai-models', ownerOnly, (_req, res) => {
     return res.json({
-      providers: listProviders().map((p) => ({ ...p, configured: p.id === 'gemini' ? engineConfigured() : false })),
+      providers: describeProviders(db),
       models: describeModels(db),
       effectiveDefault: resolveModel(db),
     });
@@ -785,6 +788,7 @@ export function createApp(db: Db) {
     if (!m) return res.status(404).json({ error: 'Unknown model' });
     if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'enabled (boolean) is required' });
     setAiModelEnabled(db, m.id, req.body.enabled);
+    writeAudit(db, 'owner', 'ai_model.toggle', { target: m.id, detail: { enabled: req.body.enabled } });
     return res.json({ models: describeModels(db), effectiveDefault: resolveModel(db) });
   });
   app.post('/api/owner/ai-models/default', ownerOnly, (req, res) => {
@@ -796,6 +800,7 @@ export function createApp(db: Db) {
       if (!described?.selectable) return res.status(400).json({ error: 'This model cannot be the default (unavailable, restricted, legacy or disabled).' });
     }
     setAiDefaultModel(db, modelId);
+    writeAudit(db, 'owner', 'ai_model.default', { detail: { modelId } });
     return res.json({ models: describeModels(db), effectiveDefault: resolveModel(db) });
   });
 
@@ -913,9 +918,11 @@ export function createApp(db: Db) {
     const clientMessageId = typeof req.body?.clientMessageId === 'string' && CLIENT_MSG_ID_RE.test(req.body.clientMessageId)
       ? req.body.clientMessageId
       : `srv-${randomUUID()}`;
+    const agentRoute = routeRequest(db, { requestedModel: a.model ?? null, taskType: 'chat' });
     const admission = admit(db, {
       userId: u.id, agentId: a.id, conversationId, clientMessageId,
       taskType: 'chat', enforceQuota: false,
+      routeMode: agentRoute.mode, routingReason: agentRoute.reason === 'user_selected' ? 'agent_selected' : agentRoute.reason,
     });
     if (admission.kind === 'in_progress') {
       return res.status(409).json({ error: 'That message is still being answered. Please wait a moment.', code: 'REQUEST_IN_PROGRESS' });
@@ -930,7 +937,7 @@ export function createApp(db: Db) {
       .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
     let result: Awaited<ReturnType<typeof engineComplete>>;
     try {
-      result = await engineComplete(db, { systemPrompt: a.system_prompt + languageRule(db, u.id), history, message, agentModel: a.model });
+      result = await engineComplete(db, { systemPrompt: a.system_prompt + languageRule(db, u.id), history, message, agentModel: agentRoute.model });
     } catch (e) {
       const ae = e instanceof AiError ? e : null;
       finalize(db, requestId, 'error', {
@@ -987,7 +994,7 @@ export function createApp(db: Db) {
   app.get('/api/me/usage', (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
-    return res.json({ usage: getUsageSummary(db, u.id) });
+    return res.json({ usage: getUsageSummary(db, u.id), credits: { balance: getCreditBalance(db, u.id) } });
   });
 
   /* Owner AI limits: every value lives in app_config and is read fresh
@@ -1011,7 +1018,85 @@ export function createApp(db: Db) {
         patch[k] = n;
       }
     }
-    return res.json({ limits: setAiLimits(db, patch), usage: getOwnerUsageTotals(db) });
+    const limits = setAiLimits(db, patch);
+    writeAudit(db, 'owner', 'ai_limits.update', { detail: patch });
+    return res.json({ limits, usage: getOwnerUsageTotals(db) });
+  });
+
+  /* ================= Phase 2: providers, analytics, credits, audit ====
+   * Control Center v1. A provider becomes routable ONLY after the verify
+   * endpoint runs a REAL generation through its adapter with the
+   * server-side key and it succeeds — until then it reports Not
+   * Configured / Not Verified and none of its models can be selected. */
+  app.get('/api/owner/ai-providers', ownerOnly, (_req, res) => {
+    return res.json({ providers: describeProviders(db) });
+  });
+  app.post('/api/owner/ai-providers/:id/verify', ownerOnly, async (req, res) => {
+    const providerId = String(req.params.id);
+    const adapter = getAdapter(providerId);
+    if (!adapter) return res.status(404).json({ error: 'Unknown provider.' });
+    if (!adapter.isConfigured()) {
+      return res.status(400).json({
+        error: `No API key for ${providerId} is set on the server. Add it in Railway Variables first.`,
+        code: 'NOT_CONFIGURED',
+      });
+    }
+    const model = describeModels(db).find((m) => m.provider === providerId && m.status === 'active')?.id
+      ?? getModel(String(req.body?.model ?? ''))?.id;
+    if (!model) return res.status(400).json({ error: 'No catalog model to verify with.' });
+    try {
+      const r = await adapter.complete({
+        systemPrompt: 'You are a connectivity check. Answer briefly.',
+        history: [], message: 'Reply with the single word: OK', model,
+      });
+      if (!r.text) throw new Error('Provider returned an empty response.');
+      if (providerId !== 'gemini') setProviderVerified(db, providerId, r.model);
+      writeAudit(db, 'owner', 'ai_provider.verify', { target: providerId, detail: { model: r.model, latencyMs: r.latencyMs, ok: true } });
+      return res.json({ provider: providerId, state: 'verified', model: r.model, latencyMs: r.latencyMs });
+    } catch (e) {
+      const ae = e instanceof AiError ? e : null;
+      const detail = ae ? `${ae.kind}: ${ae.message}` : (e instanceof Error ? e.message : String(e));
+      if (providerId !== 'gemini') setProviderError(db, providerId, ae?.kind ?? 'error', detail);
+      writeAudit(db, 'owner', 'ai_provider.verify', { target: providerId, detail: { model, ok: false, error: detail.slice(0, 200) } });
+      return res.status(502).json({ error: `Verification failed: ${detail}`, code: 'VERIFY_FAILED', kind: ae?.kind ?? 'unknown' });
+    }
+  });
+
+  app.get('/api/owner/usage-analytics', ownerOnly, (req, res) => {
+    const days = Number(req.query.days ?? 30);
+    return res.json({ analytics: getOwnerAnalytics(db, Number.isFinite(days) ? days : 30), credits: getCreditsTotals(db) });
+  });
+
+  app.get('/api/owner/audit', ownerOnly, (req, res) => {
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit ?? 50) || 50));
+    return res.json({ entries: listAudit(db, limit) });
+  });
+
+  /* Credits: Owner grants only (grant-only ledger; payments OFF — there
+   * is no purchase or deduction path in this phase). */
+  app.get('/api/owner/users/:id/credits', ownerOnly, (req, res) => {
+    const userId = Number(req.params.id);
+    return res.json({ userId, balance: getCreditBalance(db, userId), ledger: listCreditLedger(db, userId, 50) });
+  });
+  app.post('/api/owner/users/:id/credits', ownerOnly, (req, res) => {
+    const userId = Number(req.params.id);
+    const target = db.prepare('SELECT id FROM users WHERE id = ?').get(userId);
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    const amount = Number(req.body?.amount);
+    if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 1000000) {
+      return res.status(400).json({ error: 'amount must be a non-zero whole number (max ±1,000,000).' });
+    }
+    try {
+      const r = grantCredits(db, {
+        userId, amount, reason: 'owner_grant',
+        reference: typeof req.body?.reference === 'string' ? req.body.reference : null,
+        note: typeof req.body?.note === 'string' ? req.body.note.slice(0, 200) : null,
+      });
+      writeAudit(db, 'owner', 'credits.grant', { target: String(userId), detail: { amount, balance: r.balance, applied: r.applied } });
+      return res.json({ userId, balance: r.balance, applied: r.applied });
+    } catch (e) {
+      return res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+    }
   });
 
   const chatConvShape = (c: ReturnType<typeof listConversations>[number], activeId: number) => ({
@@ -1070,7 +1155,7 @@ export function createApp(db: Db) {
     const agent = getSystemAgent(db);
     const c = getConversation(db, u.id, agent.id, Number(req.params.cid));
     if (!c) return res.status(404).json({ error: 'Conversation not found' });
-    const model = req.body?.model ?? null;
+    const model = req.body?.model === 'auto' ? null : (req.body?.model ?? null);
     if (model !== null) {
       if (typeof model !== 'string' || !model) return res.status(400).json({ error: 'model must be a model id or null.' });
       // Only verified/callable models may be chosen: registry-selectable
@@ -1095,9 +1180,15 @@ export function createApp(db: Db) {
       res.status(503).json({ error: 'AI is not connected yet', code: 'AI_NOT_CONNECTED' });
       return;
     }
+    // Phase 2 Router: an explicit conversation model is a manual route;
+    // no choice (or a choice that stopped being usable) is Auto. The
+    // decision + reason are recorded on the usage row at admission.
+    const convRow = getConversation(db, u.id, agent.id, conversationId);
+    const route = routeRequest(db, { requestedModel: convRow?.model ?? null, taskType: 'chat' });
     const admission = admit(db, {
       userId: u.id, agentId: agent.id, conversationId, clientMessageId,
       taskType: 'chat', enforceQuota: true,
+      routeMode: route.mode, routingReason: route.reason,
     });
     if (admission.kind === 'quota') {
       res.status(429).json({
@@ -1126,10 +1217,12 @@ export function createApp(db: Db) {
     const requestId = admission.requestId;
     // Context management: summarize older history if it outgrew the
     // trigger (best-effort), then build the budgeted context (§B5).
+    // Summarization routes Auto to the cheapest verified-pricing model.
+    const sumRoute = routeRequest(db, { taskType: 'summarization' });
     await maybeSummarize(db, {
       userId: u.id, agentId: agent.id, conversationId,
       summarize: async (text) => {
-        const r = await engineComplete(db, { systemPrompt: 'You are a conversation summarizer.', history: [], message: text });
+        const r = await engineComplete(db, { systemPrompt: 'You are a conversation summarizer.', history: [], message: text, agentModel: sumRoute.model });
         return {
           text: r.text, model: r.model,
           promptTokens: r.usage?.promptTokens, completionTokens: r.usage?.completionTokens,
@@ -1141,8 +1234,7 @@ export function createApp(db: Db) {
       userId: u.id, agentId: agent.id, conversationId,
       systemPrompt: agent.system_prompt + languageRule(db, u.id),
     });
-    const conv = getConversation(db, u.id, agent.id, conversationId);
-    const chosenModel = conv?.model ?? null;
+    const chosenModel = route.model;
     const pairFor = (text: string, usage?: { completionTokens?: number }) => ({
       userId: u.id, agentId: agent.id, conversationId,
       userContent: message, assistantContent: text, clientMessageId,

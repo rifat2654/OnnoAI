@@ -146,15 +146,17 @@ export type AdmitResult =
 export function admit(db: Db, input: {
   userId: number; agentId: number; conversationId: number;
   clientMessageId: string; taskType: UsageTaskType; enforceQuota: boolean;
+  routeMode?: 'manual' | 'auto'; routingReason?: string | null;
 }): AdmitResult {
   db.exec('BEGIN IMMEDIATE');
   try {
     sweepStaleRequests(db);
     const requestId = randomUUID();
     const ins = db.prepare(`INSERT OR IGNORE INTO ai_usage
-      (request_id, client_message_id, user_id, agent_id, conversation_id, task_type)
-      VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(requestId, input.clientMessageId, input.userId, input.agentId, input.conversationId, input.taskType);
+      (request_id, client_message_id, user_id, agent_id, conversation_id, task_type, route_mode, routing_reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(requestId, input.clientMessageId, input.userId, input.agentId, input.conversationId, input.taskType,
+        input.routeMode ?? 'manual', input.routingReason ?? null);
     if (Number(ins.changes) === 1) {
       // Fresh send: our in_progress row is the reservation — if it pushed
       // the committed count past the cap, roll the row back out.
@@ -185,8 +187,10 @@ export function admit(db: Db, input: {
         return { kind: 'quota' };
       }
     }
-    const upd = db.prepare(`UPDATE ai_usage SET status = 'in_progress', completed_at = NULL
-      WHERE request_id = ? AND status IN ('error','cancelled')`).run(row.request_id);
+    const upd = db.prepare(`UPDATE ai_usage SET status = 'in_progress', completed_at = NULL,
+        route_mode = ?, routing_reason = ?
+      WHERE request_id = ? AND status IN ('error','cancelled')`)
+      .run(input.routeMode ?? 'manual', input.routingReason ?? null, row.request_id);
     db.exec('COMMIT');
     return Number(upd.changes) === 1
       ? { kind: 'generate', requestId: row.request_id }
@@ -222,13 +226,17 @@ export function finalize(db: Db, requestId: string, terminal: TerminalStatus, op
     const cost = computeCostMicrousd(opts.model ?? null, opts.promptTokens ?? null, opts.completionTokens ?? null);
     const upd = db.prepare(`UPDATE ai_usage SET status = ?, completed_at = datetime('now'),
       final_provider = ?, final_model = ?, prompt_tokens = ?, completion_tokens = ?,
-      cost_microusd = ?, routing_reason = ?
+      cost_microusd = ?, routing_reason = COALESCE(?, routing_reason)
       WHERE request_id = ? AND status = 'in_progress'`)
       .run(terminal, opts.provider ?? 'gemini', opts.model ?? null,
         opts.promptTokens ?? null, opts.completionTokens ?? null, cost,
         opts.routingReason ?? null, requestId);
     if (Number(upd.changes) !== 1) { db.exec('COMMIT'); return { finalized: false }; }
     insertAttempts(db, requestId, opts.attempts ?? []);
+    if (opts.attempts?.length) {
+      const owner = db.prepare('SELECT user_id FROM ai_usage WHERE request_id = ?').get(requestId) as { user_id: number | null } | undefined;
+      recordFallbackEvents(db, requestId, owner?.user_id ?? null, opts.attempts);
+    }
     let pair: { userMessageId: number; assistantMessageId: number } | undefined;
     if (terminal === 'ok' && opts.pair) {
       const p = opts.pair;
@@ -249,6 +257,22 @@ export function finalize(db: Db, requestId: string, terminal: TerminalStatus, op
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch { /* no transaction open */ }
     throw e;
+  }
+}
+
+/** Phase 2: one fallback_events row per model-to-model transition in the
+ *  attempt walk (the reliability layer moving primary → fallback). The
+ *  reason carries the HTTP status/kind that ended the previous model. */
+export function recordFallbackEvents(db: Db, requestId: string, userId: number | null, attempts: AttemptRecord[]): void {
+  const ins = db.prepare(`INSERT INTO fallback_events (request_id, user_id, from_model, to_model, reason)
+    VALUES (?, ?, ?, ?, ?)`);
+  for (let i = 1; i < attempts.length; i++) {
+    const prev = attempts[i - 1];
+    const next = attempts[i];
+    if (prev.model && next.model && prev.model !== next.model) {
+      const reason = prev.errorKind ?? (prev.httpStatus != null ? `http_${prev.httpStatus}` : 'attempt_failed');
+      ins.run(requestId, userId, prev.model, next.model, reason);
+    }
   }
 }
 
@@ -312,6 +336,7 @@ export function recordDirect(db: Db, input: {
         input.taskType, input.status, input.provider ?? 'gemini', input.model ?? null,
         input.promptTokens ?? null, input.completionTokens ?? null, cost, input.routingReason ?? null);
     insertAttempts(db, requestId, input.attempts ?? []);
+    if (input.attempts?.length) recordFallbackEvents(db, requestId, input.userId, input.attempts);
     db.exec('COMMIT');
     return requestId;
   } catch (e) {
@@ -354,6 +379,50 @@ export function getUsageSummary(db: Db, userId: number) {
     },
     last30Days: { requests: last30.requests, tokens: last30.tokens },
     byModel: byModel.map((m) => ({ model: m.model, requests: m.requests, promptTokens: m.prompt_tokens, completionTokens: m.completion_tokens })),
+  };
+}
+
+/** Phase 2 Control Center v1: owner usage analytics over a window.
+ *  Request-row counting rules (§B1) — attempts are never summed. */
+export function getOwnerAnalytics(db: Db, days = 30) {
+  const since = `-${Math.max(1, Math.min(365, Math.floor(days)))} days`;
+  const totals = db.prepare(`SELECT
+      COUNT(*) AS requests,
+      SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok,
+      SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors,
+      SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+      COALESCE(SUM(CASE WHEN status = 'ok' THEN COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) ELSE 0 END), 0) AS tokens,
+      COALESCE(SUM(CASE WHEN status = 'ok' THEN COALESCE(cost_microusd, 0) ELSE 0 END), 0) AS cost_microusd,
+      COUNT(DISTINCT user_id) AS active_users
+    FROM ai_usage WHERE created_at >= datetime('now', ?)`)
+    .get(since) as unknown as { requests: number; ok: number | null; errors: number | null; cancelled: number | null; tokens: number; cost_microusd: number; active_users: number };
+  const byModel = db.prepare(`SELECT COALESCE(final_model, 'unknown') AS model, COALESCE(final_provider, 'unknown') AS provider,
+      COUNT(*) AS requests,
+      COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0) AS tokens,
+      COALESCE(SUM(COALESCE(cost_microusd, 0)), 0) AS cost_microusd
+    FROM ai_usage WHERE created_at >= datetime('now', ?) AND status = 'ok'
+    GROUP BY final_model, final_provider ORDER BY requests DESC`)
+    .all(since) as unknown as Array<Record<string, unknown>>;
+  const byDay = db.prepare(`SELECT date(created_at, '+6 hours') AS day, COUNT(*) AS requests,
+      SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok
+    FROM ai_usage WHERE created_at >= datetime('now', ?) GROUP BY day ORDER BY day ASC`)
+    .all(since) as unknown as Array<Record<string, unknown>>;
+  const topUsers = db.prepare(`SELECT user_id, COUNT(*) AS requests,
+      COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0) AS tokens
+    FROM ai_usage WHERE created_at >= datetime('now', ?) AND status = 'ok' AND user_id IS NOT NULL
+    GROUP BY user_id ORDER BY requests DESC LIMIT 10`)
+    .all(since) as unknown as Array<Record<string, unknown>>;
+  const fb = db.prepare(`SELECT COUNT(*) AS c FROM fallback_events WHERE created_at >= datetime('now', ?)`)
+    .get(since) as unknown as { c: number };
+  return {
+    days,
+    totals: {
+      requests: totals.requests, ok: totals.ok ?? 0, errors: totals.errors ?? 0,
+      cancelled: totals.cancelled ?? 0, tokens: totals.tokens,
+      costMicrousd: totals.cost_microusd, activeUsers: totals.active_users,
+    },
+    byModel, byDay, topUsers,
+    fallbackEvents: fb.c,
   };
 }
 

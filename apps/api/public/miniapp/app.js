@@ -631,8 +631,14 @@ function openModelSheet() {
   const models = state.chatModels || [];
   sheetOverlay.hidden = false;
   if (!models.length) { body.innerHTML = emptyState(t('modelLabel'), t('loadError')); loadModels().then(() => { if (!sheetOverlay.hidden) openModelSheet(); }); return; }
-  const cur = state.chatModel || state.effectiveModel;
-  body.innerHTML = models.map((m) => `
+  const cur = state.chatModel;
+  const autoRow = `
+    <button class="conv-row" data-model="auto">
+      <span class="grow"><h4>${t('modelAuto')}</h4>
+      <p>${t('modelAutoSub')}${!state.chatModel ? ' • ✓' : ''}</p></span>
+      <span class="chev">›</span>
+    </button>`;
+  body.innerHTML = autoRow + models.map((m) => `
     <button class="conv-row" data-model="${esc(m.id)}">
       <span class="grow"><h4>${esc(m.displayName)}</h4>
       <p>${esc(m.provider)}${cur === m.id ? ' • ✓' : ''}</p></span>
@@ -643,9 +649,14 @@ function openModelSheet() {
     closeSheet(); haptic('select');
     const { ok } = await apiSend(`/api/chat/conversations/${state.chatConversationId}/model`, 'PUT', { model: mid });
     if (ok) {
-      state.chatModel = mid;
-      const f = (state.chatModels || []).find((m) => m.id === mid);
-      state.chatModelName = f ? f.displayName : mid;
+      if (mid === 'auto') {
+        state.chatModel = null;
+        state.chatModelName = t('modelAuto');
+      } else {
+        state.chatModel = mid;
+        const f = (state.chatModels || []).find((m) => m.id === mid);
+        state.chatModelName = f ? f.displayName : mid;
+      }
       const chip = document.getElementById('modelChip');
       if (chip) chip.textContent = t('modelLabel') + ': ' + state.chatModelName;
     }
@@ -981,7 +992,8 @@ function renderAccount(s) {
     box.innerHTML = `<div class="item"><span class="k">${t('usageTodayLine', { n: fmtNum(data.usage.today.requests) })}</span><span class="v"></span></div>`
       + (q.cap > 0
         ? `<div class="item"><span class="k">${t('usageQuotaLine', { used: fmtNum(q.used), cap: fmtNum(q.cap), left: fmtNum(q.remaining ?? 0) })}</span><span class="v"></span></div>`
-        : `<div class="item"><span class="k">${t('usageUnlimited')}</span><span class="v"></span></div>`);
+        : `<div class="item"><span class="k">${t('usageUnlimited')}</span><span class="v"></span></div>`)
+      + `<div class="item"><span class="k">${t('creditsLine', { n: fmtNum(data.credits?.balance ?? 0) })}</span><span class="v"></span></div>`;
   })();
 
   const saveSettingsMsg = async (body) => { await apiSend('/api/me/settings', 'PUT', body); };

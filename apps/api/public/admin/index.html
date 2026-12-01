@@ -110,6 +110,32 @@ textarea{min-height:84px;resize:vertical}
     </div>
 
     <div class="card">
+      <h2>🔌 AI Providers — verification (Phase 2)</h2>
+      <p class="sub" id="aiProvState">Loading providers…</p>
+      <div id="aiProvList"></div>
+      <p class="sub" style="margin-top:8px">A provider becomes usable only after a REAL test generation succeeds with its server key (Railway Variables: OPENAI_API_KEY, ANTHROPIC_API_KEY, DEEPSEEK_API_KEY, GROQ_API_KEY, XAI_API_KEY). Until then it stays “Not Configured” / “Not Verified” and its models cannot be selected. Keys are never shown here.</p>
+    </div>
+
+    <div class="card">
+      <h2>📊 AI Usage Analytics — last 30 days (Phase 2)</h2>
+      <p class="sub" id="aiAnState">Loading analytics…</p>
+      <div id="aiAnBody"></div>
+    </div>
+
+    <div class="card">
+      <h2>🎟️ Credits — Owner grants (payments OFF)</h2>
+      <p class="sub" id="aiCredState">Grant-only ledger. There is no purchase path — payments are OFF.</p>
+      <div class="row">
+        <div><label>User ID (numeric)</label><input id="credUserId" type="number" min="1" step="1" placeholder="e.g. 1"></div>
+        <div><label>Amount (credits)</label><input id="credAmount" type="number" step="1" placeholder="e.g. 100"></div>
+      </div>
+      <label>Note (optional)</label><input id="credNote" maxlength="200" placeholder="Why this grant?">
+      <button class="btn" id="credGrantBtn">Grant credits</button>
+      <button class="btn ghost" id="credCheckBtn">Check balance</button>
+      <p class="msg" id="credMsg"></p>
+    </div>
+
+    <div class="card">
       <h2>🚦 AI Limits &amp; Daily Quota (Phase 1)</h2>
       <p class="sub" id="aiLimitsState">Loading limits…</p>
       <div class="row">
@@ -192,7 +218,7 @@ async function load() {
     PRODUCTS = d.products;
     $('main').classList.remove('hidden');
     $('loginMsg').textContent = '✅ Dashboard loaded.'; $('loginMsg').className = 'msg ok';
-    fillCategories(); render(); loadReferral(); loadAiModels(); loadAiLimits();
+    fillCategories(); render(); loadReferral(); loadAiModels(); loadAiLimits(); loadAiProviders(); loadAiAnalytics();
   } catch (e) { $('loginMsg').textContent = '❌ ' + e.message + ' — check the secret and try again.'; $('loginMsg').className = 'msg err'; }
 }
 
@@ -524,6 +550,63 @@ $('aiTestBtn').addEventListener('click', async () => {
     else { m.textContent = '❌ AI test failed — full diagnostics below.'; m.className = 'msg err'; }
     renderAiDiag(d);
   } catch (e) { m.textContent = '❌ ' + (e.message || 'AI test failed.'); m.className = 'msg err'; }
+});
+/* ---- Phase 2: providers / analytics / credits ---- */
+async function loadAiProviders() {
+  try {
+    const d = await api('/api/owner/ai-providers', { headers: headers() });
+    const badge = (s) => s === 'verified' ? '✅ Verified' : s === 'key_present_unverified' ? '🔑 Key present — Not Verified' : s === 'no_adapter' ? '— No adapter' : '⚪ Not Configured';
+    $('aiProvList').innerHTML = (d.providers || []).map(p => `
+      <div style="padding:8px 0;border-bottom:1px solid #26314f">
+        <b>${p.displayName}</b> — ${badge(p.state)}
+        ${p.verifiedModel ? `<br><span class="sub">Verified model: ${p.verifiedModel}${p.verifiedAt ? ' · ' + p.verifiedAt : ''}</span>` : ''}
+        ${p.lastError ? `<br><span class="sub">Last error: ${String(p.lastError).slice(0, 160)}</span>` : ''}
+        <br><span class="sub">Models: ${(p.models || []).join(', ') || '—'}</span>
+        ${p.state !== 'verified' ? `<br><button class="btn ghost" style="margin-top:6px" onclick="verifyProvider('${p.id}')">▶ Run real verification</button>` : ''}
+      </div>`).join('');
+    $('aiProvState').textContent = 'Routable providers are the ones marked ✅ Verified.';
+  } catch { $('aiProvState').textContent = 'Providers: could not load.'; }
+}
+window.verifyProvider = async (id) => {
+  $('aiProvState').textContent = `Verifying ${id} — making a REAL generation call…`;
+  try {
+    const d = await api('/api/owner/ai-providers/' + encodeURIComponent(id) + '/verify', { method: 'POST', headers: headers(), body: '{}' });
+    $('aiProvState').textContent = `✅ ${id} verified with model ${d.model} (${d.latencyMs} ms).`;
+  } catch (e) { $('aiProvState').textContent = '❌ ' + (e.message || 'Verification failed.'); }
+  loadAiProviders();
+};
+async function loadAiAnalytics() {
+  try {
+    const d = await api('/api/owner/usage-analytics?days=30', { headers: headers() });
+    const a = d.analytics || {}; const t = a.totals || {};
+    const cost = t.costMicrousd ? `$${(t.costMicrousd / 1e6).toFixed(4)}` : '$0';
+    const rows = (a.byModel || []).map(m => `<tr><td>${m.model}</td><td>${m.provider}</td><td>${m.requests}</td><td>${m.tokens}</td></tr>`).join('');
+    $('aiAnBody').innerHTML = `
+      <p class="sub">Requests ${t.requests ?? 0} · ✅ ${t.ok ?? 0} · ❌ ${t.errors ?? 0} · ⏹ ${t.cancelled ?? 0} · Active users ${t.activeUsers ?? 0} · Tokens ${t.tokens ?? 0} · Est. cost ${cost} · Fallback events ${a.fallbackEvents ?? 0}</p>
+      <p class="sub">Credits: holders ${d.credits?.holders ?? 0} · total balance ${d.credits?.totalBalance ?? 0} · total granted ${d.credits?.totalGranted ?? 0}</p>
+      ${rows ? `<table style="width:100%;font-size:13px"><tr><th align="left">Model</th><th align="left">Provider</th><th align="left">Requests</th><th align="left">Tokens</th></tr>${rows}</table>` : '<p class="sub">No completed AI requests in this window yet.</p>'}`;
+    $('aiAnState').textContent = 'Updated just now.';
+  } catch { $('aiAnState').textContent = 'Analytics: could not load.'; }
+}
+$('credGrantBtn').addEventListener('click', async () => {
+  const m = $('credMsg');
+  const userId = Number($('credUserId').value); const amount = Number($('credAmount').value);
+  if (!userId || !amount) { m.textContent = '❌ Enter a user ID and an amount.'; m.className = 'msg err'; return; }
+  try {
+    const d = await api('/api/owner/users/' + userId + '/credits', { method: 'POST', headers: headers(), body: JSON.stringify({ amount, note: $('credNote').value || undefined }) });
+    m.textContent = d.applied ? `✅ Granted. User ${userId} balance is now ${d.balance} credits.` : `ℹ️ Already applied — balance is ${d.balance}.`;
+    m.className = 'msg ok'; loadAiAnalytics();
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Could not grant.'); m.className = 'msg err'; }
+});
+$('credCheckBtn').addEventListener('click', async () => {
+  const m = $('credMsg');
+  const userId = Number($('credUserId').value);
+  if (!userId) { m.textContent = '❌ Enter a user ID first.'; m.className = 'msg err'; return; }
+  try {
+    const d = await api('/api/owner/users/' + userId + '/credits', { headers: headers() });
+    m.textContent = `User ${userId} balance: ${d.balance} credits (${(d.ledger || []).length} ledger entries shown).`;
+    m.className = 'msg ok';
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Could not check.'); m.className = 'msg err'; }
 });
 $('loadBtn').addEventListener('click', () => setTimeout(loadAgents, 400));
 if (SECRET) setTimeout(loadAgents, 400);
