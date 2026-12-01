@@ -564,6 +564,7 @@ async function agentDetail(id) {
 }
 async function agentChat(a) {
   state.view = 'chat'; state.chatAgent = a; state.chatMessages = null;
+  syncHeaderContext();
   if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => agentDetail(a.id)); }
   $app.innerHTML = `<div class="skel" style="height:60px;margin-bottom:12px"></div><div class="skel" style="height:200px"></div>`;
   const { ok, data } = await apiGet(`/api/agents/${a.id}/messages`);
@@ -574,6 +575,7 @@ async function agentChat(a) {
   chatView();
 }
 function chatView() {
+  syncHeaderContext();
   const a = state.chatAgent;
   const msgs = state.chatMessages || [];
   $app.innerHTML = `
@@ -949,6 +951,7 @@ const VIEWS = { home: homeView, explore: exploreView, account: accountView, sett
 const AUTH_VIEWS = { register: () => registerView(), login: () => loginView(), forgot: () => forgotView() };
 function navigate(view) {
   state.view = view; state.detail = null;
+  syncHeaderContext();
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.nav === view));
   if (tg && tg.BackButton) tg.BackButton.hide();
   (VIEWS[view] || homeView)();
@@ -983,50 +986,74 @@ const topbar = document.getElementById('topbar');
 const progressEl = document.getElementById('scrollProgress');
 const chatMenuBtn = document.getElementById('chatMenuBtn');
 const chatMenu = document.getElementById('chatMenu');
-let hdrH = topbar.offsetHeight || 70;
-let hdrOffset = 0;
+let hdrH = topbar.offsetHeight || 72;
 let lastY = window.scrollY || 0;
-let lastVel = 0;
-let settleTimer = 0;
+let downAcc = 0;
+let upAcc = 0;
+let headerHidden = false;
 let scrollRaf = 0;
 const motionOff = () => settings.reduceMotion || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-function paintHeader() {
-  topbar.style.transform = 'translateY(' + hdrOffset + 'px)';
+/* Header visibility is CLASS-driven (body.header-hidden) with a single
+   CSS transition — the scroll handler never writes per-frame transforms
+   or juggles transitions, so there is nothing to flicker or jump. */
+function setHeaderHidden(h) {
+  if (h === headerHidden) return;
+  headerHidden = h;
+  document.body.classList.toggle('header-hidden', h);
+}
+function paintProgress() {
   const max = document.documentElement.scrollHeight - window.innerHeight;
   const p = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
-  progressEl.style.transform = 'translateY(' + hdrOffset + 'px) scaleX(' + p + ')';
+  progressEl.style.transform = 'scaleX(' + p + ')';
   document.body.classList.toggle('scrolled', window.scrollY > 8);
 }
 function handleScroll() {
   scrollRaf = 0;
   const y = window.scrollY || 0;
   const dy = y - lastY;
-  lastVel = Math.abs(dy);
-  if (motionOff() || y <= 2) hdrOffset = 0;
-  else hdrOffset = Math.max(-hdrH, Math.min(0, hdrOffset - dy));
-  topbar.style.transition = 'none';
-  paintHeader();
   lastY = y;
-  clearTimeout(settleTimer);
-  settleTimer = setTimeout(() => {
-    if (motionOff()) return;
-    const dur = Math.max(120, Math.min(340, 300 - lastVel * 2)); // faster scroll → snappier settle
-    topbar.style.transition = 'transform ' + dur + 'ms cubic-bezier(.22,.9,.28,1)';
-    hdrOffset = hdrOffset < -hdrH * 0.35 ? -hdrH : 0;
-    paintHeader();
-  }, 130);
+  paintProgress();
+  // The header NEVER auto-hides in the agent chat (the ⋮ menu lives
+  // there), with reduced motion, or near the top of the page.
+  if (motionOff() || state.view === 'chat' || y <= hdrH) {
+    setHeaderHidden(false); downAcc = 0; upAcc = 0; return;
+  }
+  // Hysteresis: hide only after 70px of accumulated downward scroll,
+  // reveal after just 6px upward — no show/hide oscillation.
+  if (dy > 0) { downAcc += dy; upAcc = 0; if (downAcc >= 70) setHeaderHidden(true); }
+  else if (dy < 0) { upAcc += -dy; downAcc = 0; if (upAcc >= 6) setHeaderHidden(false); }
 }
 window.addEventListener('scroll', () => { if (!scrollRaf) scrollRaf = requestAnimationFrame(handleScroll); }, { passive: true });
-window.addEventListener('resize', () => { hdrH = topbar.offsetHeight || hdrH; paintHeader(); });
+window.addEventListener('resize', () => { hdrH = topbar.offsetHeight || hdrH; paintProgress(); });
+/* Telegram-reported content inset (fullscreen mode only; 0 in the
+   standard mode) — capped at 8px so the rendered header can never
+   exceed ~80px. env(safe-area-inset-top) is NOT used: inside Telegram's
+   WebView it inflated the bar with a blank band above the logo. */
+function applyTelegramInset() {
+  try {
+    const inset = tg && (tg.contentSafeAreaInset || tg.safeAreaInset);
+    const top = inset && typeof inset.top === 'number' ? inset.top : 0;
+    document.documentElement.style.setProperty('--sat', Math.min(8, Math.max(0, top)) + 'px');
+    hdrH = topbar.offsetHeight || hdrH;
+  } catch {}
+}
+applyTelegramInset();
+if (tg && tg.onEvent) { tg.onEvent('contentSafeAreaChanged', applyTelegramInset); tg.onEvent('safeAreaChanged', applyTelegramInset); }
+/* View context: toggles the chat-only ⋮ button. Runs on view CHANGES
+   only for scroll state — ordinary re-renders (typing in a search box,
+   chat updates) must never reset the header mid-scroll. */
+let lastCtxView = state.view;
 function syncHeaderContext() {
   document.body.classList.toggle('chat-open', state.view === 'chat');
-  if (state.view !== 'chat') closeChatMenu();
-  hdrOffset = 0; lastY = window.scrollY || 0;
-  topbar.style.transition = 'transform 200ms cubic-bezier(.22,.9,.28,1)';
-  paintHeader();
+  if (state.view !== lastCtxView) {
+    lastCtxView = state.view;
+    if (state.view !== 'chat') closeChatMenu();
+    setHeaderHidden(false); downAcc = 0; upAcc = 0; lastY = window.scrollY || 0;
+  }
 }
 new MutationObserver(syncHeaderContext).observe($app, { childList: true });
-paintHeader();
+syncHeaderContext();
+paintProgress();
 
 /* ----- chat ⋮ menu ----- */
 function closeChatMenu() { chatMenu.hidden = true; chatMenuBtn.setAttribute('aria-expanded', 'false'); }

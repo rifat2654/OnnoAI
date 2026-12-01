@@ -3,7 +3,7 @@
    Dark default, light supported, Telegram-aware, motion-safe. */
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 :root{
-  --radius:20px; --nav-h:70px; --header-h:calc(56px + env(safe-area-inset-top, 0px));
+  --radius:20px; --nav-h:70px; --sat:0px; --header-h:calc(72px + var(--sat));
   --purple:#7c6cff; --violet:#8b5cf6; --blue:#2f7bff; --cyan:#22d3ee;
   --grad:linear-gradient(120deg,var(--purple),var(--blue) 55%,var(--cyan));
   --ease:cubic-bezier(.22,.9,.28,1);
@@ -37,32 +37,35 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
 html[data-theme="light"] body::before{background-image:radial-gradient(rgba(38,48,110,.13) 1px,transparent 1.4px)}
 /* ---------- header — Premium Aurora Glass + Smart Scroll ----------
    The brand block (logo + name) is unchanged from the original design;
-   everything around it is the new system: fixed aurora-glass bar whose
-   transform is driven by the Smart Scroll engine in app.js (scroll-linked
-   hide/reveal with velocity-aware settle), an animated gradient border,
-   drifting light streaks and a few soft particles. All animation is
-   transform/opacity/background-position only (60fps-friendly) and the
-   global reduced-motion rules below switch it off. */
-#scrollProgress{position:fixed;top:calc(var(--header-h) - 2px);left:0;right:0;height:3px;z-index:60;transform-origin:0 50%;transform:scaleX(0);
+   everything around it is the new system: fixed aurora-glass bar hidden
+   and revealed by a class (body.header-hidden) with ONE CSS transition —
+   the scroll handler in app.js only flips that class with hysteresis.
+   Aurora motion is opacity/transform-only on composited layers: animating
+   background-position on a backdrop-filter element forces a repaint of
+   the blurred area every frame and destroys scrolling in Android
+   WebView, so it is deliberately not used here. */
+#scrollProgress{position:absolute;left:0;right:0;bottom:0;height:3px;z-index:5;transform-origin:0 50%;transform:scaleX(0);
   background:linear-gradient(90deg,var(--purple),var(--blue) 55%,var(--cyan));box-shadow:0 0 12px rgba(80,120,255,.55);pointer-events:none}
 html[dir="rtl"] #scrollProgress{transform-origin:100% 50%}
 .topbar{position:fixed;top:0;left:0;right:0;z-index:50;height:var(--header-h);display:flex;align-items:center;justify-content:space-between;
-  padding:calc(8px + env(safe-area-inset-top, 0px)) 16px 8px;overflow:hidden;isolation:isolate;
+  padding:calc(16px + var(--sat)) 16px 16px;overflow:hidden;isolation:isolate;
   background:linear-gradient(115deg,rgba(124,108,255,.20),rgba(47,123,255,.10) 45%,rgba(34,211,238,.15)),var(--nav);
-  background-size:180% 180%,auto;animation:auroraShift 16s ease-in-out infinite alternate;
   backdrop-filter:blur(18px) saturate(1.5);-webkit-backdrop-filter:blur(18px) saturate(1.5);
-  box-shadow:0 10px 30px rgba(2,4,16,.18);will-change:transform}
+  box-shadow:0 10px 30px rgba(2,4,16,.18);will-change:transform;
+  transition:transform .32s cubic-bezier(.22,.9,.28,1),box-shadow .3s var(--ease)}
+body.header-hidden .topbar{transform:translateY(calc(-1 * var(--header-h)))}
 body.scrolled .topbar{box-shadow:0 16px 38px rgba(2,4,16,.34)}
 .topbar::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
-  background:linear-gradient(105deg,transparent 42%,rgba(255,255,255,.10) 50%,transparent 58%);
-  background-size:250% 100%;animation:streakMove 9s linear infinite}
-html[data-theme="light"] .topbar::before{opacity:.55}
+  background:linear-gradient(245deg,rgba(34,211,238,.17),rgba(47,123,255,.08) 45%,rgba(139,92,246,.20));
+  animation:auroraPulse 11s ease-in-out infinite alternate}
+@keyframes auroraPulse{from{opacity:.25}to{opacity:.95}}
+html[data-theme="light"] .topbar::before{opacity:.5}
 .topbar::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;opacity:.85;
-  background:linear-gradient(90deg,transparent,var(--purple),var(--cyan),var(--violet),transparent);
-  background-size:200% 100%;animation:borderFlow 7s linear infinite}
-@keyframes auroraShift{from{background-position:0% 40%,0 0}to{background-position:90% 60%,0 0}}
-@keyframes streakMove{from{background-position:130% 0}to{background-position:-130% 0}}
-@keyframes borderFlow{from{background-position:0 0}to{background-position:200% 0}}
+  background:linear-gradient(90deg,transparent,var(--purple),var(--cyan),var(--violet),transparent)}
+.topbar .particles::before{content:"";position:absolute;top:-25%;bottom:-25%;left:0;width:42%;pointer-events:none;
+  background:linear-gradient(100deg,transparent,rgba(255,255,255,.10),transparent);
+  transform:translateX(-140%) skewX(-12deg);animation:streakSlide 9.5s linear infinite}
+@keyframes streakSlide{to{transform:translateX(360%) skewX(-12deg)}}
 .topbar .particles{position:absolute;inset:0;z-index:-1;pointer-events:none}
 .topbar .particles i{position:absolute;width:4px;height:4px;border-radius:50%;background:radial-gradient(circle,#a5f3fc,rgba(34,211,238,0) 70%);opacity:.55;animation:particleFloat 7s ease-in-out infinite alternate}
 .topbar .particles i:nth-child(1){left:14%;top:16px;animation-duration:6s}

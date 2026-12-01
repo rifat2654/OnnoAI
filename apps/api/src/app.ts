@@ -843,7 +843,11 @@ export function createApp(db: Db) {
   });
 
   /* ---------- Static apps ---------- */
-  app.use('/app', express.static(join(__dirname, '../public/miniapp')));
+  app.use('/app', express.static(join(__dirname, '../public/miniapp'), {
+    // The HTML shell must never be served stale (Telegram's WebView caches
+    // aggressively); JS/CSS are cache-busted by ?v= query versions instead.
+    setHeaders: (res, filePath) => { if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); },
+  }));
   app.use('/admin', express.static(join(__dirname, '../public/admin')));
 
   app.use((err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
