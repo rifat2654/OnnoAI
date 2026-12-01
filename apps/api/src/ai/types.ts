@@ -85,4 +85,8 @@ export interface ProviderAdapter {
   capabilities: ProviderCapabilities;
   isConfigured(): boolean;
   complete(req: AiRequest): Promise<AiResult>;
+  /** Optional streaming (Phase 1). Same normalization contract as
+   *  complete(); onDelta receives raw text deltas as they arrive and the
+   *  signal aborts the upstream call (client disconnect / Stop). */
+  streamComplete?(req: AiRequest, cb: { onDelta: (text: string) => void; signal?: AbortSignal }): Promise<AiResult>;
 }

@@ -59,6 +59,17 @@ async function setLang(l, save) {
 }
 
 
+/* Locale-aware formatting (§C1 #9): Bengali digits/grouping in bn, the
+   active locale otherwise — one helper, used by every Phase 1 surface. */
+function fmtNum(n) {
+  try { return new Intl.NumberFormat(LANG === 'bn' ? 'bn-BD' : LANG, { maximumFractionDigits: 0 }).format(Number(n) || 0); }
+  catch { return String(n ?? 0); }
+}
+function fmtDate(d) {
+  const str = String(d || '');
+  try { return new Intl.DateTimeFormat(LANG === 'bn' ? 'bn-BD' : LANG, { dateStyle: 'medium' }).format(new Date(str.replace(' ', 'T') + (str.endsWith('Z') ? '' : 'Z'))); }
+  catch { return str.slice(0, 10); }
+}
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function haptic(type) {
   if (!settings.haptics || !tg || !tg.HapticFeedback) return;
@@ -342,6 +353,10 @@ function homeView() {
       <div><h1>${t('welcome')}, ${esc(displayName())} 👋</h1>
       <p class="sub">${t('homeSub')}</p>
       ${roleChip}</div></div></section>
+    <button class="card" id="onnoChatCta" style="width:100%;text-align:left;margin-bottom:4px">
+      <span class="tile t-agents">${ICONS.agents}</span>
+      <h3>${t('chatWithOnno')}</h3><p>${t('onnoChatSub')}</p>
+      <span class="badge">${t('badgeLive')}</span></button>
     <div class="section-title"><h2>${t('exploreOnno')}</h2><span>${secs.length} ${t('sectionsWord')}</span></div>
     <div class="grid">${secs.map(cardHtml).join('')}</div>
     <div class="section-title"><h2>${t('needAnything')}</h2></div>
@@ -351,6 +366,8 @@ function homeView() {
     </div>`;
   bindCards($app);
   bindGoto($app);
+  const cta = document.getElementById('onnoChatCta');
+  if (cta) cta.onclick = () => { haptic(); openOnnoChat(); };
 }
 function exploreView() {
   const q = state.query.trim().toLowerCase();
@@ -358,6 +375,10 @@ function exploreView() {
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>${t('exploreTitle')}</h2><span>${secs.length} ${t('ofWord')} ${state.config.sections.length}</span></div>
     <label class="search">${ICONS.search}<input id="q" type="search" placeholder="${t('searchSections')}" value="${esc(state.query)}" aria-label="${t('searchSections')}"></label>
+    ${(!q || ('onno chat ' + t('onnoChat')).toLowerCase().includes(q)) ? `<button class="row-card" id="onnoChatRow">
+        <span class="tile t-agents">${ICONS.agents}</span>
+        <span><h3>${t('onnoChat')}</h3><p>${t('onnoChatSub')}</p></span>
+        <span class="badge" style="margin:0 0 0 auto">${t('badgeLive')}</span></button>` : ''}
     ${secs.length ? secs.map((s) => { const L = secL(s); return `<button class="row-card" data-section="${s.id}">
         <span class="tile ${TILE[s.id]}">${ICONS[s.id]}</span>
         <span><h3>${esc(s.title)}</h3><p>${esc(L.description)}</p></span>
@@ -367,6 +388,8 @@ function exploreView() {
   const input = document.getElementById('q');
   input.addEventListener('input', () => { state.query = input.value; const pos = input.selectionStart; exploreView(); const n = document.getElementById('q'); n.focus(); n.setSelectionRange(pos, pos); });
   bindCards($app);
+  const ocr = document.getElementById('onnoChatRow');
+  if (ocr) ocr.onclick = () => { haptic(); openOnnoChat(); };
 }
 async function apiGet(path) {
   const headers = {};
@@ -534,12 +557,12 @@ async function templatesView() {
     <div class="grid">${templates.map((tp, i) => `
       <button class="card" data-tpl="${i}" style="text-align:left">
         <span class="agent-icon" style="width:52px;height:52px;font-size:27px;border-radius:14px">${esc(tp.icon)}</span>
-        <h3 style="margin-top:10px">${esc(tp.name)}</h3><p>${esc(tp.description)}</p>
+        <h3 style="margin-top:10px">${esc(LANG === 'bn' && tp.nameBn ? tp.nameBn : tp.name)}</h3><p>${esc(LANG === 'bn' && tp.descriptionBn ? tp.descriptionBn : tp.description)}</p>
         <span class="badge">${esc(tp.category).toUpperCase()}</span></button>`).join('')}</div>`;
   $app.querySelectorAll('[data-tpl]').forEach((el) => el.addEventListener('click', () => {
     const tp = templates[Number(el.dataset.tpl)];
     haptic();
-    builderView(null, { name: tp.name, icon: tp.icon, category: tp.category, description: tp.description, systemPrompt: tp.systemPrompt });
+    builderView(null, { name: LANG === 'bn' && tp.nameBn ? tp.nameBn : tp.name, icon: tp.icon, category: tp.category, description: LANG === 'bn' && tp.descriptionBn ? tp.descriptionBn : tp.description, systemPrompt: tp.systemPrompt });
   }));
   window.scrollTo({ top: 0 });
 }
@@ -562,8 +585,167 @@ async function agentDetail(id) {
   document.getElementById('backAgents').onclick = () => { haptic(); state.view = 'agents'; agentsView(); };
   window.scrollTo({ top: 0 });
 }
+function chatBase() { return state.chatMode === 'onno' ? '/api/chat' : '/api/agents/' + state.chatAgent.id; }
+function newClientMsgId() { return 'cm-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12); }
+
+/* ---------- Onno Chat (Phase 1 general AI) ---------- */
+async function openOnnoChat() {
+  state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home';
+  state.view = 'chat'; state.chatMode = 'onno';
+  state.chatAgent = { id: 0, name: 'Onno AI', icon: '✦', category: t('onnoChat') };
+  state.chatMessages = null; state.chatModel = null; state.chatModelName = '';
+  syncHeaderContext();
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView)); }
+  $app.innerHTML = `<div class="skel" style="height:60px;margin-bottom:12px"></div><div class="skel" style="height:200px"></div>`;
+  const list = await apiGet('/api/chat/conversations');
+  if (state.view !== 'chat' || state.chatMode !== 'onno') return;
+  if (!list.ok) { $app.innerHTML = ''; return errorView(t('couldNotLoadChat')); }
+  state.aiConfigured = !!list.data.aiConfigured;
+  state.chatConversationId = list.data.activeConversationId;
+  const active = (list.data.conversations || []).find((c) => c.id === state.chatConversationId);
+  state.chatModel = active ? (active.model || null) : null;
+  const msgs = await apiGet(`/api/chat/conversations/${state.chatConversationId}/messages`);
+  if (state.view !== 'chat' || state.chatMode !== 'onno') return;
+  if (!msgs.ok) { $app.innerHTML = ''; return errorView(t('couldNotLoadChat')); }
+  state.chatMessages = msgs.data.messages;
+  chatView();
+  loadModels();
+}
+async function loadModels() {
+  try {
+    const { ok, data } = await apiGet('/api/models');
+    if (!ok) return;
+    state.chatModels = data.models || [];
+    state.effectiveModel = data.effectiveModel || null;
+    const cur = state.chatModel || state.effectiveModel;
+    const found = state.chatModels.find((m) => m.id === cur);
+    state.chatModelName = found ? found.displayName : (cur || '');
+    const chip = document.getElementById('modelChip');
+    if (chip) chip.textContent = t('modelLabel') + ': ' + state.chatModelName;
+  } catch {}
+}
+function openModelSheet() {
+  document.getElementById('sheetTitle').textContent = t('modelLabel');
+  document.getElementById('sheetClose').textContent = t('cancelBtn');
+  const body = document.getElementById('sheetBody');
+  const models = state.chatModels || [];
+  sheetOverlay.hidden = false;
+  if (!models.length) { body.innerHTML = emptyState(t('modelLabel'), t('loadError')); loadModels().then(() => { if (!sheetOverlay.hidden) openModelSheet(); }); return; }
+  const cur = state.chatModel || state.effectiveModel;
+  body.innerHTML = models.map((m) => `
+    <button class="conv-row" data-model="${esc(m.id)}">
+      <span class="grow"><h4>${esc(m.displayName)}</h4>
+      <p>${esc(m.provider)}${cur === m.id ? ' • ✓' : ''}</p></span>
+      <span class="chev">›</span>
+    </button>`).join('');
+  body.querySelectorAll('[data-model]').forEach((b) => b.addEventListener('click', async () => {
+    const mid = b.dataset.model;
+    closeSheet(); haptic('select');
+    const { ok } = await apiSend(`/api/chat/conversations/${state.chatConversationId}/model`, 'PUT', { model: mid });
+    if (ok) {
+      state.chatModel = mid;
+      const f = (state.chatModels || []).find((m) => m.id === mid);
+      state.chatModelName = f ? f.displayName : mid;
+      const chip = document.getElementById('modelChip');
+      if (chip) chip.textContent = t('modelLabel') + ': ' + state.chatModelName;
+    }
+  }));
+}
+function updateStreamingBubble() {
+  const el = document.getElementById('streamBubble');
+  const b = (state.chatMessages || []).find((m) => m.streaming);
+  if (el && b) {
+    el.textContent = b.content || t('writingReply');
+    if (state.chatNearBottom !== false) scrollChatBottom();
+  }
+}
+async function sendOnno(text) {
+  const cid = state.chatConversationId;
+  if (!cid) return;
+  const reuseId = state.pendingSend && state.pendingSend.text === text ? state.pendingSend.id : newClientMsgId();
+  state.pendingSend = null;
+  state.chatMessages.push({ role: 'user', content: text });
+  const bubble = { role: 'assistant', content: '', streaming: true };
+  state.chatMessages.push(bubble);
+  state.chatStreaming = true;
+  chatView();
+  const ac = new AbortController();
+  state.chatAbort = ac;
+  let doneData = null, errorData = null, httpError = null;
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+    const resp = await fetch(`/api/chat/conversations/${cid}/messages`, {
+      method: 'POST', headers, signal: ac.signal,
+      body: JSON.stringify({ initData: tg ? tg.initData : '', message: text, clientMessageId: reuseId, stream: true }),
+    });
+    const ctype = resp.headers.get('content-type') || '';
+    if (!resp.ok || !ctype.includes('text/event-stream')) {
+      const d = await resp.json().catch(() => ({}));
+      httpError = { status: resp.status, data: d };
+    } else {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) >= 0) {
+          const raw = buf.slice(0, idx); buf = buf.slice(idx + 2);
+          let ev = 'message', data = {};
+          for (const line of raw.split('\n')) {
+            if (line.startsWith('event:')) ev = line.slice(6).trim();
+            else if (line.startsWith('data:')) { try { data = JSON.parse(line.slice(5).trim()); } catch {} }
+          }
+          if (ev === 'delta') { bubble.content += data.text || ''; updateStreamingBubble(); }
+          else if (ev === 'done') doneData = data;
+          else if (ev === 'error') errorData = data;
+        }
+      }
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      // Stop pressed: the server aborts the generation and finalizes the
+      // request as cancelled — nothing is stored, the text returns.
+      state.chatStreaming = false; state.chatAbort = null;
+      state.chatMessages = state.chatMessages.filter((m) => m !== bubble);
+      state.chatMessages.pop();
+      state.chatNotice = { text: t('stoppedMsg'), kind: 'ok' };
+      chatView();
+      const inp = document.getElementById('chatInput');
+      if (inp) inp.value = text;
+      return;
+    }
+    httpError = { status: 0, data: {} };
+  }
+  state.chatStreaming = false; state.chatAbort = null;
+  state.chatMessages = state.chatMessages.filter((m) => m !== bubble);
+  if (doneData) {
+    state.chatMessages.push({ role: 'assistant', content: doneData.reply || bubble.content });
+    chatView();
+    return;
+  }
+  // Failure: nothing was stored — drop the optimistic user bubble, keep
+  // the SAME clientMessageId for the retry so the server maps it to the
+  // same request and a retry can never duplicate the answer (§B8).
+  state.chatMessages.pop();
+  state.pendingSend = { text, id: reuseId };
+  chatView();
+  const msg = document.getElementById('chatMsg');
+  const code = (errorData && errorData.code) || (httpError && httpError.data && httpError.data.code);
+  if (msg) formMsg(msg, code === 'DAILY_LIMIT_REACHED' ? t('limitReachedMsg')
+    : code === 'REQUEST_IN_PROGRESS' ? t('inProgressMsg')
+    : code === 'AI_NOT_CONNECTED' ? t('aiNotConnectedText')
+    : code === 'AI_TEMPORARILY_UNAVAILABLE' ? t('aiBusyText')
+    : (errorData && errorData.error) || (httpError && httpError.data && httpError.data.error ? et(httpError.data.error) : '') || t('couldNotSend'));
+  const inp = document.getElementById('chatInput');
+  if (inp && code !== 'REQUEST_IN_PROGRESS') inp.value = text;
+}
+
 async function agentChat(a) {
-  state.view = 'chat'; state.chatAgent = a; state.chatMessages = null;
+  state.view = 'chat'; state.chatMode = 'agent'; state.chatAgent = a; state.chatMessages = null;
   syncHeaderContext();
   if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => agentDetail(a.id)); }
   $app.innerHTML = `<div class="skel" style="height:60px;margin-bottom:12px"></div><div class="skel" style="height:200px"></div>`;
@@ -583,15 +765,16 @@ function chatView() {
       <div class="chat-head" style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
         <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
         <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
+        ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button>` : ''}
       </div>
       <div class="chat-scroll" id="chatScroll">
         ${msgs.length
-          ? `<div class="chat-list">${msgs.map((m) => `<div class="bubble ${m.role === 'user' ? 'me' : 'them'}">${esc(m.content)}</div>`).join('')}</div>`
+          ? `<div class="chat-list">${msgs.map((m) => `<div class="bubble ${m.role === 'user' ? 'me' : 'them'}"${m.streaming ? ' id="streamBubble"' : ''}>${esc(m.content)}</div>`).join('')}</div>`
           : emptyState(t('chatEmptyTitle'), t('chatEmptyText'))}
       </div>
       <div class="chat-dock">
         ${state.aiConfigured
-          ? `<div class="chat-bar"><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off"><button class="btn" id="chatSend" style="padding:12px 18px">${t('sendBtn')}</button></div>
+          ? `<div class="chat-bar"><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off">${state.chatStreaming ? `<button class="btn" id="chatStop" style="padding:12px 18px;background:#b91c1c">${t('stopGenerating')}</button>` : `<button class="btn" id="chatSend" style="padding:12px 18px">${t('sendBtn')}</button>`}</div>
              <p class="form-msg" id="chatMsg"></p>`
           : `<div class="state" style="padding:16px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}
       </div>
@@ -611,12 +794,13 @@ function chatView() {
   const send = async () => {
     const input = document.getElementById('chatInput');
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || state.chatStreaming) return;
     input.value = '';
+    if (state.chatMode === 'onno') { sendOnno(text); return; }
     state.chatMessages.push({ role: 'user', content: text });
     state.chatMessages.push({ role: 'assistant', content: t('thinking'), thinking: true });
     chatView();
-    const { ok, data } = await apiSend(`/api/agents/${a.id}/chat`, 'POST', { message: text, conversationId: state.chatConversationId });
+    const { ok, data } = await apiSend(`/api/agents/${a.id}/chat`, 'POST', { message: text, conversationId: state.chatConversationId, clientMessageId: newClientMsgId() });
     state.chatMessages = state.chatMessages.filter((m) => !m.thinking);
     if (!ok) {
       state.chatMessages.pop(); // remove the optimistic user bubble — nothing was stored
@@ -630,6 +814,10 @@ function chatView() {
   };
   const sendBtn = document.getElementById('chatSend');
   if (sendBtn) sendBtn.onclick = send;
+  const stopBtn = document.getElementById('chatStop');
+  if (stopBtn) stopBtn.onclick = () => { if (state.chatAbort) state.chatAbort.abort(); };
+  const chip = document.getElementById('modelChip');
+  if (chip) chip.onclick = () => { haptic('select'); openModelSheet(); };
   const input = document.getElementById('chatInput');
   if (input) {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
@@ -710,6 +898,9 @@ function renderAccount(s) {
       ${s.referral.grants.length ? s.referral.grants.map((g) => `<div class="list" style="box-shadow:none;margin-bottom:8px"><div class="item"><span class="k">${t('premiumDaysReward', { d: g.days })}</span><span class="v" style="font-weight:500">${g.active ? t('activeUntil') + ' ' + esc(String(g.expiresAt).slice(0, 10)) : t('expiredWord') + ' ' + esc(String(g.expiresAt).slice(0, 10))}</span></div></div>`).join('') : `<p class="sub" style="text-align:left">${t('noRewards')}</p>`}
     </div>
 
+    <div class="section-title"><h2>${t('usageTitle')}</h2></div>
+    <div class="list" id="usageBox"><div class="item"><span class="k">${t('usageTodayLine', { n: '…' })}</span><span class="v"></span></div></div>
+
     <div class="section-title"><h2>${t('purchasesTitle')}</h2><span>${s.purchases.length} ${s.purchases.length === 1 ? t('orderWord') : t('ordersWord')}</span></div>
     <div class="list">${purchases}</div>
 
@@ -781,6 +972,17 @@ function renderAccount(s) {
     </div>
     <button class="btn" id="logoutBtn" style="width:100%;margin-top:22px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('logOut')}</button>`;
   bindGoto($app);
+  (async () => {
+    const box = document.getElementById('usageBox');
+    if (!box) return;
+    const { ok, data } = await apiGet('/api/me/usage');
+    if (!ok || state.view !== 'account') return;
+    const q = data.usage.quota;
+    box.innerHTML = `<div class="item"><span class="k">${t('usageTodayLine', { n: fmtNum(data.usage.today.requests) })}</span><span class="v"></span></div>`
+      + (q.cap > 0
+        ? `<div class="item"><span class="k">${t('usageQuotaLine', { used: fmtNum(q.used), cap: fmtNum(q.cap), left: fmtNum(q.remaining ?? 0) })}</span><span class="v"></span></div>`
+        : `<div class="item"><span class="k">${t('usageUnlimited')}</span><span class="v"></span></div>`);
+  })();
 
   const saveSettingsMsg = async (body) => { await apiSend('/api/me/settings', 'PUT', body); };
   const refCopy = document.getElementById('refCopy');
@@ -912,6 +1114,9 @@ function settingsView() {
     <div class="seg" role="group" aria-label="Theme">${seg('auto', t('themeAuto'))}${seg('dark', t('themeDark'))}${seg('light', t('themeLight'))}</div>
     <p style="color:var(--muted);font-size:13px;margin:18px 2px 8px">${t('languageWord')}</p>
     <div class="seg" role="group" aria-label="Language" id="setLangSeg">${Object.keys(I18N.meta).map((l) => `<button data-lang="${l}" aria-pressed="${LANG === l}">${I18N.meta[l].name}</button>`).join('')}</div>
+    <p style="color:var(--muted);font-size:13px;margin:18px 2px 8px">${t('respLangLabel')}</p>
+    <div class="seg" role="group" aria-label="AI reply language" id="respLangSeg">${[['auto', t('respLangAuto')], ['bn', I18N.meta.bn.name], ['en', I18N.meta.en.name]].map(([v, label]) => `<button data-resp="${v}" aria-pressed="${(state.responseLanguage || 'auto') === v}">${label}</button>`).join('')}</div>
+    <p style="color:var(--muted);font-size:12px;margin:6px 2px 0">${t('respLangSub')}</p>
     <p style="color:var(--muted);font-size:13px;margin:18px 2px 8px">${t('experience')}</p>
     <div class="list">
       <div class="switch-row"><span>${t('haptics')}<small>${t('hapticsSub')}</small></span>
@@ -927,6 +1132,20 @@ function settingsView() {
     <p style="text-align:center;color:var(--muted);font-size:12px;margin-top:22px">Onno AI • ${t('versionWord')} ${esc(state.config.appVersion || '')} • ${t('versionFoundation')}</p>`;
   $app.querySelectorAll('[data-theme]').forEach((b) => b.addEventListener('click', () => { settings.theme = b.dataset.theme; saveSettings(); applyTheme(); settingsView(); haptic('select'); }));
   $app.querySelectorAll('#setLangSeg [data-lang]').forEach((b) => b.addEventListener('click', () => { haptic('select'); setLang(b.dataset.lang, !!state.user); }));
+  $app.querySelectorAll('#respLangSeg [data-resp]').forEach((b) => b.addEventListener('click', async () => {
+    haptic('select');
+    state.responseLanguage = b.dataset.resp;
+    $app.querySelectorAll('#respLangSeg [data-resp]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    if (state.user || state.sessionToken) { try { await apiSend('/api/me/settings', 'PUT', { responseLanguage: state.responseLanguage }); } catch {} }
+  }));
+  if (state.user || state.sessionToken) {
+    apiGet('/api/me/summary').then(({ ok, data }) => {
+      if (ok && data.settings && state.view === 'settings') {
+        state.responseLanguage = data.settings.responseLanguage || 'auto';
+        document.querySelectorAll('#respLangSeg [data-resp]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.resp === state.responseLanguage)));
+      }
+    }).catch(() => {});
+  }
   const bindSwitch = (id, key) => { const el = document.getElementById(id); el.addEventListener('click', () => { settings[key] = !settings[key]; saveSettings(); el.setAttribute('aria-checked', settings[key]); applyTheme(); haptic('select'); }); };
   bindSwitch('swHaptics', 'haptics'); bindSwitch('swMotion', 'reduceMotion');
   bindGoto($app);
@@ -1132,7 +1351,7 @@ chatMenu.querySelectorAll('[data-menu]').forEach((b) => b.addEventListener('clic
   const a = state.chatAgent; if (!a) return;
   if (act === 'new') {
     if ((state.chatMessages || []).length === 0) { chatView(); return; } // already a fresh chat
-    const { ok, data } = await apiSend(`/api/agents/${a.id}/conversations`, 'POST', {});
+    const { ok, data } = await apiSend(chatBase() + '/conversations', 'POST', {});
     if (!ok) { state.chatNotice = { text: t('deleteFailed'), kind: 'err' }; chatView(); return; }
     state.chatConversationId = data.conversation.id;
     state.chatMessages = [];
@@ -1145,11 +1364,15 @@ chatMenu.querySelectorAll('[data-menu]').forEach((b) => b.addEventListener('clic
     openConfirm({
       title: t('deleteChatTitle'), text: t('deleteChatText'), okLabel: t('deleteConfirmBtn'), errorText: t('deleteFailed'),
       onOk: async () => {
-        const { ok } = await apiSend(`/api/agents/${a.id}/conversations/${cid}`, 'DELETE', {});
+        const { ok } = await apiSend(chatBase() + '/conversations/' + cid, 'DELETE', {});
         if (!ok) return false; // modal stays open with the error — never claim success
         state.chatConversationId = null;
         state.chatMessages = [];
         state.chatNotice = { text: t('chatDeleted'), kind: 'ok' };
+        if (state.chatMode === 'onno') {
+          const created = await apiSend('/api/chat/conversations', 'POST', {});
+          if (created.ok) { state.chatConversationId = created.data.conversation.id; state.chatModel = null; loadModels(); }
+        }
         chatView();
         return true;
       },
@@ -1195,7 +1418,7 @@ async function openHistorySheet(a) {
   const body = document.getElementById('sheetBody');
   body.innerHTML = `<div class="skel" style="height:64px"></div>`;
   sheetOverlay.hidden = false;
-  const { ok, data } = await apiGet(`/api/agents/${a.id}/conversations`);
+  const { ok, data } = await apiGet(chatBase() + '/conversations');
   if (!ok) { body.innerHTML = emptyState(t('wentWrong'), t('loadError')); return; }
   const convs = data.conversations || [];
   const meaningful = convs.filter((c) => c.messageCount > 0);
@@ -1203,17 +1426,22 @@ async function openHistorySheet(a) {
   body.innerHTML = convs.map((c) => `
     <button class="conv-row" data-conv="${c.id}">
       <span class="grow"><h4>${esc(c.preview || t('menuNewChat'))}</h4>
-      <p>${esc(String(c.updatedAt).slice(0, 10))} • ${c.messageCount} ${t('messagesWord')}${c.id === state.chatConversationId ? ' • ' + t('currentChat') : ''}</p></span>
+      <p>${esc(fmtDate(c.updatedAt))} • ${c.messageCount} ${t('messagesWord')}${c.id === state.chatConversationId ? ' • ' + t('currentChat') : ''}</p></span>
       <span class="chev">›</span>
     </button>`).join('');
   body.querySelectorAll('[data-conv]').forEach((b) => b.addEventListener('click', async () => {
     const cid = Number(b.dataset.conv);
     closeSheet(); haptic('select');
     if (cid === state.chatConversationId) return;
-    const r = await apiGet(`/api/agents/${a.id}/conversations/${cid}/messages`);
+    const r = await apiGet(chatBase() + '/conversations/' + cid + '/messages');
     if (!r.ok) { state.chatNotice = { text: t('loadError'), kind: 'err' }; chatView(); return; }
     state.chatConversationId = cid;
     state.chatMessages = r.data.messages;
+    if (state.chatMode === 'onno') {
+      const conv = convs.find((c) => c.id === cid);
+      state.chatModel = conv ? (conv.model || null) : null;
+      loadModels();
+    }
     chatView();
   }));
 }
@@ -1294,6 +1522,11 @@ async function init() {
     const cfgRes = await fetch('/api/config');
     if (!cfgRes.ok) throw new Error('Config failed');
     state.config = await cfgRes.json();
+    if (!localStorage.getItem('onno-lang')) {
+      const lc = tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.language_code;
+      const detected = lc && String(lc).toLowerCase().startsWith('bn') ? 'bn' : 'en';
+      if (detected !== LANG) { LANG = detected; localStorage.setItem('onno-lang', detected); applyLang(); }
+    }
     if (tg && tg.initData) {
       try {
         const r = await fetch('/api/auth/telegram', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: tg.initData, startParam: (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || '' }) });

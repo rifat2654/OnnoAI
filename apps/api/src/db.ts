@@ -232,6 +232,88 @@ export function migrate(db: Db): void {
     db.exec('ALTER TABLE agent_messages ADD COLUMN conversation_id INTEGER REFERENCES agent_conversations(id)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_agent_messages_conv ON agent_messages(conversation_id, id)');
   }
+  /* ---- Phase 1 (General AI Chat) — ALL additive, guarded, idempotent ----
+   * ai_usage / ai_usage_attempts: the persistent usage ledger (Phase 0 §B1).
+   * One ai_usage row per LOGICAL user AI request: created at admission with
+   * status 'in_progress', finalized exactly once per generation cycle to
+   * 'ok' | 'error' | 'cancelled'. request_id is PERMANENT for the life of a
+   * send (correction C-1): retries re-open the same row. The UNIQUE
+   * (user_id, conversation_id, client_message_id) constraint is the durable
+   * send→request mapping (§B8). Attempt rows preserve every provider try. */
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS ai_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL UNIQUE,
+    client_message_id TEXT,
+    user_id INTEGER REFERENCES users(id),
+    agent_id INTEGER REFERENCES agents(id),
+    conversation_id INTEGER REFERENCES agent_conversations(id),
+    task_type TEXT NOT NULL DEFAULT 'chat' CHECK (task_type IN ('chat','summarization','owner_test')),
+    status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress','ok','error','cancelled')),
+    final_provider TEXT,
+    final_model TEXT,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    cost_microusd INTEGER,
+    routing_reason TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    completed_at TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_usage_send ON ai_usage(user_id, conversation_id, client_message_id);
+  CREATE INDEX IF NOT EXISTS idx_ai_usage_user_time ON ai_usage(user_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_ai_usage_model_time ON ai_usage(final_model, created_at);
+  CREATE TABLE IF NOT EXISTS ai_usage_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'gemini',
+    model TEXT NOT NULL,
+    key_index INTEGER,
+    http_status INTEGER,
+    error_kind TEXT,
+    latency_ms INTEGER,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    decision TEXT NOT NULL DEFAULT 'primary',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(request_id, attempt_no)
+  );
+  CREATE INDEX IF NOT EXISTS idx_ai_attempts_request ON ai_usage_attempts(request_id);
+  `);
+  // agents.slug: reserved marker for system agents (Onno Chat = slug 'onno').
+  const acols = db.prepare('PRAGMA table_info(agents)').all() as unknown as Array<{ name: string }>;
+  if (!acols.some((c) => c.name === 'slug')) {
+    db.exec('ALTER TABLE agents ADD COLUMN slug TEXT');
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_slug ON agents(slug)');
+  }
+  // agent_messages: kind (chat|summary), token_count, covers_until (summary
+  // rows only), client_message_id (the persisted half of the §B8 mapping).
+  const mcols2 = db.prepare('PRAGMA table_info(agent_messages)').all() as unknown as Array<{ name: string }>;
+  if (!mcols2.some((c) => c.name === 'kind')) {
+    db.exec("ALTER TABLE agent_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'");
+  }
+  if (!mcols2.some((c) => c.name === 'token_count')) {
+    db.exec('ALTER TABLE agent_messages ADD COLUMN token_count INTEGER');
+  }
+  if (!mcols2.some((c) => c.name === 'covers_until')) {
+    db.exec('ALTER TABLE agent_messages ADD COLUMN covers_until INTEGER');
+  }
+  if (!mcols2.some((c) => c.name === 'client_message_id')) {
+    db.exec('ALTER TABLE agent_messages ADD COLUMN client_message_id TEXT');
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_messages_client ON agent_messages(conversation_id, client_message_id)');
+  }
+  // agent_conversations.model: the user's per-conversation model choice.
+  const ccols = db.prepare('PRAGMA table_info(agent_conversations)').all() as unknown as Array<{ name: string }>;
+  if (!ccols.some((c) => c.name === 'model')) {
+    db.exec('ALTER TABLE agent_conversations ADD COLUMN model TEXT');
+  }
+  // user_settings.response_language: independent AI response language
+  // ('auto' = mirror the user's message language; 'bn' / 'en' force one).
+  const scols = db.prepare('PRAGMA table_info(user_settings)').all() as unknown as Array<{ name: string }>;
+  if (!scols.some((c) => c.name === 'response_language')) {
+    db.exec("ALTER TABLE user_settings ADD COLUMN response_language TEXT NOT NULL DEFAULT 'auto'");
+  }
+  seedSystemAgent(db);
 }
 
 export interface Product {
@@ -334,7 +416,29 @@ export interface Agent {
   id: number; name: string; icon: string; category: string; description: string;
   system_prompt: string; model: string | null; status: 'draft' | 'published';
   owner_user_id: number | null; visibility: 'private' | 'public'; approval: 'pending' | 'approved' | 'rejected';
+  slug?: string | null;
   created_by: number | null; created_at: string; updated_at: string;
+}
+
+/** The reserved system agent behind Onno Chat (Phase 1). It is a real
+ *  agents row (slug 'onno') so general chat reuses the entire conversation
+ *  stack — but it is NOT a catalog agent: never listed, never editable or
+ *  deletable through owner/user agent routes (guards live in app.ts). */
+export const SYSTEM_AGENT_SLUG = 'onno';
+export const ONNO_CHAT_PROMPT = `You are Onno, the general AI assistant of Onno AI — a friendly, capable assistant for everyone, especially users in Bangladesh. Answer questions, explain topics, write and translate, help with study, work, business and everyday problems. Be clear, practical and honest: if you are unsure, say so instead of inventing facts. Keep answers as short as the question allows, and use simple formatting that reads well in a chat. You are fluent in Bengali (বাংলা), English and Banglish (Bengali written in Latin letters, and Bengali-English mixing) — understand all three naturally.`;
+export function seedSystemAgent(db: Db): Agent {
+  const existing = db.prepare('SELECT * FROM agents WHERE slug = ?').get(SYSTEM_AGENT_SLUG) as unknown as Agent | undefined;
+  if (existing) return existing;
+  const r = db.prepare(`INSERT INTO agents (name, icon, category, description, system_prompt, model, status, owner_user_id, visibility, approval, slug)
+    VALUES ('Onno AI', '✦', 'General', 'Chat with Onno — your general AI assistant', ?, NULL, 'published', NULL, 'private', 'approved', ?)`)
+    .run(ONNO_CHAT_PROMPT, SYSTEM_AGENT_SLUG);
+  return db.prepare('SELECT * FROM agents WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as Agent;
+}
+export function getSystemAgent(db: Db): Agent {
+  return seedSystemAgent(db);
+}
+export function isSystemAgent(a: Agent | undefined | null): boolean {
+  return !!a && a.slug === SYSTEM_AGENT_SLUG;
 }
 export type AgentInput = {
   name: string; icon?: string; category?: string; description?: string;
@@ -378,6 +482,9 @@ export function listPendingSubmissions(db: Db): AgentSubmission[] {
 /** Who may open/chat with an agent: anyone for public+approved+published;
  *  the creator for their own; official agents are owner_user_id NULL. */
 export function canAccessAgent(a: Agent, userId: number | null): boolean {
+  // The Onno Chat system agent is open to every signed-in user (and only
+  // through the /api/chat routes — the guards there check the slug).
+  if (isSystemAgent(a)) return userId != null;
   if (a.status === 'published' && a.visibility === 'public' && a.approval === 'approved') return true;
   return userId != null && a.owner_user_id === userId;
 }
@@ -394,7 +501,12 @@ export function setAgentStatus(db: Db, id: number, status: 'draft' | 'published'
   return getAgent(db, id);
 }
 export function deleteAgent(db: Db, id: number): boolean {
+  // Usage rows survive as accounting history; release their FK references.
+  db.prepare('UPDATE ai_usage SET agent_id = NULL WHERE agent_id = ?').run(id);
+  db.prepare(`UPDATE ai_usage SET conversation_id = NULL
+    WHERE conversation_id IN (SELECT id FROM agent_conversations WHERE agent_id = ?)`).run(id);
   db.prepare('DELETE FROM agent_messages WHERE agent_id = ?').run(id);
+  db.prepare('DELETE FROM agent_conversations WHERE agent_id = ?').run(id);
   const r = db.prepare('DELETE FROM agents WHERE id = ?').run(id);
   return Number(r.changes) > 0;
 }
@@ -412,7 +524,11 @@ export function countPublishedAgents(db: Db): number {
   return row.c;
 }
 
-export interface AgentMessage { id: number; user_id: number; agent_id: number; role: 'user' | 'assistant'; content: string; created_at: string }
+export interface AgentMessage {
+  id: number; user_id: number; agent_id: number; role: 'user' | 'assistant'; content: string; created_at: string;
+  conversation_id?: number | null; kind?: string; token_count?: number | null;
+  covers_until?: number | null; client_message_id?: string | null;
+}
 export function addAgentMessage(db: Db, userId: number, agentId: number, role: 'user' | 'assistant', content: string, conversationId?: number | null): AgentMessage {
   const r = db.prepare('INSERT INTO agent_messages (user_id, agent_id, role, content, conversation_id) VALUES (?, ?, ?, ?, ?)')
     .run(userId, agentId, role, content, conversationId ?? null);
@@ -434,6 +550,10 @@ export function countAgentMessages(db: Db, userId: number, agentId: number): num
 export function clearAgentMessages(db: Db, userId: number, agentId: number): void {
   // Legacy "clear everything for this agent" semantics (unchanged):
   // all of THIS user's messages AND conversation rows for THIS agent.
+  // Usage-ledger rows are accounting history: they survive, with their
+  // conversation reference released (Phase 1 FK hygiene).
+  db.prepare(`UPDATE ai_usage SET conversation_id = NULL
+    WHERE conversation_id IN (SELECT id FROM agent_conversations WHERE user_id = ? AND agent_id = ?)`).run(userId, agentId);
   db.prepare('DELETE FROM agent_messages WHERE user_id = ? AND agent_id = ?').run(userId, agentId);
   db.prepare('DELETE FROM agent_conversations WHERE user_id = ? AND agent_id = ?').run(userId, agentId);
 }
@@ -444,7 +564,14 @@ export function clearAgentMessages(db: Db, userId: number, agentId: number): voi
  * never be read, written or deleted across users or agents. */
 export interface AgentConversation {
   id: number; user_id: number; agent_id: number; created_at: string; updated_at: string;
+  model?: string | null;
   message_count?: number; preview?: string | null;
+}
+/** The user's per-conversation model choice (Phase 1 model picker). */
+export function setConversationModel(db: Db, userId: number, agentId: number, conversationId: number, model: string | null): AgentConversation | null {
+  db.prepare('UPDATE agent_conversations SET model = ? WHERE id = ? AND user_id = ? AND agent_id = ?')
+    .run(model, conversationId, userId, agentId);
+  return getConversation(db, userId, agentId, conversationId);
 }
 export function createConversation(db: Db, userId: number, agentId: number): AgentConversation {
   const r = db.prepare('INSERT INTO agent_conversations (user_id, agent_id) VALUES (?, ?)').run(userId, agentId);
@@ -457,8 +584,8 @@ export function getConversation(db: Db, userId: number, agentId: number, convers
 export function listConversations(db: Db, userId: number, agentId: number): AgentConversation[] {
   return db.prepare(`
     SELECT c.*,
-      (SELECT COUNT(*) FROM agent_messages m WHERE m.conversation_id = c.id) AS message_count,
-      (SELECT m.content FROM agent_messages m WHERE m.conversation_id = c.id AND m.role = 'user' ORDER BY m.id ASC LIMIT 1) AS preview
+      (SELECT COUNT(*) FROM agent_messages m WHERE m.conversation_id = c.id AND m.kind = 'chat') AS message_count,
+      (SELECT m.content FROM agent_messages m WHERE m.conversation_id = c.id AND m.role = 'user' AND m.kind = 'chat' ORDER BY m.id ASC LIMIT 1) AS preview
     FROM agent_conversations c
     WHERE c.user_id = ? AND c.agent_id = ?
     ORDER BY c.id DESC`).all(userId, agentId) as unknown as AgentConversation[];
@@ -481,7 +608,9 @@ export function ensureActiveConversation(db: Db, userId: number, agentId: number
   return rows[rows.length - 1].id;
 }
 export function listConversationMessages(db: Db, userId: number, agentId: number, conversationId: number, limit = 100): AgentMessage[] {
-  return db.prepare('SELECT * FROM agent_messages WHERE user_id = ? AND agent_id = ? AND conversation_id = ? ORDER BY id DESC LIMIT ?')
+  // kind='chat' only: context-summary rows are internal (§B5) and must
+  // never render in any client-facing history.
+  return db.prepare("SELECT * FROM agent_messages WHERE user_id = ? AND agent_id = ? AND conversation_id = ? AND kind = 'chat' ORDER BY id DESC LIMIT ?")
     .all(userId, agentId, conversationId, limit) as unknown as AgentMessage[];
 }
 /** Deletes ONLY this conversation's messages and its row — scoped by
@@ -490,6 +619,8 @@ export function listConversationMessages(db: Db, userId: number, agentId: number
 export function deleteConversation(db: Db, userId: number, agentId: number, conversationId: number): boolean {
   const c = getConversation(db, userId, agentId, conversationId);
   if (!c) return false;
+  // Usage rows survive as accounting history; release the FK reference.
+  db.prepare('UPDATE ai_usage SET conversation_id = NULL WHERE conversation_id = ?').run(conversationId);
   db.prepare('DELETE FROM agent_messages WHERE user_id = ? AND agent_id = ? AND conversation_id = ?')
     .run(userId, agentId, conversationId);
   db.prepare('DELETE FROM agent_conversations WHERE id = ? AND user_id = ? AND agent_id = ?')
@@ -524,4 +655,20 @@ export function getAiDefaultModel(db: Db): string | null {
   const row = db.prepare('SELECT model_id FROM ai_model_config WHERE is_default = 1 LIMIT 1')
     .get() as unknown as { model_id: string } | undefined;
   return row?.model_id ?? null;
+}
+
+/* ---------------- generic app_config accessors ----------------
+ * Single read/write path for key/value operational config (referral
+ * settings use their own typed wrappers in referrals.ts; AI limits and
+ * quota use these via usage.ts). Enforcement paths read through these
+ * with NO caching (§B10): a Dashboard change applies to the very next
+ * accepted request. */
+export function getConfigValue(db: Db, key: string): string | null {
+  const row = db.prepare('SELECT value FROM app_config WHERE key = ?').get(key) as { value: string } | undefined;
+  return row?.value ?? null;
+}
+export function setConfigValue(db: Db, key: string, value: string): void {
+  db.prepare(`INSERT INTO app_config (key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`)
+    .run(key, value);
 }

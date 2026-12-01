@@ -16,10 +16,19 @@ import {
   addAgentMessage, listAgentMessages, countAgentMessages, clearAgentMessages,
   createConversation, getConversation, listConversations, ensureActiveConversation, listConversationMessages, deleteConversation,
   setAiModelEnabled, setAiDefaultModel,
+  getSystemAgent, isSystemAgent, setConversationModel,
   type Db, type Product, type Agent,
 } from './db.js';
-import { aiConfigured, geminiKeyCount } from './chatProvider.js';
-import { engineComplete, engineConfigured, resolveModel, describeModels } from './ai/engine.js';
+import { aiConfigured, geminiKeyCount, discoverModels, getGeminiKeys, type Attempt } from './chatProvider.js';
+import {
+  admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals,
+  getAiLimits, setAiLimits, recordDirect, getUsageRow, type AttemptRecord,
+} from './usage.js';
+import { checkLimit } from './rateLimit.js';
+import { buildContext, maybeSummarize, estimateTokens } from './context.js';
+import { getSettings } from './accountInfo.js';
+import { randomUUID } from 'node:crypto';
+import { engineComplete, engineStream, engineConfigured, resolveModel, describeModels } from './ai/engine.js';
 import { getModel, listProviders } from './ai/registry.js';
 import { AiError } from './ai/types.js';
 import { buildBackupArchive } from './backup.js';
@@ -97,8 +106,52 @@ function validateProductBody(body: any): { error?: string; value?: { section: st
   return { value: { section, category, title, description, priceTaka, discountPriceTaka } };
 }
 
+/** Transport attempt telemetry → usage-ledger attempt records. The first
+ *  attempt on the requested model is 'primary'; a repeat of the same model
+ *  is a 'retry'; a hop to a different model is a 'fallback'. */
+function toAttemptRecords(attempts: Attempt[] | undefined, usage?: { promptTokens?: number; completionTokens?: number }): AttemptRecord[] {
+  const seen = new Set<string>();
+  const list = attempts ?? [];
+  return list.map((a, i) => {
+    const isRepeat = seen.has(a.model);
+    seen.add(a.model);
+    const status = typeof a.status === 'number' ? a.status : null;
+    const isSuccess = status === 200;
+    return {
+      model: a.model,
+      httpStatus: status,
+      errorKind: isSuccess ? null
+        : a.status === 'network' ? 'network_or_unknown'
+        : status === 503 ? 'temporary_capacity'
+        : status === 429 ? 'quota_or_rate_limit'
+        : status === 404 ? 'model_unavailable'
+        : status === 400 || status === 403 ? 'key_problem'
+        : 'provider_error',
+      latencyMs: a.latencyMs,
+      promptTokens: isSuccess && i === list.length - 1 ? (usage?.promptTokens ?? null) : null,
+      completionTokens: isSuccess && i === list.length - 1 ? (usage?.completionTokens ?? null) : null,
+      decision: (i === 0 ? 'primary' : isRepeat ? 'retry' : 'fallback') as AttemptRecord['decision'],
+    };
+  });
+}
+
+/** The AI response-language instruction (§C1 #6/#7), appended to every
+ *  chat system prompt. Independent of the UI language by design. */
+function languageRule(db: Db, userId: number): string {
+  const pref = getSettings(db, userId).responseLanguage;
+  if (pref === 'bn') return '\n\nAlways reply in Bengali (বাংলা), unless the user explicitly asks for another language.';
+  if (pref === 'en') return '\n\nAlways reply in English, unless the user explicitly asks for another language.';
+  return '\n\nReply in the same language the user writes in: Bengali script → Bengali, English → English, Banglish (Bengali in Latin letters, or Bengali-English mixing) → a natural Banglish/Bengali mix that mirrors the user.';
+}
+
+const CHAT_STREAMING_ENABLED = (process.env.CHAT_STREAMING_ENABLED ?? 'true').toLowerCase() !== 'false';
+const CLIENT_MSG_ID_RE = /^[A-Za-z0-9_-]{8,80}$/;
+
 export function createApp(db: Db) {
   const app = express();
+  // Railway is a single proxy hop: req.ip = first X-Forwarded-For entry,
+  // which is what the per-IP rate-limit buckets key on (§B2).
+  app.set('trust proxy', 1);
   app.use(cors());
   app.use(express.json());
 
@@ -124,6 +177,42 @@ export function createApp(db: Db) {
     const id = Number(req.header('x-telegram-id'));
     if (secretOk || isOwner(id)) return next();
     return res.status(403).json({ error: 'Owner only' });
+  };
+
+  /* ---- Phase 1 rate limiting (§B2): per-user AND per-IP buckets, both
+   * must pass; values read from app_config on every check (no cache). */
+  const sendRateLimited = (res: express.Response) =>
+    res.status(429).json({ error: 'Too many requests. Please slow down for a moment.', code: 'RATE_LIMITED' });
+  const chatRateOk = (req: express.Request, res: express.Response, userId: number): boolean => {
+    const limits = getAiLimits(db);
+    if (!checkLimit('chat-user', String(userId), limits.chatPerMinUser)) { sendRateLimited(res); return false; }
+    if (!checkLimit('chat-ip', req.ip || 'unknown', limits.chatPerMinIp)) { sendRateLimited(res); return false; }
+    return true;
+  };
+  const authRateOk = (req: express.Request, res: express.Response): boolean => {
+    const limits = getAiLimits(db);
+    if (!checkLimit('auth-ip', req.ip || 'unknown', limits.authPerMinIp)) { sendRateLimited(res); return false; }
+    return true;
+  };
+
+  /* Model discovery for the picker (§A4.3): only models the key can
+   * actually call may be offered. Cached briefly; an empty discovery
+   * result (network hiccup) never shrinks the list below the registry's
+   * selectable set. */
+  let discoveryCache = { at: 0, models: [] as string[] };
+  const discoveredModelIds = async (): Promise<string[]> => {
+    if (Date.now() - discoveryCache.at < 5 * 60 * 1000 && discoveryCache.models.length) return discoveryCache.models;
+    const keys = getGeminiKeys();
+    if (!keys.length) return [];
+    const list = await discoverModels(keys[0]);
+    if (list.length) discoveryCache = { at: Date.now(), models: list };
+    return list;
+  };
+  const eligibleModels = async () => {
+    const described = describeModels(db).filter((m) => m.selectable);
+    const discovered = await discoveredModelIds();
+    const eligible = discovered.length ? described.filter((m) => discovered.includes(m.id)) : described;
+    return { eligible, described };
   };
 
   app.get('/health', (_req, res) => res.json({ ok: true, brand: 'ONNO AI', sections: SECTIONS.length }));
@@ -173,6 +262,7 @@ export function createApp(db: Db) {
 
   /* ---------- Email/password accounts (linked to verified Telegram identity) ---------- */
   app.post('/api/auth/register', async (req, res) => {
+    if (!authRateOk(req, res)) return;
     const u = telegramUser(req);
     if (!u) return res.status(401).json({ error: 'Open ONNO AI from Telegram to create your account.' });
     const email = String(req.body?.email ?? '').trim().toLowerCase();
@@ -207,6 +297,7 @@ export function createApp(db: Db) {
 
   // Fresh verification code for the signed-in Telegram user's unverified account.
   app.post('/api/auth/resend', async (req, res) => {
+    if (!authRateOk(req, res)) return;
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Open ONNO AI from Telegram.' });
     const acc = getAccountByUserId(db, u.id);
@@ -222,6 +313,7 @@ export function createApp(db: Db) {
   });
 
   app.post('/api/auth/verify-email', (req, res) => {
+    if (!authRateOk(req, res)) return;
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const acc = getAccountByEmail(db, email);
     if (!acc) return res.status(404).json({ error: 'Account not found.' });
@@ -233,6 +325,7 @@ export function createApp(db: Db) {
   });
 
   app.post('/api/auth/login', (req, res) => {
+    if (!authRateOk(req, res)) return;
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const acc = getAccountByEmail(db, email);
     if (!acc || !verifyPassword(String(req.body?.password ?? ''), acc.password_hash))
@@ -288,6 +381,7 @@ export function createApp(db: Db) {
       theme: ['auto', 'dark', 'light'].includes(req.body?.theme) ? req.body.theme : cur.theme,
       notifications: typeof req.body?.notifications === 'boolean' ? req.body.notifications : cur.notifications,
       language: ['en', 'bn', 'hi', 'ar'].includes(req.body?.language) ? req.body.language : cur.language,
+      responseLanguage: ['auto', 'bn', 'en'].includes(req.body?.responseLanguage) ? req.body.responseLanguage : cur.responseLanguage,
     };
     return res.json({ settings: saveSettings(db, u.id, next) });
   });
@@ -356,6 +450,7 @@ export function createApp(db: Db) {
   });
 
   app.post('/api/auth/forgot', async (req, res) => {
+    if (!authRateOk(req, res)) return;
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const acc = getAccountByEmail(db, email);
     let devCode: string | undefined; let sent = false;
@@ -544,7 +639,7 @@ export function createApp(db: Db) {
   app.get('/api/agents/:id', (req, res) => {
     const a = getAgent(db, Number(req.params.id));
     const u = anyUser(req);
-    if (!a || !canAccessAgent(a, u?.id ?? null)) return res.status(404).json({ error: 'Agent not found' });
+    if (!a || isSystemAgent(a) || !canAccessAgent(a, u?.id ?? null)) return res.status(404).json({ error: 'Agent not found' });
     return res.json({ agent: publicAgent(a), aiConfigured: aiConfigured() });
   });
 
@@ -637,9 +732,18 @@ export function createApp(db: Db) {
     const started = Date.now();
     try {
       const r = await engineComplete(db, { systemPrompt: 'You are a connection test. Reply with exactly: OK', history: [], message: 'ping' });
+      recordDirect(db, {
+        userId: null, taskType: 'owner_test', status: 'ok', provider: r.provider, model: r.model,
+        promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null,
+        attempts: toAttemptRecords(r.attempts, r.usage),
+      });
       return res.json({ ok: true, configured: true, provider: r.provider, model: r.model, keys: geminiKeyCount(), latencyMs: Date.now() - started, attempts: r.attempts, reply: r.text.slice(0, 120) });
     } catch (e: any) {
       const ae = e instanceof AiError ? e : null;
+      recordDirect(db, {
+        userId: null, taskType: 'owner_test', status: 'error', provider: ae?.provider ?? 'gemini',
+        attempts: toAttemptRecords(ae?.attempts ?? []),
+      });
       return res.json({ ok: false, configured: true, provider: ae?.provider ?? 'gemini', keys: geminiKeyCount(), latencyMs: Date.now() - started, classification: ae?.kind ?? 'network_or_unknown', attempts: ae?.attempts ?? [], error: String(e?.message || e).slice(0, 400) });
     }
   });
@@ -718,7 +822,7 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const a = getAgent(db, Number(req.params.id));
-    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    if (!a || isSystemAgent(a) || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
     const conversationId = ensureActiveConversation(db, u.id, a.id);
     const messages = listConversationMessages(db, u.id, a.id, conversationId, 100).reverse()
       .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at }));
@@ -732,7 +836,7 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const a = getAgent(db, Number(req.params.id));
-    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    if (!a || isSystemAgent(a) || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
     const activeId = ensureActiveConversation(db, u.id, a.id);
     const conversations = listConversations(db, u.id, a.id).map((c) => ({
       id: c.id, createdAt: c.created_at, updatedAt: c.updated_at,
@@ -747,7 +851,7 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const a = getAgent(db, Number(req.params.id));
-    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    if (!a || isSystemAgent(a) || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
     ensureActiveConversation(db, u.id, a.id); // backfill legacy history first, so it is preserved untouched
     const c = createConversation(db, u.id, a.id);
     return res.status(201).json({ conversation: { id: c.id, createdAt: c.created_at, updatedAt: c.updated_at, messageCount: 0, preview: null } });
@@ -757,7 +861,7 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const a = getAgent(db, Number(req.params.id));
-    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    if (!a || isSystemAgent(a) || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
     const c = getConversation(db, u.id, a.id, Number(req.params.cid));
     if (!c) return res.status(404).json({ error: 'Conversation not found' });
     const messages = listConversationMessages(db, u.id, a.id, c.id, 100).reverse()
@@ -769,7 +873,7 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const a = getAgent(db, Number(req.params.id));
-    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    if (!a || isSystemAgent(a) || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
     // Deletes ONLY this conversation's messages — ownership is enforced
     // inside deleteConversation by (user_id, agent_id, conversation id).
     if (!deleteConversation(db, u.id, a.id, Number(req.params.cid))) {
@@ -782,7 +886,7 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const a = getAgent(db, Number(req.params.id));
-    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    if (!a || isSystemAgent(a) || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     if (message.length < 1 || message.length > 4000) return res.status(400).json({ error: 'Please write a message (1-4000 characters).' });
     if (!engineConfigured()) {
@@ -801,12 +905,37 @@ export function createApp(db: Db) {
     } else {
       conversationId = ensureActiveConversation(db, u.id, a.id);
     }
+    if (!chatRateOk(req, res, u.id)) return;
+    // Phase 1: every agent chat is a usage-ledger request too (admission →
+    // generation → single finalizer). The client may supply a
+    // clientMessageId for send-level idempotency; without one the server
+    // mints a unique id (the send is still recorded exactly once).
+    const clientMessageId = typeof req.body?.clientMessageId === 'string' && CLIENT_MSG_ID_RE.test(req.body.clientMessageId)
+      ? req.body.clientMessageId
+      : `srv-${randomUUID()}`;
+    const admission = admit(db, {
+      userId: u.id, agentId: a.id, conversationId, clientMessageId,
+      taskType: 'chat', enforceQuota: false,
+    });
+    if (admission.kind === 'in_progress') {
+      return res.status(409).json({ error: 'That message is still being answered. Please wait a moment.', code: 'REQUEST_IN_PROGRESS' });
+    }
+    if (admission.kind === 'stored') {
+      const pair = getStoredPair(db, conversationId, clientMessageId);
+      if (pair) return res.json({ reply: pair.reply, messageId: pair.assistantMessageId, conversationId, messageCount: countAgentMessages(db, u.id, a.id), deduplicated: true });
+    }
+    if (admission.kind !== 'generate') return res.status(500).json({ error: 'Server error' });
+    const requestId = admission.requestId;
     const history = listConversationMessages(db, u.id, a.id, conversationId, 20).reverse()
       .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
-    let reply: string;
+    let result: Awaited<ReturnType<typeof engineComplete>>;
     try {
-      reply = (await engineComplete(db, { systemPrompt: a.system_prompt, history, message, agentModel: a.model })).text;
+      result = await engineComplete(db, { systemPrompt: a.system_prompt + languageRule(db, u.id), history, message, agentModel: a.model });
     } catch (e) {
+      const ae = e instanceof AiError ? e : null;
+      finalize(db, requestId, 'error', {
+        provider: ae?.provider, attempts: toAttemptRecords(ae?.attempts ?? []),
+      });
       console.error('[agents] provider error:', e instanceof Error ? e.message : e);
       // Temporary capacity/quota exhaustion gets an honest, retryable answer
       // (and, like every failure, nothing was stored or charged).
@@ -815,18 +944,302 @@ export function createApp(db: Db) {
       }
       return res.status(502).json({ error: 'The AI service could not answer just now. Please try again.' });
     }
-    addAgentMessage(db, u.id, a.id, 'user', message, conversationId);
-    const saved = addAgentMessage(db, u.id, a.id, 'assistant', reply, conversationId);
-    return res.json({ reply, messageId: saved.id, conversationId, messageCount: countAgentMessages(db, u.id, a.id) });
+    const fin = finalize(db, requestId, 'ok', {
+      provider: result.provider, model: result.model,
+      promptTokens: result.usage?.promptTokens ?? null, completionTokens: result.usage?.completionTokens ?? null,
+      attempts: toAttemptRecords(result.attempts, result.usage),
+      pair: {
+        userId: u.id, agentId: a.id, conversationId,
+        userContent: message, assistantContent: result.text, clientMessageId,
+        userTokenCount: estimateTokens(message), assistantTokenCount: result.usage?.completionTokens ?? estimateTokens(result.text),
+      },
+    });
+    return res.json({ reply: result.text, messageId: fin.assistantMessageId, conversationId, messageCount: countAgentMessages(db, u.id, a.id) });
   });
 
   app.delete('/api/agents/:id/messages', (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const a = getAgent(db, Number(req.params.id));
-    if (!a || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    if (!a || isSystemAgent(a) || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
     clearAgentMessages(db, u.id, a.id);
     return res.json({ ok: true });
+  });
+
+  /* ================= Phase 1: Onno Chat (general AI) =================
+   * A first-class general chat on the EXISTING conversation architecture:
+   * the reserved system agent (slug 'onno') + agent_conversations /
+   * agent_messages. Every send runs the full Phase 1 pipeline: rate
+   * limits → atomic admission (idempotency + quota) → budgeted context
+   * (with summarization) → streaming or JSON generation → the single
+   * finalizer persists the answer pair + usage atomically. */
+  app.get('/api/models', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const { eligible } = await eligibleModels();
+    return res.json({
+      models: eligible.map((m) => ({ id: m.id, displayName: m.displayName, provider: m.provider, isDefault: m.isDefault })),
+      effectiveModel: resolveModel(db),
+      aiConfigured: engineConfigured(),
+    });
+  });
+
+  app.get('/api/me/usage', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ usage: getUsageSummary(db, u.id) });
+  });
+
+  /* Owner AI limits: every value lives in app_config and is read fresh
+   * on the enforcement path (§B10) — edits apply to the next request. */
+  app.get('/api/owner/ai-limits', ownerOnly, (_req, res) => {
+    return res.json({ limits: getAiLimits(db), usage: getOwnerUsageTotals(db) });
+  });
+  app.put('/api/owner/ai-limits', ownerOnly, (req, res) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const ranges: Record<string, [number, number]> = {
+      chatPerMinUser: [0, 10000], chatPerMinIp: [0, 100000],
+      authPerMinIp: [0, 100000], dailyCap: [0, 1000000],
+    };
+    const patch: Record<string, number> = {};
+    for (const [k, [lo, hi]] of Object.entries(ranges)) {
+      if (b[k] !== undefined) {
+        const n = Number(b[k]);
+        if (!Number.isInteger(n) || n < lo || n > hi) {
+          return res.status(400).json({ error: `${k} must be a whole number between ${lo} and ${hi}.` });
+        }
+        patch[k] = n;
+      }
+    }
+    return res.json({ limits: setAiLimits(db, patch), usage: getOwnerUsageTotals(db) });
+  });
+
+  const chatConvShape = (c: ReturnType<typeof listConversations>[number], activeId: number) => ({
+    id: c.id, createdAt: c.created_at, updatedAt: c.updated_at,
+    messageCount: c.message_count ?? 0,
+    preview: c.preview ? c.preview.slice(0, 80) : null,
+    active: c.id === activeId,
+    model: c.model ?? null,
+  });
+
+  app.get('/api/chat/conversations', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const agent = getSystemAgent(db);
+    const activeId = ensureActiveConversation(db, u.id, agent.id);
+    return res.json({
+      conversations: listConversations(db, u.id, agent.id).map((c) => chatConvShape(c, activeId)),
+      activeConversationId: activeId,
+      aiConfigured: engineConfigured(),
+    });
+  });
+
+  app.post('/api/chat/conversations', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const agent = getSystemAgent(db);
+    ensureActiveConversation(db, u.id, agent.id); // backfill legacy history first
+    const c = createConversation(db, u.id, agent.id);
+    return res.status(201).json({ conversation: { id: c.id, createdAt: c.created_at, updatedAt: c.updated_at, messageCount: 0, preview: null, model: null } });
+  });
+
+  app.get('/api/chat/conversations/:cid/messages', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const agent = getSystemAgent(db);
+    const c = getConversation(db, u.id, agent.id, Number(req.params.cid));
+    if (!c) return res.status(404).json({ error: 'Conversation not found' });
+    const messages = listConversationMessages(db, u.id, agent.id, c.id, 100).reverse()
+      .map((m) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.created_at }));
+    return res.json({ messages, conversationId: c.id, model: c.model ?? null, aiConfigured: engineConfigured() });
+  });
+
+  app.delete('/api/chat/conversations/:cid', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const agent = getSystemAgent(db);
+    if (!deleteConversation(db, u.id, agent.id, Number(req.params.cid))) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+    return res.json({ ok: true });
+  });
+
+  app.put('/api/chat/conversations/:cid/model', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const agent = getSystemAgent(db);
+    const c = getConversation(db, u.id, agent.id, Number(req.params.cid));
+    if (!c) return res.status(404).json({ error: 'Conversation not found' });
+    const model = req.body?.model ?? null;
+    if (model !== null) {
+      if (typeof model !== 'string' || !model) return res.status(400).json({ error: 'model must be a model id or null.' });
+      // Only verified/callable models may be chosen: registry-selectable
+      // AND (when discovery answers) present in the key's callable list.
+      const { eligible } = await eligibleModels();
+      if (!eligible.some((m) => m.id === model)) {
+        return res.status(400).json({ error: 'This model is not available.', code: 'MODEL_NOT_AVAILABLE' });
+      }
+    }
+    const updated = setConversationModel(db, u.id, agent.id, c.id, model);
+    return res.json({ conversationId: c.id, model: updated?.model ?? null });
+  });
+
+  async function generalChatSend(
+    req: express.Request, res: express.Response,
+    u: NonNullable<ReturnType<typeof anyUser>>, conversationId: number,
+    message: string, clientMessageId: string, wantsStream: boolean,
+  ): Promise<void> {
+    const agent = getSystemAgent(db);
+    if (!chatRateOk(req, res, u.id)) return;
+    if (!engineConfigured()) {
+      res.status(503).json({ error: 'AI is not connected yet', code: 'AI_NOT_CONNECTED' });
+      return;
+    }
+    const admission = admit(db, {
+      userId: u.id, agentId: agent.id, conversationId, clientMessageId,
+      taskType: 'chat', enforceQuota: true,
+    });
+    if (admission.kind === 'quota') {
+      res.status(429).json({
+        error: "You have reached today's message limit. It resets at midnight (Dhaka time).",
+        code: 'DAILY_LIMIT_REACHED', quota: getUsageSummary(db, u.id).quota,
+      });
+      return;
+    }
+    if (admission.kind === 'in_progress') {
+      res.status(409).json({ error: 'That message is still being answered. Please wait a moment.', code: 'REQUEST_IN_PROGRESS', requestId: admission.requestId });
+      return;
+    }
+    if (admission.kind === 'stored') {
+      const pair = getStoredPair(db, conversationId, clientMessageId);
+      if (pair) {
+        res.json({
+          reply: pair.reply, messageId: pair.assistantMessageId, conversationId,
+          deduplicated: true, model: getUsageRow(db, admission.requestId)?.final_model ?? null,
+          usage: getUsageSummary(db, u.id).quota,
+        });
+        return;
+      }
+      res.status(409).json({ error: 'That message is still being answered. Please wait a moment.', code: 'REQUEST_IN_PROGRESS', requestId: admission.requestId });
+      return;
+    }
+    const requestId = admission.requestId;
+    // Context management: summarize older history if it outgrew the
+    // trigger (best-effort), then build the budgeted context (§B5).
+    await maybeSummarize(db, {
+      userId: u.id, agentId: agent.id, conversationId,
+      summarize: async (text) => {
+        const r = await engineComplete(db, { systemPrompt: 'You are a conversation summarizer.', history: [], message: text });
+        return {
+          text: r.text, model: r.model,
+          promptTokens: r.usage?.promptTokens, completionTokens: r.usage?.completionTokens,
+          attempts: toAttemptRecords(r.attempts, r.usage),
+        };
+      },
+    });
+    const ctx = buildContext(db, {
+      userId: u.id, agentId: agent.id, conversationId,
+      systemPrompt: agent.system_prompt + languageRule(db, u.id),
+    });
+    const conv = getConversation(db, u.id, agent.id, conversationId);
+    const chosenModel = conv?.model ?? null;
+    const pairFor = (text: string, usage?: { completionTokens?: number }) => ({
+      userId: u.id, agentId: agent.id, conversationId,
+      userContent: message, assistantContent: text, clientMessageId,
+      userTokenCount: estimateTokens(message),
+      assistantTokenCount: usage?.completionTokens ?? estimateTokens(text),
+    });
+
+    if (wantsStream && CHAT_STREAMING_ENABLED) {
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      (res as unknown as { flushHeaders?: () => void }).flushHeaders?.();
+      const ac = new AbortController();
+      let clientGone = false;
+      res.on('close', () => { clientGone = true; if (!res.writableEnded) ac.abort(); });
+      const sendEvent = (event: string, data: unknown) => {
+        if (clientGone || res.writableEnded) return;
+        try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
+        catch { clientGone = true; }
+      };
+      try {
+        const result = await engineStream(db, {
+          systemPrompt: ctx.systemPrompt, history: ctx.history, message,
+          agentModel: chosenModel,
+          onDelta: (d) => sendEvent('delta', { text: d }),
+          signal: ac.signal,
+        });
+        const fin = finalize(db, requestId, 'ok', {
+          provider: result.provider, model: result.model,
+          promptTokens: result.usage?.promptTokens ?? null, completionTokens: result.usage?.completionTokens ?? null,
+          attempts: toAttemptRecords(result.attempts, result.usage),
+          pair: pairFor(result.text, result.usage),
+        });
+        sendEvent('done', {
+          reply: result.text, messageId: fin.assistantMessageId, conversationId,
+          model: result.model, usage: getUsageSummary(db, u.id).quota,
+        });
+      } catch (e) {
+        const ae = e instanceof AiError ? e : null;
+        if (ac.signal.aborted || clientGone) {
+          // Client disconnected or pressed Stop: the generation was
+          // aborted upstream; the request finalizes as 'cancelled' and
+          // the partial output is discarded — never persisted (§B11).
+          finalize(db, requestId, 'cancelled', { provider: ae?.provider, attempts: toAttemptRecords(ae?.attempts ?? []) });
+        } else {
+          finalize(db, requestId, 'error', { provider: ae?.provider, attempts: toAttemptRecords(ae?.attempts ?? []) });
+          if (ae?.temporary) sendEvent('error', { error: 'The AI service is temporarily busy. Please try again in a moment.', code: 'AI_TEMPORARILY_UNAVAILABLE' });
+          else sendEvent('error', { error: 'The AI service could not answer just now. Please try again.', code: 'AI_ERROR' });
+        }
+      }
+      if (!res.writableEnded) res.end();
+      return;
+    }
+
+    // Non-streaming fallback on the SAME endpoint (§B4): identical
+    // admission, accounting and persistence — only the delivery differs.
+    try {
+      const result = await engineComplete(db, {
+        systemPrompt: ctx.systemPrompt, history: ctx.history, message, agentModel: chosenModel,
+      });
+      const fin = finalize(db, requestId, 'ok', {
+        provider: result.provider, model: result.model,
+        promptTokens: result.usage?.promptTokens ?? null, completionTokens: result.usage?.completionTokens ?? null,
+        attempts: toAttemptRecords(result.attempts, result.usage),
+        pair: pairFor(result.text, result.usage),
+      });
+      res.json({
+        reply: result.text, messageId: fin.assistantMessageId, conversationId,
+        model: result.model, usage: getUsageSummary(db, u.id).quota,
+      });
+    } catch (e) {
+      const ae = e instanceof AiError ? e : null;
+      finalize(db, requestId, 'error', { provider: ae?.provider, attempts: toAttemptRecords(ae?.attempts ?? []) });
+      if (ae?.temporary) {
+        res.status(503).json({ error: 'The AI service is temporarily busy. Please try again in a moment.', code: 'AI_TEMPORARILY_UNAVAILABLE' });
+        return;
+      }
+      res.status(502).json({ error: 'The AI service could not answer just now. Please try again.' });
+    }
+  }
+
+  app.post('/api/chat/conversations/:cid/messages', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const agent = getSystemAgent(db);
+    const c = getConversation(db, u.id, agent.id, Number(req.params.cid));
+    if (!c) return res.status(404).json({ error: 'Conversation not found' });
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (message.length < 1 || message.length > 4000) return res.status(400).json({ error: 'Please write a message (1-4000 characters).' });
+    const clientMessageId = req.body?.clientMessageId;
+    if (typeof clientMessageId !== 'string' || !CLIENT_MSG_ID_RE.test(clientMessageId)) {
+      return res.status(400).json({ error: 'A clientMessageId (8-80 characters) is required for every send.', code: 'CLIENT_MESSAGE_ID_REQUIRED' });
+    }
+    const wantsStream = req.body?.stream === true || String(req.headers.accept || '').includes('text/event-stream');
+    await generalChatSend(req, res, u, c.id, message, clientMessageId, wantsStream);
   });
 
   /* ---------- Onno Agents: owner management ---------- */
@@ -841,24 +1254,28 @@ export function createApp(db: Db) {
   });
   app.put('/api/owner/agents/:id', ownerOnly, (req, res) => {
     const id = Number(req.params.id);
-    if (!getAgent(db, id)) return res.status(404).json({ error: 'Agent not found' });
+    const existing = getAgent(db, id);
+    if (!existing || isSystemAgent(existing)) return res.status(404).json({ error: 'Agent not found' });
     const { error, value } = validateAgentBody(req.body ?? {});
     if (error) return res.status(400).json({ error });
     return res.json({ agent: ownerAgent(updateAgent(db, id, value!)!) });
   });
   app.post('/api/owner/agents/:id/publish', ownerOnly, (req, res) => {
+    if (isSystemAgent(getAgent(db, Number(req.params.id)))) return res.status(404).json({ error: 'Agent not found' });
     const a = setAgentStatus(db, Number(req.params.id), 'published');
     if (!a) return res.status(404).json({ error: 'Agent not found' });
     return res.json({ agent: ownerAgent(a) });
   });
   app.post('/api/owner/agents/:id/unpublish', ownerOnly, (req, res) => {
+    if (isSystemAgent(getAgent(db, Number(req.params.id)))) return res.status(404).json({ error: 'Agent not found' });
     const a = setAgentStatus(db, Number(req.params.id), 'draft');
     if (!a) return res.status(404).json({ error: 'Agent not found' });
     return res.json({ agent: ownerAgent(a) });
   });
   app.delete('/api/owner/agents/:id', ownerOnly, (req, res) => {
     const id = Number(req.params.id);
-    if (!getAgent(db, id)) return res.status(404).json({ error: 'Agent not found' });
+    const existing = getAgent(db, id);
+    if (!existing || isSystemAgent(existing)) return res.status(404).json({ error: 'Agent not found' });
     deleteAgent(db, id);
     return res.json({ ok: true });
   });

@@ -11,24 +11,31 @@ import { getReferralSummary, activePremiumExpiry } from './referrals.js';
  * inventing numbers.
  */
 export type AppLanguage = 'en' | 'bn' | 'hi' | 'ar';
-export interface UserSettings { theme: 'auto' | 'dark' | 'light'; notifications: boolean; language: AppLanguage }
+export type ResponseLanguage = 'auto' | 'bn' | 'en';
+export interface UserSettings {
+  theme: 'auto' | 'dark' | 'light'; notifications: boolean; language: AppLanguage;
+  /** Independent AI response language (§C1 #6): 'auto' mirrors the
+   *  language of the user's message; 'bn'/'en' force one. */
+  responseLanguage: ResponseLanguage;
+}
 
 export function getSettings(db: Db, userId: number): UserSettings {
-  const row = db.prepare('SELECT theme, notifications, language FROM user_settings WHERE user_id = ?')
-    .get(userId) as { theme: string; notifications: number; language: string } | undefined;
-  if (!row) return { theme: 'auto', notifications: true, language: 'en' };
+  const row = db.prepare('SELECT theme, notifications, language, response_language FROM user_settings WHERE user_id = ?')
+    .get(userId) as { theme: string; notifications: number; language: string; response_language?: string } | undefined;
+  if (!row) return { theme: 'auto', notifications: true, language: 'en', responseLanguage: 'auto' };
   return {
     theme: (['auto', 'dark', 'light'].includes(row.theme) ? row.theme : 'auto') as UserSettings['theme'],
     notifications: !!row.notifications,
     language: (['bn', 'hi', 'ar'].includes(row.language) ? row.language : 'en') as AppLanguage,
+    responseLanguage: (['bn', 'en'].includes(row.response_language ?? '') ? row.response_language : 'auto') as ResponseLanguage,
   };
 }
 
 export function saveSettings(db: Db, userId: number, s: UserSettings): UserSettings {
-  db.prepare(`INSERT INTO user_settings (user_id, theme, notifications, language) VALUES (?, ?, ?, ?)
+  db.prepare(`INSERT INTO user_settings (user_id, theme, notifications, language, response_language) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET theme = excluded.theme, notifications = excluded.notifications,
-    language = excluded.language, updated_at = datetime('now')`)
-    .run(userId, s.theme, s.notifications ? 1 : 0, s.language);
+    language = excluded.language, response_language = excluded.response_language, updated_at = datetime('now')`)
+    .run(userId, s.theme, s.notifications ? 1 : 0, s.language, s.responseLanguage);
   return getSettings(db, userId);
 }
 

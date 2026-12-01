@@ -110,6 +110,22 @@ textarea{min-height:84px;resize:vertical}
     </div>
 
     <div class="card">
+      <h2>🚦 AI Limits &amp; Daily Quota (Phase 1)</h2>
+      <p class="sub" id="aiLimitsState">Loading limits…</p>
+      <div class="row">
+        <div><label>Daily message limit per user (0 = no limit)</label><input id="limDailyCap" type="number" min="0" step="1"></div>
+        <div><label>Chat requests / minute per user</label><input id="limChatUser" type="number" min="0" step="1"></div>
+      </div>
+      <div class="row">
+        <div><label>Chat requests / minute per IP</label><input id="limChatIp" type="number" min="0" step="1"></div>
+        <div><label>Login/register attempts / minute per IP</label><input id="limAuthIp" type="number" min="0" step="1"></div>
+      </div>
+      <button class="btn" id="aiLimitsSave">Save limits</button>
+      <p class="msg" id="aiLimitsMsg"></p>
+      <p class="sub" style="margin-top:8px">Changes take effect on the very next request — no restart needed. The daily limit applies to Onno Chat messages per user, resetting at midnight Dhaka time. Today's usage (all users) is shown above after loading.</p>
+    </div>
+
+    <div class="card">
       <h2>🤖 Onno Agents — official agents</h2>
       <p class="sub" id="agAiState">AI status: checking…</p>
       <button class="btn ghost" id="aiTestBtn" style="margin-top:8px">🔌 Test AI connection (real Gemini call)</button>
@@ -176,7 +192,7 @@ async function load() {
     PRODUCTS = d.products;
     $('main').classList.remove('hidden');
     $('loginMsg').textContent = '✅ Dashboard loaded.'; $('loginMsg').className = 'msg ok';
-    fillCategories(); render(); loadReferral(); loadAiModels();
+    fillCategories(); render(); loadReferral(); loadAiModels(); loadAiLimits();
   } catch (e) { $('loginMsg').textContent = '❌ ' + e.message + ' — check the secret and try again.'; $('loginMsg').className = 'msg err'; }
 }
 
@@ -470,6 +486,34 @@ async function loadAiModels() {
     }));
   } catch { $('aiModelsState').textContent = 'AI models: could not load.'; }
 }
+async function loadAiLimits() {
+  try {
+    const d = await api('/api/owner/ai-limits', { headers: headers() });
+    const L = d.limits || {};
+    $('limDailyCap').value = L.dailyCap ?? '';
+    $('limChatUser').value = L.chatPerMinUser ?? '';
+    $('limChatIp').value = L.chatPerMinIp ?? '';
+    $('limAuthIp').value = L.authPerMinIp ?? '';
+    const u = d.usage || {};
+    const cost = u.todayCostMicrousd ? ` · est. cost $${(u.todayCostMicrousd / 1e6).toFixed(4)}` : '';
+    $('aiLimitsState').textContent = `Today so far: ✅ ${u.todayOk ?? 0} answered · ❌ ${u.todayErrors ?? 0} errors · ⏹ ${u.todayCancelled ?? 0} stopped · ${u.todayTokens ?? 0} tokens${cost}`;
+  } catch { $('aiLimitsState').textContent = 'AI limits: could not load.'; }
+}
+$('aiLimitsSave').addEventListener('click', async () => {
+  const m = $('aiLimitsMsg');
+  const body = {
+    dailyCap: Number($('limDailyCap').value),
+    chatPerMinUser: Number($('limChatUser').value),
+    chatPerMinIp: Number($('limChatIp').value),
+    authPerMinIp: Number($('limAuthIp').value),
+  };
+  try {
+    await api('/api/owner/ai-limits', { method: 'PUT', headers: headers(), body: JSON.stringify(body) });
+    m.textContent = '✅ Limits saved — they apply to the next request immediately.';
+    m.className = 'msg ok';
+    loadAiLimits();
+  } catch (e) { m.textContent = '❌ ' + (e.message || 'Could not save limits.'); m.className = 'msg err'; }
+});
 $('aiTestBtn').addEventListener('click', async () => {
   const m = $('aiTestMsg');
   m.textContent = 'Testing — making a real call to Gemini (with retries, this can take up to a minute)…'; m.className = 'msg';

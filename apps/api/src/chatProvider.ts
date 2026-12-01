@@ -41,10 +41,20 @@ export interface ChatRequest {
   message: string;
   model?: string | null;
 }
+export interface StreamCallbacks {
+  onDelta: (text: string) => void;
+  /** Client disconnect / Stop button: aborts the upstream call. */
+  signal?: AbortSignal;
+}
 export interface ChatProvider {
   name: string;
   isConfigured(): boolean;
   complete(req: ChatRequest): Promise<string>;
+  /** Optional token streaming. Resolves with the FULL accumulated text.
+   *  Retries/fallback happen only BEFORE the first delta — once tokens
+   *  are flowing, an error aborts the stream (the caller discards the
+   *  partial output; nothing partial is ever persisted). */
+  streamComplete?(req: ChatRequest, cb: StreamCallbacks): Promise<string>;
 }
 
 // Primary model (2026-11-30): gemini-3.5-flash-lite — a Stable model in
@@ -294,9 +304,169 @@ async function completeOnKey(apiKey: string, req: ChatRequest, attempts: Attempt
   throw lastError;
 }
 
+/* ---------------- streaming (Phase 1: Gemini SSE) ------------------------
+ * streamGenerateContent?alt=sse. Same key handling, discovery and model
+ * walk as the non-streaming path, with one hard rule: retries and model
+ * fallback are only allowed BEFORE the first token reaches the client.
+ * After the first delta, any failure aborts the stream — the route layer
+ * discards partial output and persists nothing (§B4/§B11). The caller's
+ * AbortSignal (client disconnect / Stop) propagates to the fetch, which
+ * cancels the upstream generation. */
+async function geminiStreamOnce(
+  apiKey: string, model: string, req: ChatRequest, cb: StreamCallbacks,
+): Promise<{ text: string; gotDelta: boolean }> {
+  const contents = [
+    ...req.history.slice(-20).map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }],
+    })),
+    { role: 'user', parts: [{ text: req.message }] },
+  ];
+  const signals: AbortSignal[] = [AbortSignal.timeout(timeoutMs() * 2)];
+  if (cb.signal) signals.push(cb.signal);
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(req.systemPrompt ? { systemInstruction: { parts: [{ text: req.systemPrompt }] } } : {}),
+        contents,
+      }),
+      signal: AbortSignal.any(signals),
+    },
+  );
+  if (!res.ok || !res.body) {
+    let detail = '';
+    try {
+      const j: any = await res.json();
+      detail = String(j?.error?.message || '').slice(0, 300);
+    } catch { /* non-JSON error body */ }
+    throw new GeminiError(res.status, detail || res.statusText, parseRetryAfter(res));
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let text = '';
+  let gotDelta = false;
+  const handleData = (payload: string) => {
+    if (!payload || payload === '[DONE]') return;
+    let j: any;
+    try { j = JSON.parse(payload); } catch { return; }
+    const um = j?.usageMetadata;
+    if (um) {
+      lastUsage = {
+        promptTokens: typeof um.promptTokenCount === 'number' ? um.promptTokenCount : undefined,
+        completionTokens: typeof um.candidatesTokenCount === 'number' ? um.candidatesTokenCount : undefined,
+        totalTokens: typeof um.totalTokenCount === 'number' ? um.totalTokenCount : undefined,
+      };
+    }
+    const delta = (j?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || '').join('');
+    if (delta) {
+      gotDelta = true;
+      text += delta;
+      cb.onDelta(delta);
+    }
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, idx).trim();
+      buffer = buffer.slice(idx + 1);
+      if (line.startsWith('data:')) handleData(line.slice(5).trim());
+    }
+  }
+  const tail = buffer.trim();
+  if (tail.startsWith('data:')) handleData(tail.slice(5).trim());
+  if (!text.trim()) throw new GeminiError(502, 'Gemini returned an empty reply (the message may have been blocked by safety filters).');
+  lastModelUsed = model;
+  return { text: text.trim(), gotDelta };
+}
+
+async function streamOnKey(
+  apiKey: string, req: ChatRequest, cb: StreamCallbacks, attempts: Attempt[], startedAt: number,
+): Promise<string> {
+  const requested = req.model || process.env.GEMINI_MODEL || workingModel || DEFAULT_MODEL;
+  const tried: string[] = [requested];
+  let expanded = false;
+  let lastError: unknown = null;
+  for (let i = 0; i < tried.length && i < MAX_MODELS_PER_REQUEST; i++) {
+    const model = tried[i];
+    const t0 = Date.now();
+    let streamed = false;
+    try {
+      const out = await geminiStreamOnce(apiKey, model, req, {
+        signal: cb.signal,
+        onDelta: (d) => { streamed = true; cb.onDelta(d); },
+      });
+      attempts.push({ model, status: 200, latencyMs: Date.now() - t0 });
+      if (model !== requested) console.log(`[chat] stream served by alternative model=${model}`);
+      workingModel = model;
+      return out.text;
+    } catch (e) {
+      lastError = e;
+      const status = e instanceof GeminiError ? e.status : 'network';
+      attempts.push({ model, status, latencyMs: Date.now() - t0 });
+      console.log(`[chat] gemini stream model=${model} status=${status} latency=${Date.now() - t0}ms`);
+      // Cancellation and post-first-token failures NEVER retry or fall back.
+      if (cb.signal?.aborted || streamed) throw e;
+      const kind = classify(e);
+      if (kind === 'key' || kind === 'fatal') throw e;
+      if (Date.now() - startedAt >= REQUEST_DEADLINE_MS) throw e;
+      if (!expanded) {
+        expanded = true;
+        let discovered = discoveredByKey.get(apiKey);
+        if (discovered === undefined) {
+          discovered = await discoverModels(apiKey);
+          discoveredByKey.set(apiKey, discovered);
+        }
+        for (const c of [...discovered, ...FALLBACK_MODELS]) {
+          if (!tried.includes(c)) tried.push(c);
+        }
+      }
+    }
+  }
+  throw lastError;
+}
+
 export const geminiProvider: ChatProvider = {
   name: 'gemini',
   isConfigured: () => getGeminiKeys().length > 0,
+  async streamComplete(req: ChatRequest, cb: StreamCallbacks): Promise<string> {
+    const keys = getGeminiKeys();
+    if (!keys.length) throw new Error('GEMINI_API_KEY is not configured');
+    lastUsage = undefined;
+    lastModelUsed = null;
+    const startedAt = Date.now();
+    const attempts: Attempt[] = [];
+    let lastError: unknown = null;
+    try {
+      for (let n = 0; n < keys.length; n++) {
+        const idx = (workingKeyIndex + n) % keys.length;
+        try {
+          const out = await streamOnKey(keys[idx], req, cb, attempts, startedAt);
+          if (idx !== workingKeyIndex) workingKeyIndex = idx;
+          lastAttempts = attempts;
+          console.log(`[chat] gemini stream ok attempts=${attempts.length} latency=${Date.now() - startedAt}ms`);
+          return out;
+        } catch (e) {
+          lastError = e;
+          if (cb.signal?.aborted) throw e;
+          if (e instanceof GeminiError && KEY_SCOPED.has(e.status) && keys.length > 1) continue;
+          throw e;
+        }
+      }
+      throw lastError;
+    } catch (e) {
+      lastAttempts = attempts;
+      if (e instanceof GeminiError) e.attempts = attempts;
+      console.log(`[chat] gemini stream FAILED attempts=${attempts.length} latency=${Date.now() - startedAt}ms`);
+      throw e;
+    }
+  },
   async complete(req: ChatRequest): Promise<string> {
     const keys = getGeminiKeys();
     if (!keys.length) throw new Error('GEMINI_API_KEY is not configured');

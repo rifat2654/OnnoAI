@@ -99,8 +99,10 @@ describe('Smart Header — bug-fix regressions (2026-12-01)', () => {
 describe('Smart Header — behavior wiring in app.js', () => {
   it('chat uses conversations: send carries conversationId; menu uses the conversation APIs', () => {
     expect(js).toContain('conversationId: state.chatConversationId');
-    expect(js).toContain('/conversations`, \'POST\'');
-    expect(js).toContain('/conversations/${cid}/messages');
+    // Phase 1: the menu/history calls go through chatBase() so the same
+    // wiring serves agent chats (/api/agents/:id) and Onno Chat (/api/chat).
+    expect(js).toContain("chatBase() + '/conversations', 'POST'");
+    expect(js).toContain("'/conversations/' + cid + '/messages'");
     expect(js).toContain('data.conversationId');
   });
   it('delete is confirmation-gated and never auto-claims success', () => {

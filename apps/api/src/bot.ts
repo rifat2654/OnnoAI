@@ -2,7 +2,7 @@ import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { config, isOwner } from './config.js';
 import { SECTIONS, getSection } from './sections.js';
 import { registerUser, getUser, countUsers, countPublished, countPublishedAgents, type Db } from './db.js';
-import { getAccountSummary } from './accountInfo.js';
+import { getAccountSummary, getSettings } from './accountInfo.js';
 import { recordReferral } from './referrals.js';
 import { importTelegramPhoto } from './telegramPhoto.js';
 
@@ -32,14 +32,27 @@ function backKeyboard(): InlineKeyboard {
   return new InlineKeyboard().text('⬅️ Back to Menu', 'menu');
 }
 
-function sectionText(id: string): string {
+/* Bot texts ship in English + Bengali (Phase 1 §C1): the user's saved
+ * Mini App language drives the bot too — one preference, both surfaces.
+ * (hi/ar users get English bot texts for now; the Mini App itself is
+ * fully translated in all four languages.) Keyboard button labels stay
+ * as product names, exactly like the Mini App's section titles. */
+type BotLang = 'en' | 'bn';
+function langOf(db: Db, telegramId: number): BotLang {
+  const u = getUser(db, telegramId);
+  return u && getSettings(db, u.id).language === 'bn' ? 'bn' : 'en';
+}
+
+function sectionText(id: string, lang: BotLang = 'en'): string {
   const s = getSection(id)!;
+  if (lang === 'bn') return `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>শীঘ্রই আসছে</b>\nএই সেকশনটি তৈরি হচ্ছে। চালু হলেই এখানে সবার আগে জানানো হবে!`;
   return `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>Coming Soon</b>\nThis section is under development. Stay tuned — we will announce the launch here first!`;
 }
 
 function accountText(db: Db, telegramId: number): string {
   const u = getUser(db, telegramId);
   if (!u) return 'Please tap /start first to register.';
+  const bn = getSettings(db, u.id).language === 'bn';
   // Same summary the Mini App shows — one backend, one truth.
   const s = getAccountSummary(db, u);
   const role = s.profile.role === 'Owner' ? '👑 Owner' : '👤 Customer';
@@ -47,16 +60,37 @@ function accountText(db: Db, telegramId: number): string {
     ? `Email: ${s.account.email} (${s.account.emailVerified ? '✅ verified' : 'not verified yet'})`
     : 'Email: not linked yet — create your account in the Mini App';
   const refLine = s.referral.campaignEnabled
-    ? `Referrals: ${s.referral.verifiedCount} verified (${s.referral.progressInCycle}/${s.referral.required} toward ${s.referral.premiumDays} days Premium)`
-    : `Referrals: ${s.referral.verifiedCount} verified — referral rewards are not active yet`;
+    ? (bn ? `রেফারেল: ${s.referral.verifiedCount}টি যাচাইকৃত (${s.referral.premiumDays} দিনের Premium-এর দিকে ${s.referral.progressInCycle}/${s.referral.required})`
+          : `Referrals: ${s.referral.verifiedCount} verified (${s.referral.progressInCycle}/${s.referral.required} toward ${s.referral.premiumDays} days Premium)`)
+    : (bn ? `রেফারেল: ${s.referral.verifiedCount}টি যাচাইকৃত — রেফারেল পুরস্কার এখনো চালু হয়নি`
+          : `Referrals: ${s.referral.verifiedCount} verified — referral rewards are not active yet`);
+  if (bn) {
+    const emailLineBn = s.account
+      ? `ইমেইল: ${s.account.email} (${s.account.emailVerified ? '✅ যাচাইকৃত' : 'এখনো যাচাই হয়নি'})`
+      : 'ইমেইল: এখনো যুক্ত হয়নি — Mini App-এ আপনার অ্যাকাউন্ট তৈরি করুন';
+    return `👤 <b>আমার অ্যাকাউন্ট</b>\n\nনাম: ${s.profile.name}\nইউজারনেম: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nভূমিকা: ${role}\n${emailLineBn}\nসদস্যপদ: ${s.membership.tier} (${s.membership.status})${s.membership.expiresAt ? ` — ${String(s.membership.expiresAt).slice(0, 10)} পর্যন্ত` : ''}\nকেনাকাটা: ${s.purchases.length}\n${refLine}\nসদস্য হয়েছেন: ${s.profile.memberSince}\nঅবস্থা: ✅ নিবন্ধিত\n\nসম্পূর্ণ অ্যাকাউন্ট সেটিংস, কেনাকাটা ও নিরাপত্তা Mini App-এ — 🌐 Open Onno AI App চাপুন।`;
+  }
   return `👤 <b>My Account</b>\n\nName: ${s.profile.name}\nUsername: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nRole: ${role}\n${emailLine}\nMembership: ${s.membership.tier} (${s.membership.status})${s.membership.expiresAt ? ` — until ${String(s.membership.expiresAt).slice(0, 10)}` : ''}\nPurchases: ${s.purchases.length}\n${refLine}\nMember since: ${s.profile.memberSince}\nStatus: ✅ Registered\n\nFull account settings, purchases and security live in the Mini App — tap 🌐 Open Onno AI App.`;
 }
 
 export const ABOUT_TEXT = `ℹ️ <b>About Onno AI</b>\n\nOnno AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.\n\nWe are building step by step. The six sections are launching soon, one by one.`;
 export const HELP_TEXT = `❓ <b>Help</b>\n\n• Tap any menu button below to explore Onno AI\n• Agents, Market and Books are <b>live</b>; the other sections are Coming Soon\n• 🌐 <b>Open ONNO AI App</b> opens the Mini App\n• Use /menu anytime to see the main menu\n• Use /account to see your registration\n\nNeed human help? Stay in this chat — support will be announced soon.`;
-export function welcomeText(firstName: string): string {
+export function aboutText(lang: BotLang = 'en'): string {
+  if (lang === 'bn') return `ℹ️ <b>Onno AI সম্পর্কে</b>\n\nOnno AI একটি অল-ইন-ওয়ান AI প্ল্যাটফর্ম — এজেন্ট, অটোমেশন, কনটেন্ট স্টুডিও, ডিজিটাল মার্কেট, বই ও একাডেমি — এক জায়গায়, টেলিগ্রামের ভেতরেই।\n\nআমরা ধাপে ধাপে তৈরি করছি। ছয়টি সেকশন একে একে চালু হচ্ছে।`;
+  return ABOUT_TEXT;
+}
+export function helpText(lang: BotLang = 'en'): string {
+  if (lang === 'bn') return `❓ <b>সাহায্য</b>\n\n• Onno AI ঘুরে দেখতে নিচের যেকোনো মেনু বোতাম চাপুন\n• Agents, Market ও Books <b>লাইভ</b>; বাকি সেকশনগুলো শীঘ্রই আসছে\n• 🌐 <b>Open ONNO AI App</b> Mini App খোলে\n• প্রধান মেনু দেখতে যেকোনো সময় /menu ব্যবহার করুন\n• আপনার নিবন্ধন দেখতে /account ব্যবহার করুন\n\nমানুষের সাহায্য দরকার? এই চ্যাটেই থাকুন — শীঘ্রই সাপোর্টের ঘোষণা আসবে।`;
+  return HELP_TEXT;
+}
+export function welcomeText(firstName: string, lang: BotLang = 'en'): string {
+  if (lang === 'bn') return `👋 <b>Onno AI</b>-তে স্বাগতম, ${firstName}!\n\nআপনার অল-ইন-ওয়ান AI প্ল্যাটফর্ম — টেলিগ্রামের ভেতরেই।\n\n🤖 Agents  •  ⚡ Flow  •  🛠️ Studio\n🛒 Market  •  📚 Books  •  🎓 Academy\n\n🤖 Agents, 🛒 Market ও 📚 Books <b>লাইভ</b> ✅ — বাকিগুলো শীঘ্রই আসছে 🚧। ঘুরে দেখতে নিচে একটি সেকশন বেছে নিন।`;
   return `👋 Welcome to <b>Onno AI</b>, ${firstName}!\n\nYour all-in-one AI platform — right inside Telegram.\n\n🤖 Agents  •  ⚡ Flow  •  🛠️ Studio\n🛒 Market  •  📚 Books  •  🎓 Academy\n\n🤖 Agents, 🛒 Market and 📚 Books are <b>live</b> ✅ — the rest are Coming Soon 🚧. Choose a section below to explore.`;
 }
+const MENU_TITLE: Record<BotLang, string> = {
+  en: '🏠 <b>Onno AI — Main Menu</b>\nChoose a section:',
+  bn: '🏠 <b>Onno AI — প্রধান মেনু</b>\nএকটি সেকশন বেছে নিন:',
+};
 
 export function createBot(db: Db): Bot {
   const bot = new Bot(config.botToken || 'test-token');
@@ -76,13 +110,13 @@ export function createBot(db: Db): Bot {
     if (u) void importTelegramPhoto(db, u); // registration: cache the Telegram photo as the default avatar
     const payload = typeof ctx.match === 'string' ? ctx.match.trim() : '';
     if (isNew && u && payload.startsWith('ref_')) recordReferral(db, payload.slice(4), u.id);
-    await ctx.reply(welcomeText(ctx.from?.first_name ?? 'friend'), { parse_mode: 'HTML', reply_markup: mainKeyboard() });
+    await ctx.reply(welcomeText(ctx.from?.first_name ?? 'friend', u ? langOf(db, u.telegram_id) : 'en'), { parse_mode: 'HTML', reply_markup: mainKeyboard() });
     if (u?.role === 'owner') await ctx.reply('👑 Owner access recognized. Use /owner for the owner panel.', { reply_markup: mainKeyboard() });
   });
-  bot.command('menu', async (ctx) => { ensure(ctx); await ctx.reply('🏠 <b>Onno AI — Main Menu</b>\nChoose a section:', { parse_mode: 'HTML', reply_markup: mainKeyboard() }); });
+  bot.command('menu', async (ctx) => { ensure(ctx); await ctx.reply(MENU_TITLE[ctx.from ? langOf(db, ctx.from.id) : 'en'], { parse_mode: 'HTML', reply_markup: mainKeyboard() }); });
   bot.command('account', async (ctx) => { ensure(ctx); await ctx.reply(accountText(db, ctx.from!.id), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
-  bot.command('help', async (ctx) => { ensure(ctx); await ctx.reply(HELP_TEXT, { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
-  bot.command('about', async (ctx) => { ensure(ctx); await ctx.reply(ABOUT_TEXT, { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
+  bot.command('help', async (ctx) => { ensure(ctx); await ctx.reply(helpText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
+  bot.command('about', async (ctx) => { ensure(ctx); await ctx.reply(aboutText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
 
   // Owner-only panel — secure: silently ignored for non-owners.
   bot.command('owner', async (ctx) => {
@@ -93,13 +127,18 @@ export function createBot(db: Db): Bot {
 
   bot.hears(Object.keys(LABEL_TO_SECTION), async (ctx) => {
     ensure(ctx);
+    const lang: BotLang = ctx.from ? langOf(db, ctx.from.id) : 'en';
     const id = LABEL_TO_SECTION[ctx.message!.text!];
     if (id === 'agents') {
       const s = getSection(id)!;
       const n = countPublishedAgents(db);
-      const text = n > 0
-        ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n} agent${n === 1 ? '' : 's'} available</b> — open the Mini App to meet them and start chatting.`
-        : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>Onno Agents is live</b> — no agents have been published yet. New agents will appear in the Mini App as soon as they are published.`;
+      const text = lang === 'bn'
+        ? (n > 0
+          ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n}টি এজেন্ট পাওয়া যাচ্ছে</b> — Mini App খুলে তাদের সাথে চ্যাট শুরু করুন।`
+          : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>Onno Agents লাইভ</b> — এখনো কোনো এজেন্ট প্রকাশিত হয়নি। প্রকাশিত হলেই Mini App-এ দেখা যাবে।`)
+        : (n > 0
+          ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n} agent${n === 1 ? '' : 's'} available</b> — open the Mini App to meet them and start chatting.`
+          : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>Onno Agents is live</b> — no agents have been published yet. New agents will appear in the Mini App as soon as they are published.`);
       const kb = new InlineKeyboard();
       if (config.webAppUrl) kb.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
       kb.text('⬅️ Back to Menu', 'menu');
@@ -109,34 +148,39 @@ export function createBot(db: Db): Bot {
     if (id === 'market' || id === 'books') {
       const s = getSection(id)!;
       const n = countPublished(db, id);
-      const text = n > 0
-        ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n} product${n === 1 ? '' : 's'} available</b> — open the Mini App to browse, search and view details.`
-        : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>Coming Soon</b>\nNo products have been published here yet. New products will appear in the Mini App as soon as the Owner publishes them.`;
+      const text = lang === 'bn'
+        ? (n > 0
+          ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n}টি পণ্য পাওয়া যাচ্ছে</b> — Mini App খুলে দেখুন, খুঁজুন ও বিস্তারিত দেখুন।`
+          : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>শীঘ্রই আসছে</b>\nএখানে এখনো কোনো পণ্য প্রকাশিত হয়নি। Owner প্রকাশ করলেই Mini App-এ দেখা যাবে।`)
+        : (n > 0
+          ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n} product${n === 1 ? '' : 's'} available</b> — open the Mini App to browse, search and view details.`
+          : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>Coming Soon</b>\nNo products have been published here yet. New products will appear in the Mini App as soon as the Owner publishes them.`);
       const kb = new InlineKeyboard();
       if (config.webAppUrl) kb.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
       kb.text('⬅️ Back to Menu', 'menu');
       await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
       return;
     }
-    await ctx.reply(sectionText(id), { parse_mode: 'HTML', reply_markup: backKeyboard() });
+    await ctx.reply(sectionText(id, lang), { parse_mode: 'HTML', reply_markup: backKeyboard() });
   });
   bot.hears(BTN.account, async (ctx) => { ensure(ctx); await ctx.reply(accountText(db, ctx.from!.id), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
-  bot.hears(BTN.about, async (ctx) => { ensure(ctx); await ctx.reply(ABOUT_TEXT, { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
-  bot.hears(BTN.help, async (ctx) => { ensure(ctx); await ctx.reply(HELP_TEXT, { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
+  bot.hears(BTN.about, async (ctx) => { ensure(ctx); await ctx.reply(aboutText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
+  bot.hears(BTN.help, async (ctx) => { ensure(ctx); await ctx.reply(helpText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
 
   bot.callbackQuery('menu', async (ctx) => {
     await ctx.answerCallbackQuery();
-    await ctx.reply('🏠 <b>Onno AI — Main Menu</b>\nChoose a section:', { parse_mode: 'HTML', reply_markup: mainKeyboard() });
+    await ctx.reply(MENU_TITLE[ctx.from ? langOf(db, ctx.from.id) : 'en'], { parse_mode: 'HTML', reply_markup: mainKeyboard() });
   });
   for (const s of SECTIONS) {
     bot.callbackQuery(`section:${s.id}`, async (ctx) => {
       await ctx.answerCallbackQuery();
-      await ctx.reply(sectionText(s.id), { parse_mode: 'HTML', reply_markup: backKeyboard() });
+      await ctx.reply(sectionText(s.id, ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() });
     });
   }
   bot.on('message:text', async (ctx) => {
     ensure(ctx);
-    await ctx.reply('Use the menu below 👇 or tap /menu', { reply_markup: mainKeyboard() });
+    const lang: BotLang = ctx.from ? langOf(db, ctx.from.id) : 'en';
+    await ctx.reply(lang === 'bn' ? 'নিচের মেনু ব্যবহার করুন 👇 অথবা /menu চাপুন' : 'Use the menu below 👇 or tap /menu', { reply_markup: mainKeyboard() });
   });
   return bot;
 }

@@ -75,8 +75,8 @@ export interface EngineRequest extends Omit<AiRequest, 'model'> {
   agentModel?: string | null;
 }
 
-export async function engineComplete(db: Db, req: EngineRequest): Promise<AiResult> {
-  const model = resolveModel(db, req.agentModel);
+function resolveAdapter(db: Db, agentModel?: string | null): { adapter: ProviderAdapter; model: string } {
+  const model = resolveModel(db, agentModel);
   const info = getModel(model);
   const adapter = ADAPTERS[info?.provider ?? 'gemini'];
   if (!adapter) {
@@ -87,12 +87,33 @@ export async function engineComplete(db: Db, req: EngineRequest): Promise<AiResu
     throw new AiError('not_configured', adapter.id,
       `Provider "${adapter.id}" is not configured (no credentials on the server).`);
   }
+  return { adapter, model };
+}
+
+export async function engineComplete(db: Db, req: EngineRequest): Promise<AiResult> {
+  const { adapter, model } = resolveAdapter(db, req.agentModel);
   return adapter.complete({
     systemPrompt: req.systemPrompt,
     history: req.history,
     message: req.message,
     model,
   });
+}
+
+/** Streaming twin of engineComplete (Phase 1). Falls back to a single
+ *  whole-text delta when the adapter has no streaming implementation. */
+export async function engineStream(
+  db: Db,
+  req: EngineRequest & { onDelta: (text: string) => void; signal?: AbortSignal },
+): Promise<AiResult> {
+  const { adapter, model } = resolveAdapter(db, req.agentModel);
+  const aiReq = { systemPrompt: req.systemPrompt, history: req.history, message: req.message, model };
+  if (adapter.streamComplete) {
+    return adapter.streamComplete(aiReq, { onDelta: req.onDelta, signal: req.signal });
+  }
+  const result = await adapter.complete(aiReq);
+  if (result.text) req.onDelta(result.text);
+  return result;
 }
 
 /** Owner-facing merged view: catalog + Owner overrides + effective flags. */
