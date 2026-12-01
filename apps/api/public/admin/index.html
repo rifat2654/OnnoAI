@@ -52,6 +52,14 @@ textarea{min-height:84px;resize:vertical}
     <p class="sub" id="stats" style="margin-top:16px"></p>
 
     <div class="card">
+      <h2>💾 Backup</h2>
+      <p class="sub">Download a full copy of Onno AI: the complete database plus all uploaded files (product covers, digital files, avatars). Keep the file somewhere safe — it is your recovery copy.</p>
+      <button class="btn" id="backupBtn">⬇️ Download Backup</button>
+      <p class="sub" style="margin-top:8px">Each download is a full snapshot of the moment you click — there are no automatic backups.</p>
+      <p class="msg" id="backupMsg"></p>
+    </div>
+
+    <div class="card">
       <h2>👫 Referral Premium Campaign</h2>
       <p class="sub" id="refTotals">Loading…</p>
       <label style="display:flex;align-items:center;gap:10px;margin-top:10px">
@@ -413,6 +421,27 @@ function renderAiDiag(d) {
       <p style="opacity:.65;margin-top:8px">Diagnostics show model IDs, statuses and timings only — never API keys or message content.</p>
     </div>`;
 }
+$('backupBtn').addEventListener('click', async () => {
+  const msg = $('backupMsg');
+  msg.textContent = 'Preparing your backup…'; msg.className = 'msg';
+  try {
+    const r = await fetch('/api/owner/backup', { headers: headers() });
+    if (!r.ok) throw new Error('Server said ' + r.status);
+    const blob = await r.blob();
+    const cd = r.headers.get('Content-Disposition') || '';
+    const m = cd.match(/filename="([^"]+)"/);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? m[1] : 'onno-ai-backup.tar.gz';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    msg.textContent = '✅ Backup downloaded — keep it somewhere safe.';
+    msg.className = 'msg ok';
+  } catch (e) {
+    msg.textContent = '❌ Backup failed: ' + (e.message || e);
+    msg.className = 'msg err';
+  }
+});
 async function loadAiModels() {
   try {
     const d = await api('/api/owner/ai-models', { headers: headers() });

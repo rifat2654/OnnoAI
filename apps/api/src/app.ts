@@ -22,6 +22,7 @@ import { aiConfigured, geminiKeyCount } from './chatProvider.js';
 import { engineComplete, engineConfigured, resolveModel, describeModels } from './ai/engine.js';
 import { getModel, listProviders } from './ai/registry.js';
 import { AiError } from './ai/types.js';
+import { buildBackupArchive } from './backup.js';
 import { AGENT_TEMPLATES } from './agentTemplates.js';
 import { verifyInitData } from './telegramVerify.js';
 import {
@@ -640,6 +641,26 @@ export function createApp(db: Db) {
     } catch (e: any) {
       const ae = e instanceof AiError ? e : null;
       return res.json({ ok: false, configured: true, provider: ae?.provider ?? 'gemini', keys: geminiKeyCount(), latencyMs: Date.now() - started, classification: ae?.kind ?? 'network_or_unknown', attempts: ae?.attempts ?? [], error: String(e?.message || e).slice(0, 400) });
+    }
+  });
+
+  /* ---- Owner backup: MANUAL download only (no scheduled backups).
+   * One .tar.gz with a VACUUM INTO snapshot of the live DB plus the
+   * uploads tree. Owner-only via ADMIN_SECRET, like every /api/owner
+   * route; the secret itself never appears in the archive or response. */
+  app.get('/api/owner/backup', ownerOnly, async (_req, res) => {
+    let cleanup: (() => void) | null = null;
+    try {
+      const built = await buildBackupArchive(db, config.uploadsDir);
+      cleanup = built.cleanup;
+      res.download(built.path, built.filename, (err) => {
+        if (cleanup) cleanup();
+        if (err && !res.headersSent) res.status(500).json({ error: 'Backup download failed.' });
+      });
+    } catch (e) {
+      if (cleanup) cleanup();
+      console.error('[backup] failed:', e instanceof Error ? e.message : e);
+      return res.status(500).json({ error: 'Backup failed on the server. Please try again.' });
     }
   });
 

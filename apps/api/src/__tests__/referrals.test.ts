@@ -37,7 +37,10 @@ beforeAll(async () => {
 });
 
 describe('Referral + Premium campaign (ships DISABLED)', () => {
-  it('attributes, counts verified, never grants while disabled, grants on enable + at threshold, owner-only settings', async () => {
+  // Timeout raised from the 5s default: this scenario registers many users
+  // (scrypt hashing is CPU-heavy) and times out under full-suite parallel
+  // load on small VMs, though it passes standalone. Assertions unchanged.
+  it('attributes, counts verified, never grants while disabled, grants on enable + at threshold, owner-only settings', { timeout: 30000 }, async () => {
     // Owner config: defaults OFF / 5 / 7, and owner-only enforcement
     expect((await request(app).get('/api/owner/referral-config')).status).toBe(403);
     expect((await request(app).put('/api/owner/referral-config').send({ enabled: true, required: 5, premiumDays: 7 })).status).toBe(403);
