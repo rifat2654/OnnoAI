@@ -107,5 +107,6 @@ describe('Professional polish — styled 404s', () => {
     const api = await request(app).get('/api/this-route-does-not-exist');
     expect(api.status).toBe(404);
     expect(api.text).not.toContain('Page not found');
+    expect(api.body.error).toBe('Not found.');
   });
 });

@@ -6,12 +6,15 @@ import { getAccountSummary, getSettings } from './accountInfo.js';
 import { engineComplete } from './ai/engine.js';
 import { admit, finalize, getStoredPair } from './usage.js';
 import { recordReferral } from './referrals.js';
+import { mintSsoToken } from './sso.js';
+import { getAccountByUserId } from './auth.js';
 import { importTelegramPhoto } from './telegramPhoto.js';
 
 export const BTN = {
   agents: '🤖 Onno Agents', flow: '⚡ Onno Flow', studio: '🛠️ Onno Studio',
   market: '🛒 Onno Market', books: '📚 Onno Books', academy: '🎓 Onno Academy',
   account: '👤 My Account', about: 'ℹ️ About Onno AI', help: '❓ Help',
+  website: '🌐 Open Onno AI Website',
 } as const;
 
 const LABEL_TO_SECTION: Record<string, string> = {
@@ -25,7 +28,7 @@ export function mainKeyboard(): Keyboard {
     .text(BTN.studio).text(BTN.market).row()
     .text(BTN.books).text(BTN.academy).row()
     .text(BTN.account).text(BTN.about).row()
-    .text(BTN.help);
+    .text(BTN.help).text(BTN.website);
   if (config.webAppUrl) kb.row().webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`);
   return kb.resized().persistent();
 }
@@ -76,13 +79,13 @@ function accountText(db: Db, telegramId: number): string {
 }
 
 export const ABOUT_TEXT = `ℹ️ <b>About Onno AI</b>\n\nOnno AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.\n\nWe are building step by step. The six sections are launching soon, one by one.`;
-export const HELP_TEXT = `❓ <b>Help</b>\n\n• Tap any menu button below to explore Onno AI\n• Agents, Market and Books are <b>live</b>; the other sections are Coming Soon\n• 🌐 <b>Open ONNO AI App</b> opens the Mini App\n• Use /menu anytime to see the main menu\n• Use /account to see your registration\n\nNeed human help? Stay in this chat — support will be announced soon.`;
+export const HELP_TEXT = `❓ <b>Help</b>\n\n• Tap any menu button below to explore Onno AI\n• Agents, Market and Books are <b>live</b>; the other sections are Coming Soon\n• 🌐 <b>Open ONNO AI App</b> opens the Mini App\n• 🌐 <b>Open Onno AI Website</b> opens the full website — with a linked email account you are logged in automatically\n• Use /menu anytime to see the main menu\n• Use /account to see your registration\n\nNeed human help? Stay in this chat — support will be announced soon.`;
 export function aboutText(lang: BotLang = 'en'): string {
   if (lang === 'bn') return `ℹ️ <b>Onno AI সম্পর্কে</b>\n\nOnno AI একটি অল-ইন-ওয়ান AI প্ল্যাটফর্ম — এজেন্ট, অটোমেশন, কনটেন্ট স্টুডিও, ডিজিটাল মার্কেট, বই ও একাডেমি — এক জায়গায়, টেলিগ্রামের ভেতরেই।\n\nআমরা ধাপে ধাপে তৈরি করছি। ছয়টি সেকশন একে একে চালু হচ্ছে।`;
   return ABOUT_TEXT;
 }
 export function helpText(lang: BotLang = 'en'): string {
-  if (lang === 'bn') return `❓ <b>সাহায্য</b>\n\n• Onno AI ঘুরে দেখতে নিচের যেকোনো মেনু বোতাম চাপুন\n• Agents, Market ও Books <b>লাইভ</b>; বাকি সেকশনগুলো শীঘ্রই আসছে\n• 🌐 <b>Open ONNO AI App</b> Mini App খোলে\n• প্রধান মেনু দেখতে যেকোনো সময় /menu ব্যবহার করুন\n• আপনার নিবন্ধন দেখতে /account ব্যবহার করুন\n\nমানুষের সাহায্য দরকার? এই চ্যাটেই থাকুন — শীঘ্রই সাপোর্টের ঘোষণা আসবে।`;
+  if (lang === 'bn') return `❓ <b>সাহায্য</b>\n\n• Onno AI ঘুরে দেখতে নিচের যেকোনো মেনু বোতাম চাপুন\n• Agents, Market ও Books <b>লাইভ</b>; বাকি সেকশনগুলো শীঘ্রই আসছে\n• 🌐 <b>Open ONNO AI App</b> Mini App খোলে\n• 🌐 <b>Open Onno AI Website</b> পুরো ওয়েবসাইট খোলে — ইমেইল অ্যাকাউন্ট যুক্ত থাকলে নিজে থেকেই লগ ইন হয়ে যাবে\n• প্রধান মেনু দেখতে যেকোনো সময় /menu ব্যবহার করুন\n• আপনার নিবন্ধন দেখতে /account ব্যবহার করুন\n\nমানুষের সাহায্য দরকার? এই চ্যাটেই থাকুন — শীঘ্রই সাপোর্টের ঘোষণা আসবে।`;
   return HELP_TEXT;
 }
 export function welcomeText(firstName: string, lang: BotLang = 'en'): string {
@@ -168,6 +171,28 @@ export function createBot(db: Db): Bot {
   bot.hears(BTN.account, async (ctx) => { ensure(ctx); await ctx.reply(accountText(db, ctx.from!.id), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
   bot.hears(BTN.about, async (ctx) => { ensure(ctx); await ctx.reply(aboutText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
   bot.hears(BTN.help, async (ctx) => { ensure(ctx); await ctx.reply(helpText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
+  bot.hears(BTN.website, async (ctx) => {
+    const u = ensure(ctx);
+    if (!u || !ctx.from) return;
+    const bn = langOf(db, ctx.from.id) === 'bn';
+    const site = (config.webAppUrl || 'https://onnoai-production.up.railway.app').replace(/\/$/, '');
+    const acc = getAccountByUserId(db, u.id);
+    if (acc?.email_verified_at) {
+      // Fresh one-time SSO link, minted for THIS Telegram user only.
+      const url = `${site}/api/auth/telegram-sso?token=${mintSsoToken(db, u.id)}`;
+      await ctx.reply(
+        bn ? '🌐 নিচের বোতাম চাপুন — ওয়েবসাইটে আপনার অ্যাকাউন্টে নিজে থেকেই লগ ইন হয়ে যাবে। (লিংকটি একবারই ব্যবহার করা যাবে, মেয়াদ ৫ মিনিট।)'
+           : '🌐 Tap below — the website will open already logged in to your account. (One-time link, valid for 5 minutes.)',
+        { reply_markup: new InlineKeyboard().url('🌐 Open Onno AI Website', url) },
+      );
+    } else {
+      await ctx.reply(
+        bn ? '🌐 নিচের বোতাম চাপলে ওয়েবসাইট খুলবে। ওয়েবসাইটে লগ ইন বা অ্যাকাউন্ট খুলতে পারবেন — Mini App-এ ইমেইল অ্যাকাউন্ট যুক্ত থাকলে পরেরবার নিজে থেকেই লগ ইন হবে।'
+           : '🌐 Tap below to open the website. You can log in or create an account there — once your email account is linked in the Mini App, this button will log you in automatically.',
+        { reply_markup: new InlineKeyboard().url('🌐 Open Onno AI Website', site + '/') },
+      );
+    }
+  });
 
   bot.callbackQuery('menu', async (ctx) => {
     await ctx.answerCallbackQuery();

@@ -100,6 +100,15 @@ export function migrate(db: Db): void {
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  -- Telegram -> Website SSO: hashes of minted one-time login tokens
+  -- (single-use, 5-minute life; the raw token is never stored).
+  CREATE TABLE IF NOT EXISTS sso_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   -- Per-user preferences for My Account settings (theme / notifications / language).
   CREATE TABLE IF NOT EXISTS user_settings (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),

@@ -57,6 +57,7 @@ import {
   deleteSession, deleteAllSessions,
 } from './auth.js';
 import { getAccountSummary, saveSettings, type UserSettings } from './accountInfo.js';
+import { redeemSsoToken } from './sso.js';
 import { recordReferral, onEmailVerified, getReferralConfig, setReferralConfig, referralTotals } from './referrals.js';
 import { importTelegramPhoto, importTelegramPhotoBounded } from './telegramPhoto.js';
 import { sendMail, codeEmail, mailerConfigured } from './mailer.js';
@@ -443,6 +444,23 @@ export function createApp(db: Db) {
       emailSent: sent, emailServiceConfigured: mailerConfigured(),
       ...(config.allowDevAuth ? { devCode: code } : {}),
     });
+  });
+
+  /** Telegram -> Website SSO redemption. The token (minted by the bot
+   *  for the pressing user only) is signed, 5-minute, single-use; the
+   *  browser supplies nothing but the token. Success mints a normal
+   *  web session for the user's EXISTING verified email account and
+   *  hands it to the web app via a URL fragment (never sent to any
+   *  server or log). Any failure — invalid, expired, replayed, or no
+   *  verified account — lands on the normal website login page. */
+  app.get('/api/auth/telegram-sso', (req, res) => {
+    if (!authRateOk(req, res)) return;
+    const userId = redeemSsoToken(db, String(req.query.token ?? ''));
+    if (userId == null) return res.redirect('/#login');
+    const acc = getAccountByUserId(db, userId);
+    if (!acc || !acc.email_verified_at) return res.redirect('/#login');
+    const session = createSession(db, acc.id);
+    return res.redirect(`/app#sso=${session}`);
   });
 
   /** Post-launch P2: email-keyed verification-code resend. The original
@@ -2463,7 +2481,10 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
   // gets the styled site 404 page instead of Express's raw default text.
   // API routes keep their JSON 404s; non-GET requests fall through.
   app.use((req, res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api')) {
+    if (req.method === 'GET' && req.path.startsWith('/api')) {
+      return res.status(404).json({ error: 'Not found.' });
+    }
+    if (req.method === 'GET') {
       return res.status(404).sendFile(join(__dirname, '../public/site/404.html'));
     }
     return next();
