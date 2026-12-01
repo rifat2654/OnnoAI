@@ -2459,6 +2459,16 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
     setHeaders: (res, filePath) => { if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); },
   }));
 
+  // Professional 404 for page-like requests: an unknown non-API GET path
+  // gets the styled site 404 page instead of Express's raw default text.
+  // API routes keep their JSON 404s; non-GET requests fall through.
+  app.use((req, res, next) => {
+    if (req.method === 'GET' && !req.path.startsWith('/api')) {
+      return res.status(404).sendFile(join(__dirname, '../public/site/404.html'));
+    }
+    return next();
+  });
+
   app.use((err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (err instanceof multer.MulterError || err.message === 'File type not allowed') {
       if (req.path.includes('/avatar'))

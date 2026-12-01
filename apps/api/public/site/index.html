@@ -40,6 +40,8 @@
   .grad{background:linear-gradient(90deg,var(--accent2),var(--accent));-webkit-background-clip:text;background-clip:text;color:transparent}
   section{padding:52px 0} h2{font-size:clamp(24px,4vw,34px);margin:0 0 8px} .sub{color:var(--muted);margin:0 0 26px}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+  #moduleGrid{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+  h2{text-wrap:balance}
   .card{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:22px}
   .card .icon{font-size:30px} .card h3{margin:10px 0 6px} .card p{color:var(--muted);margin:0;font-size:15px}
   .badge{display:inline-block;margin-top:12px;font-size:12px;font-weight:700;padding:4px 10px;border-radius:99px;background:rgba(52,211,153,.15);color:#34d399}
@@ -132,14 +134,14 @@
     <h2 data-i="signupTitle">Create your account</h2>
     <p class="sub" data-i="signupSub">Sign up with email — no Telegram needed. After verification, log in to the web app. You can link Telegram later.</p>
     <form id="signupForm">
-      <input id="suName" type="text" maxlength="80" data-i-ph="phName" placeholder="Your name">
-      <input id="suEmail" type="email" required data-i-ph="phEmail" placeholder="Email address">
-      <input id="suPass" type="password" required minlength="8" data-i-ph="phPass" placeholder="Password (at least 8 characters)">
+      <input id="suName" type="text" maxlength="80" autocomplete="name" data-i-ph="phName" placeholder="Your name" aria-label="Your name">
+      <input id="suEmail" type="email" required autocomplete="email" data-i-ph="phEmail" placeholder="Email address" aria-label="Email address">
+      <input id="suPass" type="password" required minlength="8" autocomplete="new-password" data-i-ph="phPass" placeholder="Password (at least 8 characters)" aria-label="Password (at least 8 characters)">
       <button class="btn" type="submit" data-i="signupBtn">Create account</button>
       <p class="msg" id="suMsg"></p>
     </form>
     <form id="verifyForm" style="display:none">
-      <input id="vfCode" type="text" inputmode="numeric" maxlength="6" required data-i-ph="phCode" placeholder="The 6-digit code sent to your email">
+      <input id="vfCode" type="text" inputmode="numeric" maxlength="6" required data-i-ph="phCode" placeholder="The 6-digit code sent to your email" aria-label="The 6-digit code sent to your email" autocomplete="one-time-code">
       <button class="btn" type="submit" data-i="verifyBtn">Verify</button>
       <button class="btn ghost" type="button" id="resendBtn" data-i="resendBtn">Send a new code</button>
       <p class="sub" style="margin:0" data-i="spamHint">No code? Check your Spam/Promotions folder — first emails often land there. Codes expire in 15 minutes; request a new one if yours expired.</p>
@@ -159,18 +161,18 @@
     <h2 data-i="loginTitle">Already have an account? Log in</h2>
     <p class="sub" data-i="loginSub">Logging in opens the web app with your account, right in this browser.</p>
     <form id="loginForm">
-      <input id="liEmail" type="email" required data-i-ph="phEmail" placeholder="Email address">
-      <input id="liPass" type="password" required data-i-ph="phPassLogin" placeholder="Password">
+      <input id="liEmail" type="email" required autocomplete="email" data-i-ph="phEmail" placeholder="Email address" aria-label="Email address">
+      <input id="liPass" type="password" required autocomplete="current-password" data-i-ph="phPassLogin" placeholder="Password" aria-label="Password">
       <button class="btn" type="submit" data-i="loginBtn">Log in</button>
       <p class="msg" id="liMsg"></p>
       <p style="margin:0"><a href="#" id="forgotLink" data-i="forgotLink">Forgot your password?</a></p>
       <p style="margin:0;display:none" id="diffWrap"><a href="#signup" id="diffLink" data-i="diffAccount">Create a different account</a></p>
     </form>
     <form id="forgotForm" style="display:none">
-      <input id="fgEmail" type="email" required data-i-ph="phEmail" placeholder="Email address">
+      <input id="fgEmail" type="email" required autocomplete="email" data-i-ph="phEmail" placeholder="Email address" aria-label="Email address">
       <button class="btn ghost" type="button" id="fgSend" data-i="fgSend">Send reset code</button>
-      <input id="fgCode" type="text" inputmode="numeric" maxlength="6" data-i-ph="phCode" placeholder="The 6-digit code sent to your email">
-      <input id="fgPass" type="password" minlength="8" data-i-ph="phNewPass" placeholder="New password (at least 8 characters)">
+      <input id="fgCode" type="text" inputmode="numeric" maxlength="6" data-i-ph="phCode" placeholder="The 6-digit code sent to your email" aria-label="The 6-digit code sent to your email" autocomplete="one-time-code">
+      <input id="fgPass" type="password" minlength="8" autocomplete="new-password" data-i-ph="phNewPass" placeholder="New password (at least 8 characters)" aria-label="New password (at least 8 characters)">
       <button class="btn" type="submit" data-i="fgBtn">Change password</button>
       <p class="msg" id="fgMsg"></p>
     </form>
@@ -204,7 +206,7 @@
     </div>
     <div>
       <h4 data-i="footModulesH">Modules</h4>
-      <a href="/app">Onno Chat</a><a href="/app">Onno Agents</a><a href="/app">Onno Flow</a><a href="/app">Onno Studio</a><a href="/app">Onno Market</a><a href="/app">Onno Books</a><a href="/app">Onno Academy</a>
+      <a href="/app">Onno Agents</a><a href="/app">Onno Flow</a><a href="/app">Onno Studio</a><a href="/app">Onno Market</a><a href="/app">Onno Books</a><a href="/app">Onno Academy</a>
     </div>
     <div>
       <h4 data-i="footHelpH">Help</h4>
@@ -338,7 +340,7 @@ function applyLang() {
   document.getElementById('langToggle').textContent = lang === 'bn' ? 'EN' : 'বাংলা';
   const dict = T();
   document.querySelectorAll('[data-i]').forEach((el) => { const v = dict[el.dataset.i]; if (v != null) el.innerHTML = v; });
-  document.querySelectorAll('[data-i-ph]').forEach((el) => { const v = dict['ph:' + el.dataset.iPh]; if (v != null) el.placeholder = v; });
+  document.querySelectorAll('[data-i-ph]').forEach((el) => { const v = dict['ph:' + el.dataset.iPh]; if (v != null) { el.placeholder = v; el.setAttribute('aria-label', v); } });
   renderPlans(window.__plans || []);
   renderModules(window.__sections || []);
   if (window.__justVerified) paintVerifiedMsg();
@@ -391,13 +393,24 @@ function renderModules(sections) {
   grid.innerHTML = sections.map((s) => { const mt = MODULE_TEXT[s.id] || [s.tagline, s.tagline]; return `<div class="card"><div class="icon">${s.emoji}</div><h3>${s.title}</h3><p>${lang === 'en' ? mt[0] : mt[1]}</p><span class="badge">${s.status === 'live' ? 'LIVE' : 'SOON'}</span>${s.status === 'live' ? ` <a href="/app" style="margin-left:8px;font-weight:700">${T().openApp} →</a>` : ''}</div>`; }).join('');
 }
 fetch('/api/config').then((r) => r.json()).then((cfg) => renderModules(cfg.sections)).catch(() => {});
+const PLAN_BN = {
+  'Free': 'ফ্রি', 'Premium': 'প্রিমিয়াম',
+  'General AI chat (daily quota applies)': 'সাধারণ AI চ্যাট (দৈনিক সীমা প্রযোজ্য)',
+  'Public agents': 'পাবলিক এজেন্ট',
+  'Knowledge Base & Memory': 'Knowledge Base ও Memory',
+  'Workflows & reminders': 'ওয়ার্কফ্লো ও রিমাইন্ডার',
+  'Everything in Free': 'ফ্রি প্ল্যানের সবকিছু',
+  'Higher limits when plans launch': 'প্ল্যান চালু হলে বেশি সীমা',
+  'Priority models when plans launch': 'প্ল্যান চালু হলে অগ্রাধিকার মডেল',
+};
+const planText = (x) => (lang === 'bn' && PLAN_BN[x]) || x;
 function renderPlans(plans) {
   window.__plans = plans;
   const grid = document.getElementById('planGrid');
   if (!grid || !plans.length) return;
-  grid.innerHTML = plans.map((p) => `<div class="card price"><h3>${p.name}</h3>
+  grid.innerHTML = plans.map((p) => `<div class="card price"><h3>${planText(p.name)}</h3>
     <div class="amount">${p.priceTaka == null ? T().priceTba : (p.priceTaka === 0 ? T().free : '৳' + p.priceTaka)}</div>
-    <ul>${p.features.map((f) => `<li>${f}</li>`).join('')}</ul>
+    <ul>${p.features.map((f) => `<li>${planText(f)}</li>`).join('')}</ul>
     <span class="badge">${T().paymentsOff}</span></div>`).join('');
 }
 fetch('/api/plans').then((r) => r.json()).then((d) => renderPlans(d.plans)).catch(() => {});

@@ -97,3 +97,15 @@ describe('P6 — the website is fully usable with a session (no Telegram)', () =
     expect((await request(app).get('/api/me/summary').set(auth())).status).toBe(401);
   });
 });
+
+describe('Professional polish — styled 404s', () => {
+  it('an unknown page path returns the styled 404 page, API unknowns stay JSON', async () => {
+    const page = await request(app).get('/this-page-does-not-exist');
+    expect(page.status).toBe(404);
+    expect(page.text).toContain('Page not found');
+    expect(page.text).toContain('Onno AI');
+    const api = await request(app).get('/api/this-route-does-not-exist');
+    expect(api.status).toBe(404);
+    expect(api.text).not.toContain('Page not found');
+  });
+});
