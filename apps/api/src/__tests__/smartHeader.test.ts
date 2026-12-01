@@ -6,11 +6,15 @@ const css = readFileSync(new URL('../../public/miniapp/styles.css', import.meta.
 const js = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
 
 describe('Smart Header (Mini App) — branding preservation', () => {
-  it('the original orbit logo SVG and "Onno AI" wordmark are byte-identical', () => {
-    expect(html).toContain('<ellipse cx="24" cy="24" rx="21" ry="8.5" transform="rotate(-24 24 24)"');
-    expect(html).toContain('<circle cx="37.7" cy="12.5" r="2.7" fill="#22d3ee"/>');
+  it('the OFFICIAL logo (owner-supplied app icon, P3 2026-12-01) and the "Onno AI" wordmark are in the header', () => {
+    // Supersedes the earlier orbit-SVG preservation guard: the owner
+    // supplied the official app icon and ordered it used everywhere.
+    expect(html).toContain('<img src="logo-128.png" alt="Onno AI"');
+    expect(html).not.toContain('<ellipse cx="24" cy="24" rx="21" ry="8.5"');
     expect(html).toContain('<span class="brand-name">Onno <em>AI</em></span>');
     expect(html).toContain('class="logo-mark"');
+    expect(html).toContain('rel="manifest"');
+    expect(html).toContain('apple-touch-icon');
   });
   it('bottom navigation is untouched (4 tabs)', () => {
     expect(html).toContain('class="bottom-nav"');

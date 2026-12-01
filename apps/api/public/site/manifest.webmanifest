@@ -1,0 +1,14 @@
+{
+  "name": "Onno AI",
+  "short_name": "Onno AI",
+  "description": "Think Beyond. Create More. — AI chat, agents, automation, learning and digital experiences.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070b16",
+  "theme_color": "#070b16",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
