@@ -27,6 +27,7 @@ import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContex
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
 import { searchStatus, webSearch } from './search.js';
 import { createResearchJob, getResearchJob, listResearchJobs, runResearchJob } from './research.js';
+import { createProject, listProjects, getProject, deleteProject, listCodeFiles, upsertCodeFile, deleteCodeFile, staticCheck, projectContext, parseAssistReply, ASSIST_SYSTEM_PROMPT } from './code.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
@@ -1491,6 +1492,100 @@ export function createApp(db: Db) {
     const job = getResearchJob(db, Number(req.params.id));
     if (!job || job.user_id !== u.id) return res.status(404).json({ error: 'Research job not found.' });
     return res.json({ job: publicJob(job) });
+  });
+
+  /* ================= Phase 5: Onno Code workspace ================= */
+
+  app.get('/api/code/projects', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ projects: listProjects(db, u.id) });
+  });
+  app.post('/api/code/projects', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    try {
+      return res.status(201).json({ project: createProject(db, u.id, String(req.body?.name ?? '')) });
+    } catch (e: any) { return res.status(400).json({ error: String(e?.message ?? 'Could not create the project.') }); }
+  });
+  app.delete('/api/code/projects/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!deleteProject(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ ok: true });
+  });
+  app.get('/api/code/projects/:id/files', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const project = getProject(db, u.id, Number(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ project, files: listCodeFiles(db, u.id, project.id) });
+  });
+  app.put('/api/code/projects/:id/files', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const project = getProject(db, u.id, Number(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found.' });
+    try {
+      const file = upsertCodeFile(db, u.id, project.id, String(req.body?.path ?? ''), String(req.body?.content ?? ''));
+      return res.json({ file });
+    } catch (e: any) { return res.status(400).json({ error: String(e?.message ?? 'Could not save the file.') }); }
+  });
+  app.delete('/api/code/projects/:id/files/:fileId', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const project = getProject(db, u.id, Number(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found.' });
+    if (!deleteCodeFile(db, u.id, project.id, Number(req.params.fileId))) return res.status(404).json({ error: 'File not found.' });
+    return res.json({ ok: true });
+  });
+  app.post('/api/code/projects/:id/check', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const project = getProject(db, u.id, Number(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found.' });
+    const files = listCodeFiles(db, u.id, project.id);
+    const only = typeof req.body?.path === 'string' ? req.body.path : null;
+    const targets = only ? files.filter((f) => f.path === only) : files;
+    const results = [];
+    for (const f of targets) results.push(await staticCheck(f));
+    return res.json({ results, execution: 'not_available' });
+  });
+  app.post('/api/code/projects/:id/run', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const project = getProject(db, u.id, Number(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found.' });
+    // Honest by design: no secure sandbox exists on this server, and
+    // untrusted code is NEVER executed on the production host.
+    return res.status(501).json({
+      error: 'Code execution is not available: this server has no secure sandbox, and running untrusted code on the production host would put every user\'s data at risk. Static checks and AI assist work now; execution arrives with sandbox infrastructure.',
+      code: 'EXECUTION_NOT_AVAILABLE',
+    });
+  });
+  app.post('/api/code/projects/:id/assist', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const project = getProject(db, u.id, Number(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found.' });
+    const instruction = String(req.body?.instruction ?? '').trim().slice(0, 2000);
+    if (!instruction) return res.status(400).json({ error: 'Tell the assistant what to do.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const files = listCodeFiles(db, u.id, project.id);
+    try {
+      const r = await engineComplete(db, {
+        systemPrompt: ASSIST_SYSTEM_PROMPT + languageRule(db, u.id),
+        history: [],
+        message: `Project: ${project.name}
+Instruction: ${instruction}
+${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : null)}`,
+      });
+      recordDirect(db, { userId: u.id, taskType: 'code', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'code_assist' });
+      return res.json({ proposal: parseAssistReply(r.text), model: r.model });
+    } catch (e) {
+      recordDirect(db, { userId: u.id, taskType: 'code', status: 'error' });
+      return res.status(502).json({ error: 'The AI assistant could not answer just now. Please try again.' });
+    }
   });
 
   app.post('/api/chat/conversations', (req, res) => {

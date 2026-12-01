@@ -248,7 +248,7 @@ export function migrate(db: Db): void {
     user_id INTEGER REFERENCES users(id),
     agent_id INTEGER REFERENCES agents(id),
     conversation_id INTEGER REFERENCES agent_conversations(id),
-    task_type TEXT NOT NULL DEFAULT 'chat' CHECK (task_type IN ('chat','summarization','owner_test','image_generation','research')),
+    task_type TEXT NOT NULL DEFAULT 'chat' CHECK (task_type IN ('chat','summarization','owner_test','image_generation','research','code')),
     status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress','ok','error','cancelled')),
     final_provider TEXT,
     final_model TEXT,
@@ -409,9 +409,9 @@ export function migrate(db: Db): void {
   // (attempts link by request_id text), so the rebuild is safe.
   const auRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ai_usage'")
     .get() as { sql: string } | undefined;
-  if (auRow?.sql && /task_type[^,]*CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i.test(auRow.sql) && !auRow.sql.includes('research')) {
+  if (auRow?.sql && /task_type[^,]*CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i.test(auRow.sql) && (!auRow.sql.includes('research') || !auRow.sql.includes('code'))) {
     const newSql = auRow.sql
-      .replace(/CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i, "CHECK (task_type IN ('chat','summarization','owner_test','image_generation','research'))")
+      .replace(/CHECK\s*\(\s*task_type IN \([^)]*\)\s*\)/i, "CHECK (task_type IN ('chat','summarization','owner_test','image_generation','research','code'))")
       .replace(/CREATE TABLE\s+(IF NOT EXISTS\s+)?"?ai_usage"?/i, 'CREATE TABLE ai_usage_new');
     const cols = (db.prepare('PRAGMA table_info(ai_usage)').all() as unknown as Array<{ name: string }>)
       .map((c) => c.name).join(', ');
@@ -489,6 +489,23 @@ export function migrate(db: Db): void {
     completed_at TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_research_user ON research_jobs(user_id, id);
+  CREATE TABLE IF NOT EXISTS code_projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS code_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES code_projects(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    path TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(project_id, path)
+  );
+  CREATE INDEX IF NOT EXISTS idx_code_files_project ON code_files(project_id);
   `);
   const p4cols = db.prepare('PRAGMA table_info(user_settings)').all() as unknown as Array<{ name: string }>;
   if (!p4cols.some((c) => c.name === 'kb_chat_enabled')) {

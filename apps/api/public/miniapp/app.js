@@ -391,6 +391,10 @@ function exploreView() {
         <span class="tile t-market">🧠</span>
         <span><h3>${t('memoryTitle')}</h3><p>${t('memorySub')}</p></span>
         <span class="badge" style="margin:0 0 0 auto">${t('badgeLive')}</span></button>` : ''}
+    ${(!q || ('onno code ' + t('codeTitle')).toLowerCase().includes(q)) ? `<button class="row-card" id="codeRow">
+        <span class="tile t-flow">💻</span>
+        <span><h3>${t('codeTitle')}</h3><p>${t('codeSub')}</p></span>
+        <span class="badge" style="margin:0 0 0 auto">${t('badgeLive')}</span></button>` : ''}
     ${secs.length ? secs.map((s) => { const L = secL(s); return `<button class="row-card" data-section="${s.id}">
         <span class="tile ${TILE[s.id]}">${ICONS[s.id]}</span>
         <span><h3>${esc(s.title)}</h3><p>${esc(L.description)}</p></span>
@@ -408,6 +412,8 @@ function exploreView() {
   if (rsRow) rsRow.onclick = () => { haptic(); navigate('research'); };
   const memRow = document.getElementById('memoryRow');
   if (memRow) memRow.onclick = () => { haptic(); navigate('memory'); };
+  const codeRow = document.getElementById('codeRow');
+  if (codeRow) codeRow.onclick = () => { haptic(); navigate('code'); };
 }
 async function apiGet(path) {
   const headers = {};
@@ -1427,7 +1433,118 @@ async function researchView() {
   }
 }
 
-const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView, kb: kbView, memory: memoryView, research: researchView };
+/* ================= Phase 5 views: Onno Code workspace ================= */
+async function codeView() {
+  const r = await apiGet('/api/code/projects');
+  const projects = r.ok ? r.data.projects : [];
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>💻 ${t('codeTitle')}</h2><span>${projects.length}</span></div>
+    <p class="muted" style="margin:0 2px 12px">${t('codeIntro')}</p>
+    ${projects.length ? projects.map((pr) => `<button class="row-card" data-project="${pr.id}"><span class="tile t-flow">📁</span><span><h3>${esc(pr.name)}</h3><p>${esc(String(pr.updated_at).slice(0, 10))}</p></span></button>`).join('') : emptyState(t('codeEmptyTitle'), t('codeEmptyText'))}
+    <div class="section-title"><h2>${t('codeNewTitle')}</h2></div>
+    <div class="chat-bar"><input id="codeName" type="text" maxlength="80" placeholder="${t('codeNamePlaceholder')}"><button class="btn" id="codeCreate" style="padding:12px 18px">${t('createBtn')}</button></div>
+    <p class="form-msg" id="codeMsg"></p>`;
+  $app.querySelectorAll('[data-project]').forEach((b) => b.onclick = () => { state.codeProjectId = Number(b.dataset.project); navigate('codeEditor'); });
+  document.getElementById('codeCreate').onclick = async () => {
+    const name = document.getElementById('codeName').value.trim();
+    const msg = document.getElementById('codeMsg');
+    if (!name) return;
+    const res = await apiSend('/api/code/projects', 'POST', { name });
+    if (!res.ok) { msg.textContent = et(res.data.error) || t('loadError'); msg.className = 'form-msg err'; return; }
+    state.codeProjectId = res.data.project.id;
+    navigate('codeEditor');
+  };
+}
+
+async function codeEditorView() {
+  const pid = state.codeProjectId;
+  if (!pid) { navigate('code'); return; }
+  const r = await apiGet('/api/code/projects/' + pid + '/files');
+  if (!r.ok) { $app.innerHTML = ''; return errorView(t('loadError')); }
+  const project = r.data.project;
+  const files = r.data.files;
+  if (!state.codePath || !files.some((f) => f.path === state.codePath)) state.codePath = files.length ? files[0].path : null;
+  const current = files.find((f) => f.path === state.codePath) || null;
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>📁 ${esc(project.name)}</h2></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+      ${files.map((f) => `<button class="chip" data-open-file="${esc(f.path)}" style="cursor:pointer;${f.path === state.codePath ? 'background:var(--accent);color:#fff' : ''}">${esc(f.path)}</button>`).join('')}
+    </div>
+    <div class="chat-bar" style="margin-bottom:10px"><input id="newFilePath" type="text" placeholder="${t('codeFilePlaceholder')}"><button class="btn" id="addFileBtn" style="padding:12px 16px">${t('addBtn')}</button></div>
+    ${current ? `
+      <textarea id="codeEditor" rows="14" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:13px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:12px">${esc(current.content)}</textarea>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button class="btn" id="saveFileBtn">${t('saveBtn')}</button>
+        <button class="btn" id="checkBtn" style="background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('codeCheckBtn')}</button>
+        <button class="btn" id="runBtn" style="background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('codeRunBtn')}</button>
+        <button class="btn" id="delFileBtn" style="background:#b91c1c">${t('removeBtn')}</button>
+      </div>
+      <p class="form-msg" id="fileMsg"></p>
+      <div id="checkResults"></div>
+      <div class="section-title"><h2>🤖 ${t('codeAssistTitle')}</h2></div>
+      <div class="field"><input id="assistInput" type="text" maxlength="2000" placeholder="${t('codeAssistPlaceholder')}"></div>
+      <button class="btn" id="assistBtn" style="width:100%">${t('codeAssistBtn')}</button>
+      <div id="assistResult"></div>`
+    : `<p class="muted">${t('codeNoFile')}</p>`}
+    <button class="btn" id="delProjectBtn" style="width:100%;margin-top:18px;background:#b91c1c">${t('codeDeleteProject')}</button>`;
+  $app.querySelectorAll('[data-open-file]').forEach((b) => b.onclick = () => { state.codePath = b.dataset.openFile; codeEditorView(); });
+  document.getElementById('addFileBtn').onclick = async () => {
+    const path = document.getElementById('newFilePath').value.trim();
+    if (!path) return;
+    const res = await apiSend('/api/code/projects/' + pid + '/files', 'PUT', { path, content: '' });
+    if (res.ok) { state.codePath = path; codeEditorView(); }
+  };
+  document.getElementById('delProjectBtn').onclick = async () => {
+    await apiSend('/api/code/projects/' + pid, 'DELETE', {});
+    state.codeProjectId = null; state.codePath = null;
+    navigate('code');
+  };
+  if (!current) return;
+  const msg = (text, ok) => { const m = document.getElementById('fileMsg'); m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); };
+  document.getElementById('saveFileBtn').onclick = async () => {
+    const content = document.getElementById('codeEditor').value;
+    const res = await apiSend('/api/code/projects/' + pid + '/files', 'PUT', { path: current.path, content });
+    msg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
+  };
+  document.getElementById('delFileBtn').onclick = async () => {
+    await apiSend('/api/code/projects/' + pid + '/files/' + current.id, 'DELETE', {});
+    state.codePath = null; codeEditorView();
+  };
+  document.getElementById('checkBtn').onclick = async () => {
+    const box = document.getElementById('checkResults');
+    box.innerHTML = `<p class="muted">${t('thinking')}</p>`;
+    const res = await apiSend('/api/code/projects/' + pid + '/check', 'POST', { path: current.path });
+    if (!res.ok) { box.innerHTML = ''; msg(et(res.data.error) || t('loadError'), false); return; }
+    const r0 = res.data.results[0];
+    box.innerHTML = `<div class="card" style="margin-top:10px"><h4 style="margin:0 0 4px">${r0.ok ? '✅' : '❌'} ${esc(r0.path)} (${esc(r0.language)})</h4>
+      ${r0.errors.length ? r0.errors.map((e) => `<p class="form-msg err" style="margin:2px 0">${esc(e)}</p>`).join('') : `<p class="muted" style="margin:0">${t('codeCheckOk')}</p>`}
+      ${r0.note ? `<p class="muted" style="margin:4px 0 0">${esc(r0.note)}</p>` : ''}</div>`;
+  };
+  document.getElementById('runBtn').onclick = async () => {
+    const res = await apiSend('/api/code/projects/' + pid + '/run', 'POST', {});
+    msg(res.data.error || t('codeRunSoon'), false);
+  };
+  document.getElementById('assistBtn').onclick = async () => {
+    const instruction = document.getElementById('assistInput').value.trim();
+    const box = document.getElementById('assistResult');
+    if (!instruction) return;
+    box.innerHTML = `<p class="muted">${t('thinking')}</p>`;
+    const res = await apiSend('/api/code/projects/' + pid + '/assist', 'POST', { instruction, path: current.path });
+    if (!res.ok) { box.innerHTML = ''; msg(et(res.data.error) || t('loadError'), false); return; }
+    const pr = res.data.proposal;
+    state.codeProposal = pr;
+    box.innerHTML = `<div class="card" style="margin-top:10px"><p style="margin:0;white-space:pre-wrap">${esc(pr.explanation)}</p>
+      ${pr.content != null ? `<p class="muted" style="margin:8px 0 4px">${t('codeProposalFor')} <b>${esc(pr.file || current.path)}</b></p><pre style="white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto">${esc(pr.content.slice(0, 3000))}</pre><button class="btn" id="applyProposal" style="width:100%">${t('codeApplyBtn')}</button>` : ''}</div>`;
+    const apply = document.getElementById('applyProposal');
+    if (apply) apply.onclick = async () => {
+      const target = pr.file || current.path;
+      const rr = await apiSend('/api/code/projects/' + pid + '/files', 'PUT', { path: target, content: pr.content });
+      if (rr.ok) { state.codePath = target; codeEditorView(); }
+    };
+  };
+}
+
+const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView, kb: kbView, memory: memoryView, research: researchView, code: codeView, codeEditor: codeEditorView };
 const AUTH_VIEWS = { register: () => registerView(), login: () => loginView(), forgot: () => forgotView() };
 function navigate(view) {
   state.view = view; state.detail = null;
