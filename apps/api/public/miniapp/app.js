@@ -3054,6 +3054,15 @@ async function uploadUserFile(file) {
   if (!r.ok) throw new Error(d.error || 'upload failed');
   return d.file;
 }
+async function fetchFileBlob(id) {
+  const headers = {};
+  if (tg) headers['x-init-data'] = tg.initData;
+  if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+  const r = await fetch(`/api/files/${id}`, { headers });
+  if (!r.ok) throw new Error('download failed');
+  return r.blob();
+}
+
 async function downloadUserFile(id, name) {
   const headers = {};
   if (tg) headers['x-init-data'] = tg.initData;
@@ -3925,6 +3934,40 @@ function reactTreePlugin() {
   };
 }
 
+/* Stage 9C: Kokoro TTS (Apache 2.0) in the browser. The web bundle is
+ * vendored; the model + voices download once from Hugging Face and are
+ * cached by the browser. Bengali runs on the server (Piper voice). */
+function loadKokoro() {
+  if (!window.__kokoroP) {
+    window.__kokoroP = import('./vendor/kokoro/kokoro.web.js').then(async (k) => {
+      k.env.backends.onnx.wasm.wasmPaths = new URL('./vendor/kokoro/', document.baseURI).href;
+      return k.KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', { dtype: 'q8', device: 'wasm' });
+    });
+  }
+  return window.__kokoroP;
+}
+
+function showAudioResult(prefix, blob, name) {
+  const out = document.getElementById(prefix + 'Out');
+  const audio = document.getElementById(prefix + 'Audio');
+  if (!out || !audio) return;
+  out.hidden = false;
+  audio.src = URL.createObjectURL(blob);
+  const dl = document.getElementById(prefix + 'Dl');
+  if (dl) dl.onclick = () => {
+    const a = document.createElement('a');
+    a.href = audio.src;
+    a.download = name;
+    a.click();
+  };
+  const save = document.getElementById(prefix + 'Save');
+  if (save) save.onclick = async () => {
+    save.disabled = true;
+    try { await uploadUserFile(new File([blob], name, { type: 'audio/wav' })); save.textContent = '✅ ' + t('mediaSaved'); }
+    catch { save.disabled = false; }
+  };
+}
+
 function openToolSheet(id) {
   const tool = findTool(id);
   if (!tool) return;
@@ -3983,6 +4026,38 @@ function openToolSheet(id) {
         <div style="display:flex;gap:8px;margin-top:8px">
           <button class="btn" id="uCopy" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">📋 ${t('copyBtn')}</button>
           <button class="btn" id="uDl" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('downloadBtn')}</button>
+        </div>
+      </div>`;
+  } else if (tool.engine === 'tts' && tool.status === 'active') {
+    const voiceOpts = window.ONNO_TTS.VOICES.map((v) => `<option value="${v.id}">${v.label}</option>`).join('') + '<option value="bn">বাংলা (Bengali) · Server voice</option>';
+    body = `
+      <label style="display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:13px;color:var(--muted)"><span style="flex:none;width:86px">${t('voiceLbl')}</span><select id="vVoice" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">${voiceOpts}</select></label>
+      <label id="vSpeakerRow" hidden style="align-items:center;gap:8px;margin:0 0 8px;font-size:13px;color:var(--muted)"><span style="flex:none;width:86px">${t('speakerLbl')}</span><select id="vSpeaker" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px"><option value="0">Voice 1</option><option value="1">Voice 2</option><option value="2">Voice 3</option><option value="3">Voice 4</option></select></label>
+      <textarea id="vText" rows="5" placeholder="${t('ttsPh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px;outline:none"></textarea>
+      <button class="btn" id="vGo" style="width:100%;margin-top:8px">▶ ${t('genBtn')}</button>
+      <p class="form-msg" id="vMsg"></p>
+      <div id="vOut" hidden>
+        <audio id="vAudio" controls style="width:100%"></audio>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn" id="vDl" style="flex:1">⬇ ${t('downloadBtn')}</button>
+          <button class="btn" id="vSave" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">💾 ${t('mediaSaveBtn')}</button>
+        </div>
+        <p style="color:var(--muted);font-size:12px;margin:8px 2px 0" id="vNote"></p>
+      </div>`;
+  } else if (tool.engine === 'podcast' && tool.status === 'active') {
+    const pOpts = window.ONNO_TTS.VOICES.map((v) => `<option value="${v.id}">${v.label}</option>`).join('');
+    body = `
+      <p style="color:var(--muted);font-size:12.5px;margin:0 0 8px">${t('podcastHint')}</p>
+      <textarea id="pScript" rows="8" placeholder="${t('scriptPh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px;outline:none"></textarea>
+      <label style="display:flex;align-items:center;gap:8px;margin:8px 0;font-size:13px;color:var(--muted)"><span style="flex:none;width:86px">Voice A</span><select id="pVoiceA" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">${pOpts}</select></label>
+      <label style="display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:13px;color:var(--muted)"><span style="flex:none;width:86px">Voice B</span><select id="pVoiceB" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">${pOpts}</select></label>
+      <button class="btn" id="pGo" style="width:100%">▶ ${t('genBtn')}</button>
+      <p class="form-msg" id="pMsg"></p>
+      <div id="pOut" hidden>
+        <audio id="pAudio" controls style="width:100%"></audio>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn" id="pDl" style="flex:1">⬇ ${t('downloadBtn')}</button>
+          <button class="btn" id="pSave" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">💾 ${t('mediaSaveBtn')}</button>
         </div>
       </div>`;
   } else if (tool.engine === 'react' && tool.status === 'active') {
@@ -4106,6 +4181,73 @@ function openToolSheet(id) {
       runBtn.disabled = false;
       runBtn.textContent = '▶ ' + t('runBtn');
     };
+  }
+  if (tool.engine === 'tts' && tool.status === 'active') {
+    const voiceSel = document.getElementById('vVoice');
+    const speakerRow = document.getElementById('vSpeakerRow');
+    if (voiceSel && speakerRow) voiceSel.onchange = () => { speakerRow.hidden = voiceSel.value !== 'bn'; speakerRow.style.display = voiceSel.value === 'bn' ? 'flex' : 'none'; };
+    const goBtn = document.getElementById('vGo');
+    if (goBtn) goBtn.onclick = async () => {
+      const msg = document.getElementById('vMsg');
+      const text = (document.getElementById('vText').value || '').trim();
+      if (!text) { if (msg) formMsg(msg, t('ttsPh')); return; }
+      goBtn.disabled = true;
+      goBtn.textContent = '⏳ ' + t('toolWorking');
+      try {
+        let blob;
+        const note = document.getElementById('vNote');
+        if (voiceSel.value === 'bn') {
+          const { ok, data } = await apiSend('/api/tools/tts-bn', 'POST', { text: text.slice(0, 600), sid: Number((document.getElementById('vSpeaker') || {}).value || 0) });
+          if (!ok) throw new Error(data.error === 'TTS_BN_NOT_READY' ? t('ttsBnBusy') : (et(data.error) || data.error || t('wentWrong')));
+          blob = await fetchFileBlob(data.file.id);
+          if (note) note.textContent = 'Bengali voice: Piper bn_BD-google-medium · data: OpenSLR (CC BY-SA 4.0), CMU Indic · engine: sherpa-onnx';
+        } else {
+          const tts = await loadKokoro();
+          const out = await tts.generate(text.slice(0, 1500), { voice: voiceSel.value });
+          blob = out.toBlob();
+          if (note) note.textContent = 'Kokoro-82M (Apache 2.0) · generated on your device';
+        }
+        if (msg) msg.textContent = '';
+        showAudioResult('v', blob, 'onno-tts.wav');
+      } catch (e) {
+        if (msg) formMsg(msg, String((e && e.message) || e).slice(0, 300));
+      }
+      goBtn.disabled = false;
+      goBtn.textContent = '▶ ' + t('genBtn');
+    };
+  }
+  if (tool.engine === 'podcast' && tool.status === 'active') {
+    const goBtn = document.getElementById('pGo');
+    if (goBtn) goBtn.onclick = async () => {
+      const msg = document.getElementById('pMsg');
+      const script = document.getElementById('pScript').value || '';
+      const segs = window.ONNO_TTS.parseScript(script);
+      if (!segs.length) { if (msg) formMsg(msg, t('scriptPh')); return; }
+      if (segs.length > 24 || script.length > 4000) { if (msg) formMsg(msg, '≤ 24 segments / 4000 characters'); return; }
+      goBtn.disabled = true;
+      goBtn.textContent = '⏳ ' + t('toolWorking');
+      try {
+        const tts = await loadKokoro();
+        const vA = document.getElementById('pVoiceA').value;
+        const vB = document.getElementById('pVoiceB').value;
+        const arrays = [];
+        for (let i = 0; i < segs.length; i++) {
+          if (msg) msg.textContent = '⏳ ' + (i + 1) + ' / ' + segs.length;
+          const out = await tts.generate(segs[i].text, { voice: segs[i].voice === 'A' ? vA : vB });
+          arrays.push(out.audio);
+        }
+        const joined = window.ONNO_TTS.concatSegments(arrays, 24000, 0.55);
+        const blob = new Blob([window.ONNO_TTS.floatToWavBytes(joined, 24000)], { type: 'audio/wav' });
+        if (msg) msg.textContent = '';
+        showAudioResult('p', blob, 'onno-podcast.wav');
+      } catch (e) {
+        if (msg) formMsg(msg, String((e && e.message) || e).slice(0, 300));
+      }
+      goBtn.disabled = false;
+      goBtn.textContent = '▶ ' + t('genBtn');
+    };
+    const vB = document.getElementById('pVoiceB');
+    if (vB) vB.value = 'am_michael';
   }
   const openBtn = document.getElementById('toolOpen');
   if (openBtn) openBtn.onclick = () => {

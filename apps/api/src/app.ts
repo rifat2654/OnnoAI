@@ -26,6 +26,7 @@ import { aiConfigured, geminiKeyCount, discoverModels, getGeminiKeys, generateIm
 import { createFile, getFile, listFiles, deleteFileRecord, getConfigValue, setConfigValue, getToolPrefs, setToolFavorite, markToolUsed } from './db.js';
 import { loadToolCatalog, getCatalogTool, toolIdForPreset } from './toolCatalog.js';
 import { fetchPublicPage } from './urlAnalyze.js';
+import { ttsBnStatus, generateBnSpeech, TTS_BN_MAX_CHARS, TTS_BN_SPEAKERS } from './ttsBn.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
@@ -1791,6 +1792,33 @@ export function createApp(db: Db) {
       return res.status(201).json({ file: publicFile(f), title: outline.title, slideCount: outline.slides.length + 1 });
     } catch {
       return res.status(500).json({ error: 'The presentation file could not be built.' });
+    }
+  });
+
+  /* Stage 9C: Bengali TTS (sherpa-onnx + Piper bn voice, server-side).
+   * Status is public (no user data); synthesis needs an account. The
+   * engine reports NOT READY honestly until its assets are in place. */
+  app.get('/api/tools/tts-bn/status', (_req, res) => res.json(ttsBnStatus()));
+  app.post('/api/tools/tts-bn', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const text = String(req.body?.text ?? '').trim().slice(0, TTS_BN_MAX_CHARS);
+    if (!text) return res.status(400).json({ error: 'Some Bengali text is required.' });
+    if (ttsBnStatus().state !== 'ready') return res.status(503).json({ error: 'TTS_BN_NOT_READY', ...ttsBnStatus() });
+    if (!quotaGate(res, u.id)) return;
+    try {
+      const sid = Math.max(0, Math.min(TTS_BN_SPEAKERS - 1, parseInt(String(req.body?.sid ?? 0), 10) || 0));
+      const wav = await generateBnSpeech(text, sid);
+      const storageName = `${randomUUID()}.wav`;
+      writeFileSync(fileDiskPath(storageName), wav);
+      const f = createFile(db, { userId: u.id, kind: 'audio', originalName: 'onno-tts-bengali.wav', mime: 'audio/wav', size: wav.length, storageName });
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: 'sherpa-onnx', model: 'piper-bn_BD-google-medium', promptTokens: 0, completionTokens: 0, routingReason: 'tool:tts-bn', attempts: [] });
+      markToolUsed(db, u.id, 'tts');
+      return res.status(201).json({ file: publicFile(f) });
+    } catch (e) {
+      console.error('[tts-bn] generate failed:', e);
+      return res.status(500).json({ error: 'TTS_FAILED' });
     }
   });
 

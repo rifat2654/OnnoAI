@@ -4,12 +4,16 @@ import { createApp } from './app.js';
 import { createBot } from './bot.js';
 import { setFlowNotifier, runDueWorkflows, runDueReminders } from './flow.js';
 import { verifySmtp } from './mailer.js';
+import { ensureTtsBn } from './ttsBn.js';
 
 assertProductionSafety();
 const db = openDb(config.databasePath);
 const app = createApp(db);
 app.listen(config.port, () => console.log(`ONNO AI API listening on :${config.port}`));
 void verifySmtp();
+/* Bengali TTS assets download once into the data volume; the module
+ * reports 'unavailable' honestly if anything fails. Never blocks boot. */
+void ensureTtsBn(config.uploadsDir);
 
 if (config.botToken) {
   const bot = createBot(db);
