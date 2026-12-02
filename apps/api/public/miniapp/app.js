@@ -1860,8 +1860,8 @@ async function studioView() {
       <span class="muted" id="studioCharCountFs" style="font-size:12px;margin-top:6px"></span>
     </div>
     <div class="section-title"><h2>${t('studioProjects')}</h2></div>
-    ${projects.length ? projects.map((p) => `<div class="row-card"><span class="tile t-studio">${p.kind === 'app' ? '📱' : '🌐'}</span><span><h3>${esc(p.name)}</h3><p>${esc(String(p.updated_at).slice(0, 10))}</p></span><span style="margin:0 0 0 auto;display:flex;gap:6px"><button class="btn" data-studio-open="${p.id}" style="padding:8px 14px">${t('studioPreview')}</button><button class="btn" data-studio-del="${p.id}" style="padding:8px 14px;background:#b91c1c">✕</button></span></div>`).join('') : emptyState(t('studioEmptyTitle'), t('studioEmptyText'))}
-    <div id="studioPreviewBox"></div>
+    ${projects.length ? `<div class="field"><input id="studioSearch" type="search" placeholder="${t('wsSearchPh')}"></div>` : ''}
+    ${projects.length ? projects.map((p) => `<div class="row-card" data-project-card data-name="${esc(p.name.toLowerCase())}"><span class="tile t-studio">${p.kind === 'app' ? '📱' : '🌐'}</span><span><h3>${esc(p.name)}</h3><p>${esc(String(p.updated_at).slice(0, 10))}</p></span><span style="margin:0 0 0 auto;display:flex;gap:6px"><button class="btn" data-studio-open="${p.id}" style="padding:8px 14px">${t('studioPreview')}</button><button class="btn" data-studio-del="${p.id}" style="padding:8px 14px;background:#b91c1c">✕</button></span></div>`).join('') : emptyState(t('studioEmptyTitle'), t('studioEmptyText'))}
     <div id="studioBillingBox"></div>`;
   const msg = (text, ok) => { const m = document.getElementById('studioMsg'); if (m) { m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); } };
   /* --- Idea Box: draft preservation, counter, auto-expand, full-screen --- */
@@ -1959,64 +1959,194 @@ async function studioView() {
     studioView();
   };
   $app.querySelectorAll('[data-studio-del]').forEach((b) => b.onclick = async () => { await apiSend('/api/studio/projects/' + b.dataset.studioDel, 'DELETE', {}); studioView(); });
-  $app.querySelectorAll('[data-studio-open]').forEach((b) => b.onclick = () => studioProjectPanel(Number(b.dataset.studioOpen)));
+  $app.querySelectorAll('[data-studio-open]').forEach((b) => b.onclick = () => studioWorkspace(Number(b.dataset.studioOpen)));
+  const studioSearch = document.getElementById('studioSearch');
+  if (studioSearch) studioSearch.oninput = () => { const q = studioSearch.value.trim().toLowerCase(); $app.querySelectorAll('[data-project-card]').forEach((c) => { c.style.display = !q || (c.dataset.name || '').includes(q) ? '' : 'none'; }); };
   loadBillingPanel();
   window.scrollTo({ top: 0 });
 }
 
-async function studioProjectPanel(projectId) {
-  const box = document.getElementById('studioPreviewBox');
-  if (!box) return;
+async function studioWorkspace(projectId) {
+  state.view = 'studio-ws';
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => { state.view = 'studio'; studioView(); }); }
   const [proj, filesRes, depsRes] = await Promise.all([
     apiGet('/api/studio/projects/' + projectId),
     apiGet('/api/studio/projects/' + projectId + '/files'),
     apiGet('/api/hosting/deployments'),
   ]);
-  if (!proj.ok || !filesRes.ok) return;
+  if (state.view !== 'studio-ws') return;
+  if (!proj.ok || !filesRes.ok) { state.view = 'studio'; return studioView(); }
   const project = proj.data.project;
   let files = filesRes.data.files;
   let versions = filesRes.data.versions || [];
   const myDep = (depsRes.ok ? depsRes.data.deployments : []).find((d) => d.projectId === projectId && d.kind === 'native' && d.status === 'live');
-  box.innerHTML = `<div class="card" style="margin-top:12px">
-    <h4 style="margin:0 0 6px">${esc(project.name)}</h4>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 6px">
-      <button class="btn" data-sp-width="100%" style="padding:6px 10px">${t('previewDesktop')}</button>
-      <button class="btn" data-sp-width="768px" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewTablet')}</button>
-      <button class="btn" data-sp-width="390px" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewMobile')}</button>
-      <button class="btn" id="spPreviewReload" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewReload')}</button>
+  $app.innerHTML = `
+  <style>
+    .ws-grid{display:flex;flex-direction:column;gap:10px}
+    .ws-pane{display:none}
+    .ws-pane.ws-active{display:block}
+    .ws-tabs{display:flex;gap:6px;margin:10px 0 0}
+    @media (min-width:900px){ .ws-grid{display:grid;grid-template-columns:260px 1fr 1.25fr;align-items:start} .ws-pane{display:block !important} .ws-tabs{display:none} }
+  </style>
+  <div class="section-title" style="margin-top:6px"><h2 id="wsTitle">🛠️ ${esc(project.name)}</h2></div>
+  ${myDep ? `<p style="margin:4px 2px">🌐 ${t('proPublished')} <a href="${esc(myDep.url)}" target="_blank" rel="noopener">${esc(myDep.url)}</a></p>` : ''}
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">
+    <button class="btn" id="wsBack" style="padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('wsBack')}</button>
+    <button class="btn" id="spPublish" style="padding:8px 12px">${t('proPublish')}</button>
+    <button class="btn" id="spChecks" style="padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('proChecks')}</button>
+    <button class="btn" id="spExport" style="padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('proExport')}</button>
+  </div>
+  <p class="form-msg" id="spMsg"></p>
+  <div id="spChecksBox"></div>
+  <div class="ws-tabs">
+    <button class="btn" data-ws-tab="files" style="padding:8px 12px">${t('tabFiles')}</button>
+    <button class="btn" data-ws-tab="editor" style="padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('tabEditor')}</button>
+    <button class="btn" data-ws-tab="preview" style="padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('studioPreview')}</button>
+  </div>
+  <div class="ws-grid">
+    <div class="ws-pane ws-active" id="wsPaneFiles">
+      <div class="card">
+        <h4 style="margin:0 0 6px">${t('proFiles')}</h4>
+        <div id="spFileTree"></div>
+        <h4 style="margin:14px 0 6px">${t('proVersions')}</h4>
+        <div id="spVersions">${versions.length ? versions.map((v) => `<div class="row-card"><span><h3>${esc(v.label || 'version')}</h3><p>${esc(String(v.created_at).slice(0, 16))}</p></span><span style="margin:0 0 0 auto"><button class="btn" data-sp-rollback="${v.id}" style="padding:6px 12px">${t('proRollback')}</button></span></div>`).join('') : '<p class="muted">—</p>'}</div>
+      </div>
+      <div class="card" style="margin-top:10px">
+        <h4 style="margin:0 0 6px">${t('wsSettings')}</h4>
+        <div class="field"><label for="wsName">${t('projectName')}</label><input id="wsName" type="text" maxlength="100" value="${esc(project.name)}"></div>
+        <button class="btn" id="wsRename" style="width:100%">${t('wsRename')}</button>
+        <button class="btn" id="wsDuplicate" style="width:100%;margin-top:6px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('wsDuplicate')}</button>
+        <button class="btn" id="wsDelete" style="width:100%;margin-top:6px;background:#b91c1c">${t('wsDelete')}</button>
+        <p class="muted" style="margin:8px 0 0">${project.kind === 'app' ? '📱' : '🌐'} · ${files.length} ${t('proFiles')} · ${esc(String(project.created_at || '').slice(0, 10))}</p>
+        <h4 style="margin:14px 0 6px">${t('extRecord')}</h4>
+        <div class="field"><select id="spExtProvider" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="vercel">Vercel</option><option value="netlify">Netlify</option><option value="github-pages">GitHub Pages</option></select></div>
+        <div class="field"><input id="spExtUrl" type="url" placeholder="${t('extRecordPh')}"></div>
+        <button class="btn" id="spExtBtn" style="width:100%">${t('extRecord')}</button>
+      </div>
     </div>
-    <div id="studioFrameWrap" style="margin:0 auto;max-width:100%;width:100%">
-      <iframe id="studioFrame" style="width:100%;height:420px;border:1px solid var(--border);border-radius:12px;background:#fff" sandbox="allow-scripts allow-forms allow-popups allow-same-origin"></iframe>
+    <div class="ws-pane" id="wsPaneEditor">
+      <div class="card">
+        <h4 style="margin:0 0 6px" id="wsCurrentFile">index.html</h4>
+        <textarea id="spEditor" rows="16" style="width:100%;padding:10px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border);font-family:monospace;font-size:12px"></textarea>
+        <button class="btn" id="spSaveFile" style="width:100%;margin-top:6px">${t('proSaveFile')}</button>
+        <div class="field" style="margin-top:12px"><label>${t('proAiEdit')}</label><input id="spAiEdit" type="text" maxlength="2000" placeholder="${t('proAiEditPh')}"></div>
+        <button class="btn" id="spAiEditBtn" style="width:100%">${t('proAiEdit')}</button>
+        <p class="muted" style="margin:8px 0 0">${t('proNote')}</p>
+      </div>
     </div>
-    <div style="display:flex;align-items:center;gap:8px;margin:10px 0 4px">
-      <h4 style="margin:0">${t('previewConsole')}</h4>
-      <button class="btn" id="spConsoleClear" style="padding:4px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewClear')}</button>
+    <div class="ws-pane" id="wsPanePreview">
+      <div class="card">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 6px">
+          <button class="btn" data-sp-width="100%" style="padding:6px 10px">${t('previewDesktop')}</button>
+          <button class="btn" data-sp-width="768px" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewTablet')}</button>
+          <button class="btn" data-sp-width="390px" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewMobile')}</button>
+          <button class="btn" id="spPreviewReload" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewReload')}</button>
+        </div>
+        <div id="studioFrameWrap" style="margin:0 auto;max-width:100%;width:100%">
+          <iframe id="studioFrame" style="width:100%;height:420px;border:1px solid var(--border);border-radius:12px;background:#fff" sandbox="allow-scripts allow-forms allow-popups allow-same-origin"></iframe>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;margin:10px 0 4px">
+          <h4 style="margin:0">${t('previewConsole')}</h4>
+          <button class="btn" id="spConsoleClear" style="padding:4px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewClear')}</button>
+        </div>
+        <div id="studioConsoleLines" style="height:130px;overflow:auto;padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:var(--surface);font-family:monospace;font-size:11px;line-height:1.5"></div>
+      </div>
     </div>
-    <div id="studioConsoleLines" style="height:130px;overflow:auto;padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:var(--surface);font-family:monospace;font-size:11px;line-height:1.5"></div>
-    <p class="muted" style="margin:8px 0 4px">${t('proNote')}</p>
-    ${myDep ? `<p style="margin:4px 0">🌐 ${t('proPublished')} <a href="${esc(myDep.url)}" target="_blank" rel="noopener">${esc(myDep.url)}</a></p>` : ''}
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
-      <button class="btn" id="spPublish" style="padding:8px 12px">${t('proPublish')}</button>
-      <button class="btn" id="spChecks" style="padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('proChecks')}</button>
-      <button class="btn" id="spExport" style="padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('proExport')}</button>
-    </div>
-    <p class="form-msg" id="spMsg"></p>
-    <div id="spChecksBox"></div>
-    <h4 style="margin:12px 0 6px">${t('proFiles')}</h4>
-    <div id="spFileTabs" style="display:flex;gap:6px;flex-wrap:wrap"></div>
-    <textarea id="spEditor" rows="12" style="width:100%;margin-top:8px;padding:10px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border);font-family:monospace;font-size:12px"></textarea>
-    <button class="btn" id="spSaveFile" style="width:100%;margin-top:6px">${t('proSaveFile')}</button>
-    <div class="field" style="margin-top:12px"><label>${t('proAiEdit')}</label><input id="spAiEdit" type="text" maxlength="2000" placeholder="${t('proAiEditPh')}"></div>
-    <button class="btn" id="spAiEditBtn" style="width:100%">${t('proAiEdit')}</button>
-    <h4 style="margin:14px 0 6px">${t('proVersions')}</h4>
-    <div id="spVersions">${versions.length ? versions.map((v) => `<div class="row-card"><span><h3>${esc(v.label || 'version')}</h3><p>${esc(String(v.created_at).slice(0, 16))}</p></span><span style="margin:0 0 0 auto"><button class="btn" data-sp-rollback="${v.id}" style="padding:6px 12px">${t('proRollback')}</button></span></div>`).join('') : '<p class="muted">—</p>'}</div>
-    <h4 style="margin:14px 0 6px">${t('extRecord')}</h4>
-    <div class="row2">
-      <div class="field"><select id="spExtProvider" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="vercel">Vercel</option><option value="netlify">Netlify</option><option value="github-pages">GitHub Pages</option></select></div>
-      <div class="field"><input id="spExtUrl" type="url" placeholder="${t('extRecordPh')}"></div>
-    </div>
-    <button class="btn" id="spExtBtn" style="width:100%">${t('extRecord')}</button>
   </div>`;
+  const smsg = (text, ok) => { const m = document.getElementById('spMsg'); if (m) { m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); } };
+  document.getElementById('wsBack').onclick = () => { state.view = 'studio'; studioView(); };
+  $app.querySelectorAll('[data-ws-tab]').forEach((b) => b.onclick = () => {
+    $app.querySelectorAll('[data-ws-tab]').forEach((x) => { x.style.background = 'var(--surface)'; x.style.color = 'var(--text)'; x.style.border = '1px solid var(--border)'; });
+    b.style.background = ''; b.style.color = ''; b.style.border = '';
+    ['files', 'editor', 'preview'].forEach((k) => { const p = document.getElementById('wsPane' + k[0].toUpperCase() + k.slice(1)); if (p) p.classList.toggle('ws-active', k === b.dataset.wsTab); });
+  });
+  /* --- Files tree (grouped by folder) + editor --- */
+  let currentPath = 'index.html';
+  const renderTree = () => {
+    const groups = {};
+    files.forEach((f) => { const i = f.path.indexOf('/'); const g = i >= 0 ? f.path.slice(0, i) : ''; (groups[g] = groups[g] || []).push(f); });
+    document.getElementById('spFileTree').innerHTML = Object.keys(groups).sort().map((g) =>
+      (g ? `<p class="muted" style="margin:8px 0 4px">📁 ${esc(g)}/</p>` : '') +
+      groups[g].map((f) => `<button class="btn" data-sp-file="${esc(f.path)}" style="display:block;width:100%;text-align:left;padding:7px 10px;margin:3px 0;${f.path === currentPath ? '' : 'background:var(--surface);color:var(--text);border:1px solid var(--border)'}">📄 ${esc(f.path)}</button>`).join('')
+    ).join('');
+    document.querySelectorAll('[data-sp-file]').forEach((b) => b.onclick = () => {
+      const cur = files.find((f) => f.path === currentPath);
+      if (cur) cur.content = document.getElementById('spEditor').value;
+      currentPath = b.dataset.spFile;
+      document.getElementById('spEditor').value = (files.find((f) => f.path === currentPath) || {}).content || '';
+      document.getElementById('wsCurrentFile').textContent = currentPath;
+      renderTree();
+    });
+  };
+  document.getElementById('spEditor').value = (files.find((f) => f.path === 'index.html') || {}).content || '';
+  renderTree();
+  const collectFiles = () => { const cur = files.find((f) => f.path === currentPath); if (cur) cur.content = document.getElementById('spEditor').value; return files; };
+  document.getElementById('spSaveFile').onclick = async () => {
+    const res = await apiSend('/api/studio/projects/' + projectId + '/files', 'PUT', { files: collectFiles(), label: 'edit' });
+    smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
+    if (res.ok) studioWorkspace(projectId);
+  };
+  document.getElementById('spAiEditBtn').onclick = async () => {
+    const instruction = document.getElementById('spAiEdit').value.trim();
+    if (!instruction) return;
+    smsg(t('thinking'), true);
+    const res = await apiSend('/api/studio/projects/' + projectId + '/ai-edit', 'POST', { instruction });
+    smsg(res.ok ? (res.data.summary || t('savedMsg')) : (et(res.data.error) || t('loadError')), res.ok);
+    if (res.ok) studioWorkspace(projectId);
+  };
+  /* --- Settings: rename / duplicate / delete --- */
+  document.getElementById('wsRename').onclick = async () => {
+    const name = document.getElementById('wsName').value.trim();
+    if (!name) return;
+    const res = await apiSend('/api/studio/projects/' + projectId + '/rename', 'PUT', { name });
+    if (res.ok) { document.getElementById('wsTitle').textContent = '🛠️ ' + res.data.project.name; smsg(t('savedMsg'), true); }
+    else smsg(et(res.data.error) || t('loadError'), false);
+  };
+  document.getElementById('wsDuplicate').onclick = async () => {
+    const res = await apiSend('/api/studio/projects/' + projectId + '/duplicate', 'POST', {});
+    if (res.ok && res.data.projectId) studioWorkspace(res.data.projectId);
+    else smsg(et(res.data.error) || t('loadError'), false);
+  };
+  document.getElementById('wsDelete').onclick = async () => {
+    if (!confirm(t('wsDeleteConfirm'))) return;
+    await apiSend('/api/studio/projects/' + projectId, 'DELETE', {});
+    state.view = 'studio'; studioView();
+  };
+  /* --- Publish / checks / export / external record --- */
+  document.getElementById('spPublish').onclick = async () => {
+    const res = await apiSend('/api/hosting/publish', 'POST', { projectId });
+    if (!res.ok) { smsg(et(res.data.error) || t('loadError'), false); return; }
+    smsg('🌐 ' + res.data.deployment.url, true);
+    studioWorkspace(projectId);
+  };
+  document.getElementById('spChecks').onclick = async () => {
+    const res = await apiGet('/api/studio/projects/' + projectId + '/checks');
+    if (!res.ok) return;
+    document.getElementById('spChecksBox').innerHTML = '<div class="card" style="margin:8px 0">' + res.data.checks.map((c) => `<p style="margin:4px 0">${c.ok ? '✅' : '⚠️'} ${esc(c.detail)}</p>`).join('') + `<p class="muted">${esc(res.data.note)}</p></div>`;
+  };
+  document.getElementById('spExport').onclick = async () => {
+    const headers = {};
+    if (tg) headers['x-init-data'] = tg.initData;
+    if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+    const resp = await fetch('/api/studio/projects/' + projectId + '/export.zip', { headers });
+    if (!resp.ok) { smsg(t('loadError'), false); return; }
+    const blob = await resp.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'onno-project-' + projectId + '.zip';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  document.getElementById('spExtBtn').onclick = async () => {
+    const res = await apiSend('/api/hosting/external', 'POST', { projectId, provider: document.getElementById('spExtProvider').value, url: document.getElementById('spExtUrl').value.trim() });
+    smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
+  };
+  $app.querySelectorAll('[data-sp-rollback]').forEach((b) => b.onclick = async () => {
+    const res = await apiSend('/api/studio/projects/' + projectId + '/rollback', 'POST', { versionId: Number(b.dataset.spRollback) });
+    smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
+    if (res.ok) studioWorkspace(projectId);
+  });
+  /* --- Served preview + console (Phase 2) --- */
   const frame = document.getElementById('studioFrame');
   const consoleLines = document.getElementById('studioConsoleLines');
   const addConsoleLine = (level, text) => {
@@ -2044,74 +2174,12 @@ async function studioProjectPanel(projectId) {
   };
   loadPreview();
   document.getElementById('spPreviewReload').onclick = () => loadPreview();
-  box.querySelectorAll('[data-sp-width]').forEach((b) => b.onclick = () => {
+  $app.querySelectorAll('[data-sp-width]').forEach((b) => b.onclick = () => {
     document.getElementById('studioFrameWrap').style.width = b.dataset.spWidth;
-    box.querySelectorAll('[data-sp-width]').forEach((x) => { x.style.background = 'var(--surface)'; x.style.color = 'var(--text)'; x.style.border = '1px solid var(--border)'; });
-    b.style.background = ''; b.style.color = ''; b.style.border = ''; // back to the accent .btn look = selected
+    $app.querySelectorAll('[data-sp-width]').forEach((x) => { x.style.background = 'var(--surface)'; x.style.color = 'var(--text)'; x.style.border = '1px solid var(--border)'; });
+    b.style.background = ''; b.style.color = ''; b.style.border = '';
   });
-  const smsg = (text, ok) => { const m = document.getElementById('spMsg'); if (m) { m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); } };
-  let currentPath = 'index.html';
-  const renderTabs = () => {
-    document.getElementById('spFileTabs').innerHTML = files.map((f) => `<button class="btn" data-sp-file="${esc(f.path)}" style="padding:6px 10px;${f.path === currentPath ? '' : 'background:var(--surface);color:var(--text);border:1px solid var(--border)'}">${esc(f.path)}</button>`).join('');
-    document.querySelectorAll('[data-sp-file]').forEach((b) => b.onclick = () => {
-      const cur = files.find((f) => f.path === currentPath);
-      if (cur) cur.content = document.getElementById('spEditor').value;
-      currentPath = b.dataset.spFile;
-      document.getElementById('spEditor').value = (files.find((f) => f.path === currentPath) || {}).content || '';
-      renderTabs();
-    });
-  };
-  document.getElementById('spEditor').value = (files.find((f) => f.path === 'index.html') || {}).content || '';
-  renderTabs();
-  const collectFiles = () => { const cur = files.find((f) => f.path === currentPath); if (cur) cur.content = document.getElementById('spEditor').value; return files; };
-  document.getElementById('spSaveFile').onclick = async () => {
-    const res = await apiSend('/api/studio/projects/' + projectId + '/files', 'PUT', { files: collectFiles(), label: 'edit' });
-    smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
-    if (res.ok) studioProjectPanel(projectId);
-  };
-  document.getElementById('spAiEditBtn').onclick = async () => {
-    const instruction = document.getElementById('spAiEdit').value.trim();
-    if (!instruction) return;
-    smsg(t('thinking'), true);
-    const res = await apiSend('/api/studio/projects/' + projectId + '/ai-edit', 'POST', { instruction });
-    smsg(res.ok ? (res.data.summary || t('savedMsg')) : (et(res.data.error) || t('loadError')), res.ok);
-    if (res.ok) studioProjectPanel(projectId);
-  };
-  document.getElementById('spPublish').onclick = async () => {
-    const res = await apiSend('/api/hosting/publish', 'POST', { projectId });
-    if (!res.ok) { smsg(et(res.data.error) || t('loadError'), false); return; }
-    smsg('🌐 ' + res.data.deployment.url, true);
-    studioProjectPanel(projectId);
-  };
-  document.getElementById('spChecks').onclick = async () => {
-    const res = await apiGet('/api/studio/projects/' + projectId + '/checks');
-    if (!res.ok) return;
-    document.getElementById('spChecksBox').innerHTML = '<div class="card" style="margin:8px 0">' + res.data.checks.map((c) => `<p style="margin:4px 0">${c.ok ? '✅' : '⚠️'} ${esc(c.detail)}</p>`).join('') + `<p class="muted">${esc(res.data.note)}</p></div>`;
-  };
-  document.getElementById('spExport').onclick = async () => {
-    const headers = {};
-    if (tg) headers['x-init-data'] = tg.initData;
-    if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
-    const resp = await fetch('/api/studio/projects/' + projectId + '/export.zip', { headers });
-    if (!resp.ok) { smsg(t('loadError'), false); return; }
-    const blob = await resp.blob();
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'onno-project-' + projectId + '.zip';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  };
-  document.getElementById('spExtBtn').onclick = async () => {
-    const res = await apiSend('/api/hosting/external', 'POST', { projectId, provider: document.getElementById('spExtProvider').value, url: document.getElementById('spExtUrl').value.trim() });
-    smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
-    if (res.ok) loadBillingPanel();
-  };
-  box.querySelectorAll('[data-sp-rollback]').forEach((b) => b.onclick = async () => {
-    const res = await apiSend('/api/studio/projects/' + projectId + '/rollback', 'POST', { versionId: Number(b.dataset.spRollback) });
-    smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
-    if (res.ok) studioProjectPanel(projectId);
-  });
-  box.scrollIntoView({ behavior: 'smooth' });
+  window.scrollTo({ top: 0 });
 }
 
 async function loadBillingPanel() {

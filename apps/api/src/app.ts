@@ -32,7 +32,7 @@ import { createProject, listProjects, getProject, deleteProject, listCodeFiles, 
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
 import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
 import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, executeWorkflowRun, getRun, listRuns, decideRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig } from './flow.js';
-import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, type ReviewTarget } from './ecosystem.js';
+import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { readFileSync } from 'node:fs';
 import {
@@ -58,7 +58,7 @@ import {
 } from './auth.js';
 import { getAccountSummary, saveSettings, type UserSettings } from './accountInfo.js';
 import { redeemSsoToken } from './sso.js';
-import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject, STUDIO_MAX_PROMPT_CHARS, STUDIO_MULTI_STAGE_THRESHOLD, runMultiStageGeneration, studioGenerationErrorMessage, StudioJobCancelledError } from './studioPro.js';
+import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject, STUDIO_MAX_PROMPT_CHARS, STUDIO_MULTI_STAGE_THRESHOLD, runMultiStageGeneration, studioGenerationErrorMessage, StudioJobCancelledError, duplicateStudioProject } from './studioPro.js';
 import { createStudioJob, getStudioJob, listStudioJobs, updateStudioJob, requestJobCancel, isCancelRequested, logJobEvent, listJobEvents, markInterruptedJobs, toClientJob, newJobId } from './studioJobs.js';
 import { mintPreviewToken, verifyPreviewToken, resolvePreviewFile, injectConsoleBridge } from './preview.js';
 import { publishNative, stopDeployment, listDeployments, recordExternalDeployment, resolveHosted, externalProvidersStatus } from './hosting.js';
@@ -2109,6 +2109,23 @@ export function createApp(db: Db) {
     const p = getStudioProject(db, u.id, Number(req.params.id));
     if (!p) return res.status(404).json({ error: 'Project not found.' });
     return res.json({ project: p });
+  });
+  app.put('/api/studio/projects/:id/rename', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const name = String(req.body?.name ?? '');
+    if (!name.trim()) return res.status(400).json({ error: 'Give the project a name.' });
+    const p = renameStudioProject(db, u.id, Number(req.params.id), name);
+    if (!p) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ project: { ...p, html: undefined } });
+  });
+  app.post('/api/studio/projects/:id/duplicate', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const r = duplicateStudioProject(db, u.id, Number(req.params.id));
+    if (!r.ok) return res.status(r.error === 'Project not found.' ? 404 : 400).json({ error: r.error });
+    const p = getStudioProject(db, u.id, r.projectId!);
+    return res.status(201).json({ project: p ? { ...p, html: undefined } : null, projectId: r.projectId });
   });
   app.delete('/api/studio/projects/:id', (req, res) => {
     const u = anyUser(req);

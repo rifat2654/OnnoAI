@@ -1,6 +1,6 @@
 import { inflateRawSync } from 'node:zlib';
 import type { Db } from './db.js';
-import { getStudioProject } from './ecosystem.js';
+import { getStudioProject, saveStudioProject } from './ecosystem.js';
 
 /**
  * Onno Studio Pro: multi-file projects, version history with rollback,
@@ -328,4 +328,24 @@ export async function runMultiStageGeneration(
   }
   const missing = planned.filter((p) => !byPath.has(p));
   return { files: [...byPath.values()], summary: plan.summary, plan, missing, batchesRun };
+}
+
+/** Studio Phase 3 — duplicate a project with all its current files.
+ * The copy counts toward the same project limit (saveStudioProject
+ * throws the honest limit error, surfaced to the caller). */
+export function duplicateStudioProject(db: Db, userId: number, id: number): { ok: boolean; error?: string; projectId?: number } {
+  const src = getStudioProject(db, userId, id);
+  if (!src) return { ok: false, error: 'Project not found.' };
+  const files = getProjectFiles(db, userId, id);
+  let copy: ReturnType<typeof saveStudioProject>;
+  try {
+    copy = saveStudioProject(db, userId, { name: (src.name + ' (copy)').slice(0, 100), prompt: src.prompt, kind: src.kind, html: src.html });
+  } catch (e: any) {
+    return { ok: false, error: e?.message ?? 'Could not duplicate the project.' };
+  }
+  if (files && files.length) {
+    const saved = saveProjectFiles(db, userId, copy.id, files, 'duplicate');
+    if (!saved.ok) return { ok: false, error: saved.error ?? 'Could not copy the project files.' };
+  }
+  return { ok: true, projectId: copy.id };
 }

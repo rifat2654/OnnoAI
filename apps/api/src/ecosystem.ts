@@ -130,3 +130,10 @@ export function listStudioProjects(db: Db, userId: number): Array<Omit<StudioPro
 export function getStudioProject(db: Db, userId: number, id: number): StudioProject | null {
   return (db.prepare('SELECT * FROM studio_projects WHERE id = ? AND user_id = ?').get(id, userId) as unknown as StudioProject) ?? null;
 }
+export function renameStudioProject(db: Db, userId: number, id: number, name: string): StudioProject | null {
+  const clean = name.trim().slice(0, 100);
+  if (!clean) return null;
+  const r = db.prepare("UPDATE studio_projects SET name = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?").run(clean, id, userId);
+  if (Number(r.changes) !== 1) return null;
+  return getStudioProject(db, userId, id);
+}
