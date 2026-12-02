@@ -26,6 +26,12 @@ async function bearerFor(id: number, email: string) {
 beforeAll(async () => {
   const { openDb } = await import('../db.js');
   const db = openDb(':memory:');
+  /* The Stage 4 wiring loop fires ~40 tool calls in seconds; the
+   * production per-minute chat limits (30/user) would 429 it. Raise
+   * them in the TEST database only — production config is untouched. */
+  const { setConfigValue } = await import('../db.js');
+  setConfigValue(db, 'rate.chat_per_min_user', '1000');
+  setConfigValue(db, 'rate.chat_per_min_ip', '5000');
   const mod = await import('../app.js');
   app = mod.createApp(db);
   const { setChatProvider } = await import('../chatProvider.js');
@@ -120,6 +126,35 @@ describe('POST /api/chat/tools/run', () => {
     const ok = await request(app).post('/api/chat/tools/run').set(authA).send({ toolId: 'summarizer', fileId: up.body.file.id });
     expect(ok.status).toBe(200);
     expect(ok.body.text).toBe('TOOL RESULT');
+  });
+});
+
+describe('Stage 4: every AI preset runs end-to-end', () => {
+  it('all server presets answer through POST /api/chat/tools/run', async () => {
+    const { TOOL_PRESETS } = await import('../toolPresets.js');
+    const ids = Object.keys(TOOL_PRESETS);
+    expect(ids.length).toBeGreaterThanOrEqual(37);
+    for (const id of ids) {
+      const r = await request(app).post('/api/chat/tools/run').set(authA).send({ toolId: id, input: 'Stage 4 wiring check input.' });
+      expect(r.status, id).toBe(200);
+      // The fake provider answers 'TOOL RESULT', except the transcribe
+      // preset whose system prompt makes it return the transcript line.
+      expect(['TOOL RESULT', 'আসসালামু আলাইকুম, এটি একটি পরীক্ষা।'], id).toContain(r.body.text);
+    }
+  });
+  it('file-first tools run from an uploaded file alone (OCR image + document)', async () => {
+    const img = await request(app).post('/api/files').set(authA)
+      .attach('file', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), 'sign.png');
+    expect(img.status).toBe(201);
+    const ocr = await request(app).post('/api/chat/tools/run').set(authA).send({ toolId: 'ocr', fileId: img.body.file.id });
+    expect(ocr.status).toBe(200);
+    const doc = await request(app).post('/api/files').set(authA)
+      .attach('file', Buffer.from('Quarterly revenue grew steadily across all regions.'), 'report.txt');
+    const da = await request(app).post('/api/chat/tools/run').set(authA).send({ toolId: 'docai', input: 'What grew?', fileId: doc.body.file.id });
+    expect(da.status).toBe(200);
+    // a file that belongs to another user must never be usable
+    const foreign = await request(app).post('/api/chat/tools/run').set(authB).send({ toolId: 'docai', input: 'What grew?', fileId: doc.body.file.id });
+    expect(foreign.status).toBe(400);
   });
 });
 

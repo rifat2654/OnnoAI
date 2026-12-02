@@ -1484,7 +1484,9 @@ export function setToolFavorite(db: Db, userId: number, toolId: string, favorite
     .run(userId, toolId, favorite ? 1 : 0);
 }
 export function markToolUsed(db: Db, userId: number, toolId: string): void {
-  db.prepare(`INSERT INTO user_tool_prefs (user_id, tool_id, last_used_at) VALUES (?, ?, datetime('now'))
-    ON CONFLICT(user_id, tool_id) DO UPDATE SET last_used_at = datetime('now')`)
+  /* Millisecond precision: second-resolution timestamps made Recents
+   * ordering unstable when several tools were used within one second. */
+  db.prepare(`INSERT INTO user_tool_prefs (user_id, tool_id, last_used_at) VALUES (?, ?, strftime('%Y-%m-%d %H:%M:%f', 'now'))
+    ON CONFLICT(user_id, tool_id) DO UPDATE SET last_used_at = strftime('%Y-%m-%d %H:%M:%f', 'now')`)
     .run(userId, toolId);
 }
