@@ -158,6 +158,84 @@ describe('Stage 4: every AI preset runs end-to-end', () => {
   });
 });
 
+describe('Stage 5: media engines (Canvas + ffmpeg.wasm)', () => {
+  const mediaSrc = readFileSync(new URL('../../public/miniapp/mediaops.js', import.meta.url), 'utf8');
+  const mwin: any = {};
+  new Function('window', mediaSrc)(mwin);
+  const build = mwin.ONNO_MEDIA.buildFfmpeg;
+
+  it('every ffmpeg command builder produces a sane spec (validated against real ffmpeg 7 in the build pipeline)', () => {
+    const cases: Array<[string, string[], any, string]> = [
+      ['trim', ['in0.mp4'], { start: 1, dur: 2 }, 'out.mp4'],
+      ['merge', ['in0.mp4', 'in1.mp4'], {}, 'out.mp4'],
+      ['convert', ['in0.mp4'], {}, 'out.mp4'],
+      ['extractAudio', ['in0.mp4'], {}, 'out.mp3'],
+      ['mute', ['in0.mp4'], {}, 'out.mp4'],
+      ['speed', ['in0.mp4'], { speed: 2 }, 'out.mp4'],
+      ['resize', ['in0.mp4'], { width: 640 }, 'out.mp4'],
+      ['gif', ['in0.mp4'], {}, 'out.gif'],
+      ['thumb', ['in0.mp4'], { at: 1 }, 'out.jpg'],
+      ['aTrim', ['in0.mp3'], { start: 0, dur: 1, ext: '.mp3' }, 'out.mp3'],
+      ['aMerge', ['in0.mp3', 'in1.mp3'], { ext: '.mp3' }, 'out.mp3'],
+      ['aConvert', ['in0.mp3'], { format: 'wav' }, 'out.wav'],
+      ['aVolume', ['in0.mp3'], { factor: 2 }, 'out.mp3'],
+      ['aFx', ['in0.mp3'], { effect: 'denoise' }, 'out.mp3'],
+    ];
+    for (const [op, inputs, opts, out] of cases) {
+      const spec = build(op, inputs, opts);
+      expect(spec, op).toBeTruthy();
+      expect(spec.out, op).toBe(out);
+      expect(spec.args[spec.args.length - 1], op).toBe(out);
+      expect(spec.args.join(' '), op).not.toContain('undefined');
+      expect(spec.args.join(' '), op).not.toContain('NaN');
+    }
+    // speed chaining: 4x needs two atempo stages (core range is 0.5..2)
+    const fast = build('speed', ['in0.mp4'], { speed: 4 });
+    expect(fast.args.join(' ')).toContain('atempo=2,atempo=2');
+    // merge writes a concat list
+    const mg = build('merge', ['in0.mp4', 'in1.mp4'], {});
+    expect(mg.preFiles['list.txt']).toContain("file 'in1.mp4'");
+    expect(build('nope', ['x'], {})).toBeNull();
+  });
+
+  it('the 23 Stage 5 tools are active and every active ffmpeg op has a builder', () => {
+    const src = readFileSync(new URL('../../public/miniapp/tools.js', import.meta.url), 'utf8');
+    const fakeWindow: any = {};
+    new Function('window', src)(fakeWindow);
+    const tools: any[] = fakeWindow.ONNO_TOOLS;
+    const stage5 = ['img-crop', 'img-resize', 'img-rotate', 'img-flip', 'img-compress', 'img-convert', 'img-watermark', 'img-collage', 'img-passport', 'video-trim', 'video-merge', 'video-convert', 'video-extract-audio', 'video-mute', 'video-speed', 'video-resize', 'video-gif', 'video-thumb', 'audio-trim', 'audio-merge', 'audio-convert', 'audio-volume', 'audio-fx'];
+    for (const id of stage5) {
+      const tool = tools.find((x) => x.id === id);
+      expect(tool, id).toBeTruthy();
+      expect(tool.status, id).toBe('active');
+      expect(tool.blocker, id).toBeUndefined();
+    }
+    for (const tool of tools) {
+      if (tool.engine === 'ffmpeg' && tool.status === 'active') {
+        expect(build(tool.op, ['in0.mp4'], { ext: '.mp4' }), tool.id).toBeTruthy();
+      }
+      if (tool.engine === 'canvas' && tool.status === 'active') {
+        const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+        expect(appJs, tool.id).toContain(`tool.id === '${tool.id}'`);
+      }
+    }
+  });
+
+  it('the ffmpeg core is vendored locally and loaded lazily', () => {
+    const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+    expect(appJs).toContain('loadFFmpegEngine');
+    expect(appJs).toContain("import('./vendor/ffmpeg/esm/index.js')");
+    expect(appJs).toContain('wireMediaTool');
+    const html = readFileSync(new URL('../../public/miniapp/index.html', import.meta.url), 'utf8');
+    expect(html).toContain('mediaops.js?v=1');
+    const fs = require('node:fs');
+    const core = new URL('../../public/miniapp/vendor/ffmpeg/core/ffmpeg-core.wasm', import.meta.url);
+    expect(fs.statSync(core).size).toBeGreaterThan(30 * 1024 * 1024);
+    const esm = new URL('../../public/miniapp/vendor/ffmpeg/esm/index.js', import.meta.url);
+    expect(fs.existsSync(esm)).toBe(true);
+  });
+});
+
 describe('Stage 3 ecosystem unification', () => {
   it('GET /api/tool-catalog serves the same registry the Mini App ships', async () => {
     const r = await request(app).get('/api/tool-catalog');
@@ -248,6 +326,6 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=29');
+    expect(html).toContain('app.js?v=30');
   });
 });

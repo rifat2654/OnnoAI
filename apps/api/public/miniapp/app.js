@@ -3069,6 +3069,289 @@ async function downloadUserFile(id, name) {
 }
 
 function closeToolSheet() { const ov = document.getElementById('toolOverlay'); if (ov) ov.remove(); }
+
+/* ================= Stage 5: media tools =================
+ * Image tools run on the Canvas API; video/audio tools run on a
+ * vendored ffmpeg.wasm core — ALL processing happens on the device,
+ * media never leaves it. Commands come from mediaops.js builders,
+ * which are validated against a real ffmpeg binary in the test suite. */
+function mediaControlsHtml(tool) {
+  const n = (id, ph, val) => `<input id="${id}" type="number" step="any" placeholder="${ph}" value="${val || ''}" style="flex:1;min-width:90px;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">`;
+  const sel = (id, opts) => `<select id="${id}" style="flex:1;min-width:120px;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">${opts}</select>`;
+  const row = (label, inner) => `<label style="display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:13px;color:var(--muted)"><span style="flex:none;width:86px">${label}</span>${inner}</label>`;
+  switch (tool.id) {
+    case 'img-resize': return row(t('widthLbl'), n('mW', '1200')) + row(t('heightLbl'), n('mH', t('autoWord')));
+    case 'img-crop': return row(t('aspectLbl'), sel('mAspect', '<option value="1">1:1</option><option value="1.333">4:3</option><option value="0.75">3:4</option><option value="1.778">16:9</option>')) + row(t('qualityLbl'), '<input id="mPct" type="range" min="20" max="100" value="80" style="flex:1">');
+    case 'img-rotate': return row(t('angleLbl'), sel('mAngle', '<option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>'));
+    case 'img-flip': return row(t('dirLbl'), sel('mDir', '<option value="h">↔ Horizontal</option><option value="v">↕ Vertical</option>'));
+    case 'img-compress': return row(t('qualityLbl'), '<input id="mQ" type="range" min="10" max="95" value="70" style="flex:1">') + row(t('formatLbl'), sel('mFmt', '<option value="image/jpeg">JPEG</option><option value="image/webp">WebP</option>'));
+    case 'img-convert': return row(t('formatLbl'), sel('mFmt', '<option value="image/png">PNG</option><option value="image/jpeg">JPEG</option><option value="image/webp">WebP</option>'));
+    case 'img-watermark': return row(t('textLbl'), '<input id="mText" type="text" placeholder="© Onno AI" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">') + row(t('posLbl'), sel('mPos', '<option value="br">↘</option><option value="bl">↙</option><option value="tr">↗</option><option value="tl">↖</option><option value="c">•</option>'));
+    case 'img-collage': return row(t('layoutLbl'), sel('mLayout', '<option value="row">▬ Row</option><option value="col">▮ Column</option><option value="grid">▦ Grid 2×2</option>'));
+    case 'img-passport': return row(t('sizeLbl'), sel('mSize', '<option value="472x591">40×50 mm (BD passport)</option><option value="600x600">2×2 in</option>'));
+    case 'video-trim': case 'audio-trim': return row(t('startSec'), n('mStart', '0', '0')) + row(t('durSec'), n('mDur', '10'));
+    case 'video-thumb': return row(t('atSecLbl'), n('mAt', '1', '1'));
+    case 'video-speed': return row(t('speedLbl'), sel('mSpeed', '<option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>'));
+    case 'video-resize': return row(t('widthLbl'), sel('mWidth', '<option value="1280">1280</option><option value="854">854</option><option value="640" selected>640</option><option value="480">480</option><option value="320">320</option>'));
+    case 'audio-convert': return row(t('formatLbl'), sel('mFmt', '<option value="mp3">MP3</option><option value="wav">WAV</option><option value="m4a">M4A (AAC)</option>'));
+    case 'audio-volume': return row(t('factorLbl'), sel('mFactor', '<option value="0.5">0.5×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option>'));
+    case 'audio-fx': return row(t('effectLbl'), sel('mEffect', '<option value="fadein">Fade in</option><option value="bass">Bass boost</option><option value="treble">Treble boost</option><option value="reverse">Reverse</option><option value="normalize">Normalize loudness</option><option value="denoise">Noise reduction</option>'));
+    default: return '';
+  }
+}
+function mediaToolBody(tool) {
+  const accept = tool.cat === 'image' ? 'image/*' : tool.cat === 'video' ? 'video/*' : 'audio/*';
+  const multi = tool.op === 'merge' || tool.op === 'aMerge' || tool.id === 'img-collage';
+  return `
+    <button class="btn" id="mPick" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-bottom:8px">📎 ${t('chooseFile')}</button>
+    <input id="mFile" type="file" accept="${accept}" ${multi ? 'multiple' : ''} hidden>
+    <div class="chip" id="mFileChip" style="margin:0 0 8px;display:none"></div>
+    ${mediaControlsHtml(tool)}
+    <button class="btn" id="mRun" style="width:100%;margin-top:4px">▶ ${t('procBtn')}</button>
+    <button class="btn" id="mCancel" hidden style="width:100%;margin-top:8px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">✕ ${t('mediaCancel')}</button>
+    <div id="mProgWrap" hidden style="margin-top:10px"><div style="height:8px;background:var(--surface2);border-radius:99px;overflow:hidden"><div id="mProg" style="height:100%;width:0%;background:var(--accent);transition:width .2s"></div></div></div>
+    <p class="form-msg" id="mMsg"></p>
+    <div id="mOut" hidden>
+      <div class="section-title" style="margin:12px 2px 8px"><h2 style="font-size:14px">${t('toolResult')}</h2><span id="mOutMeta" style="color:var(--muted);font-size:12px"></span></div>
+      <div id="mPreview" style="display:flex;justify-content:center;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:10px"></div>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn" id="mDl" style="flex:1">⬇ ${t('downloadBtn')}</button>
+        <button class="btn" id="mSave" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">💾 ${t('mediaSaveBtn')}</button>
+      </div>
+      <p style="color:var(--muted);font-size:12px;margin:8px 2px 0" id="mSaveNote"></p>
+    </div>`;
+}
+function loadImgEl(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => resolve({ img, url });
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('image load failed')); };
+    img.src = url;
+  });
+}
+async function runCanvasTool(tool, files) {
+  const first = await loadImgEl(files[0]);
+  const img = first.img;
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const cv = document.createElement('canvas');
+  const cx = cv.getContext('2d');
+  let outMime = 'image/png', outQ = undefined;
+  const fmtEl = document.getElementById('mFmt');
+  if (tool.id === 'img-resize') {
+    const wEl = document.getElementById('mW'), hEl = document.getElementById('mH');
+    let w = parseInt(wEl && wEl.value, 10) || W;
+    let h = parseInt(hEl && hEl.value, 10) || Math.round(H * (w / W));
+    if (!parseInt(wEl && wEl.value, 10) && parseInt(hEl && hEl.value, 10)) w = Math.round(W * (h / H));
+    cv.width = w; cv.height = h; cx.drawImage(img, 0, 0, w, h);
+    outMime = files[0].type === 'image/jpeg' ? 'image/jpeg' : 'image/png'; outQ = 0.92;
+  } else if (tool.id === 'img-crop') {
+    const aspect = parseFloat(document.getElementById('mAspect').value);
+    const pct = (parseInt(document.getElementById('mPct').value, 10) || 80) / 100;
+    let cw = W * pct, ch = cw / aspect;
+    if (ch > H * pct) { ch = H * pct; cw = ch * aspect; }
+    cv.width = Math.round(cw); cv.height = Math.round(ch);
+    cx.drawImage(img, (W - cw) / 2, (H - ch) / 2, cw, ch, 0, 0, cv.width, cv.height);
+    outMime = 'image/jpeg'; outQ = 0.92;
+  } else if (tool.id === 'img-rotate') {
+    const deg = parseInt(document.getElementById('mAngle').value, 10) || 90;
+    const swap = deg === 90 || deg === 270;
+    cv.width = swap ? H : W; cv.height = swap ? W : H;
+    cx.translate(cv.width / 2, cv.height / 2); cx.rotate((deg * Math.PI) / 180);
+    cx.drawImage(img, -W / 2, -H / 2);
+    outMime = 'image/jpeg'; outQ = 0.92;
+  } else if (tool.id === 'img-flip') {
+    const dir = document.getElementById('mDir').value;
+    cv.width = W; cv.height = H;
+    cx.translate(dir === 'h' ? W : 0, dir === 'v' ? H : 0);
+    cx.scale(dir === 'h' ? -1 : 1, dir === 'v' ? -1 : 1);
+    cx.drawImage(img, 0, 0);
+    outMime = 'image/jpeg'; outQ = 0.92;
+  } else if (tool.id === 'img-compress' || tool.id === 'img-convert') {
+    cv.width = W; cv.height = H;
+    if ((fmtEl && fmtEl.value) === 'image/jpeg') { cx.fillStyle = '#fff'; cx.fillRect(0, 0, W, H); }
+    cx.drawImage(img, 0, 0);
+    outMime = fmtEl ? fmtEl.value : 'image/jpeg';
+    outQ = tool.id === 'img-compress' ? (parseInt(document.getElementById('mQ').value, 10) || 70) / 100 : 0.92;
+  } else if (tool.id === 'img-watermark') {
+    cv.width = W; cv.height = H; cx.drawImage(img, 0, 0);
+    const text = (document.getElementById('mText').value || '© Onno AI').slice(0, 60);
+    const pos = document.getElementById('mPos').value;
+    const size = Math.max(14, Math.round(W * 0.045));
+    cx.font = '700 ' + size + 'px sans-serif';
+    cx.globalAlpha = 0.65; cx.fillStyle = '#fff'; cx.shadowColor = 'rgba(0,0,0,.7)'; cx.shadowBlur = size / 3;
+    const tw = cx.measureText(text).width, pad = size * 0.8;
+    const x = pos === 'tl' || pos === 'bl' ? pad : pos === 'c' ? (W - tw) / 2 : W - tw - pad;
+    const y = pos === 'tl' || pos === 'tr' ? pad + size : pos === 'c' ? H / 2 : H - pad;
+    cx.fillText(text, x, y);
+    outMime = 'image/jpeg'; outQ = 0.92;
+  } else if (tool.id === 'img-passport') {
+    const parts = document.getElementById('mSize').value.split('x');
+    const w = parseInt(parts[0], 10), h = parseInt(parts[1], 10);
+    cv.width = w; cv.height = h;
+    cx.fillStyle = '#fff'; cx.fillRect(0, 0, w, h);
+    const scale = Math.max(w / W, h / H);
+    cx.drawImage(img, (w - W * scale) / 2, (h - H * scale) / 2, W * scale, H * scale);
+    outMime = 'image/jpeg'; outQ = 0.95;
+  } else if (tool.id === 'img-collage') {
+    const loaded = [];
+    for (const f of files.slice(0, 4)) loaded.push((await loadImgEl(f)).img);
+    const layout = document.getElementById('mLayout').value;
+    const cell = 800;
+    const cols = layout === 'row' ? loaded.length : layout === 'col' ? 1 : 2;
+    const rows = layout === 'row' ? 1 : layout === 'col' ? loaded.length : Math.ceil(loaded.length / 2);
+    cv.width = cols * cell; cv.height = rows * cell;
+    cx.fillStyle = '#111'; cx.fillRect(0, 0, cv.width, cv.height);
+    loaded.forEach((im, i) => {
+      const dx = (i % cols) * cell, dy = Math.floor(i / cols) * cell;
+      const sc = Math.max(cell / im.naturalWidth, cell / im.naturalHeight);
+      cx.drawImage(im, dx + (cell - im.naturalWidth * sc) / 2, dy + (cell - im.naturalHeight * sc) / 2, im.naturalWidth * sc, im.naturalHeight * sc);
+    });
+    outMime = 'image/jpeg'; outQ = 0.9;
+  }
+  URL.revokeObjectURL(first.url);
+  const blob = await new Promise((r) => cv.toBlob(r, outMime, outQ));
+  if (!blob) throw new Error('canvas export failed');
+  return { blob, mime: outMime };
+}
+async function loadFFmpegEngine() {
+  if (window.__ffReady) return window.__ffReady;
+  window.__ffReady = (async () => {
+    const mod = await import('./vendor/ffmpeg/esm/index.js');
+    const ff = new mod.FFmpeg();
+    ff.on('progress', (e) => { if (window.__ffProgress) { try { window.__ffProgress(e.progress); } catch {} } });
+    const base = new URL('./vendor/ffmpeg/', window.location.href).href;
+    await ff.load({ classWorkerURL: base + 'esm/worker.js', coreURL: base + 'core/ffmpeg-core.js', wasmURL: base + 'core/ffmpeg-core.wasm' });
+    return ff;
+  })();
+  return window.__ffReady;
+}
+async function runFfmpegTool(tool, files, onProgress) {
+  const total = files.reduce((s, f) => s + f.size, 0);
+  if (total > 200 * 1024 * 1024) throw new Error(t('fileTooBig'));
+  const ff = await loadFFmpegEngine();
+  const names = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const ext = ((f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin');
+    const name = 'in' + i + '.' + ext;
+    names.push(name);
+    await ff.writeFile(name, new Uint8Array(await f.arrayBuffer()));
+  }
+  const firstExt = '.' + names[0].split('.').pop();
+  const mimeFor = { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.mp4': 'video/mp4' };
+  const val = (id) => { const el = document.getElementById(id); return el ? el.value : undefined; };
+  const opts = {
+    start: val('mStart'), dur: val('mDur'), at: val('mAt'), speed: val('mSpeed'),
+    width: val('mWidth'), factor: val('mFactor'), effect: val('mEffect'), format: val('mFmt'),
+    ext: firstExt, mime: mimeFor[firstExt] || 'application/octet-stream',
+  };
+  const spec = window.ONNO_MEDIA.buildFfmpeg(tool.op, names, opts);
+  if (!spec) throw new Error('unsupported op');
+  if (spec.preFiles) for (const [name, content] of Object.entries(spec.preFiles)) await ff.writeFile(name, new TextEncoder().encode(content));
+  window.__ffProgress = onProgress;
+  let code;
+  try { code = await ff.exec(spec.args); } finally { window.__ffProgress = null; }
+  if (code !== 0) throw new Error('ffmpeg exit ' + code);
+  const data = await ff.readFile(spec.out);
+  for (const n of names) { try { await ff.deleteFile(n); } catch {} }
+  try { await ff.deleteFile(spec.out); } catch {}
+  if (spec.preFiles) for (const name of Object.keys(spec.preFiles)) { try { await ff.deleteFile(name); } catch {} }
+  return { blob: new Blob([data], { type: spec.outMime }), mime: spec.outMime, outName: spec.out };
+}
+function wireMediaTool(tool) {
+  let files = [];
+  let outBlob = null, outName = 'output.bin', outMime = '';
+  const pick = document.getElementById('mPick');
+  const input = document.getElementById('mFile');
+  const chip = document.getElementById('mFileChip');
+  const msg = document.getElementById('mMsg');
+  const runBtn = document.getElementById('mRun');
+  if (pick && input) {
+    pick.onclick = () => input.click();
+    input.onchange = () => {
+      files = Array.from(input.files || []);
+      if (chip) {
+        chip.style.display = files.length ? '' : 'none';
+        chip.textContent = files.map((f) => '📎 ' + f.name + ' (' + Math.max(1, Math.round(f.size / 1024)) + ' KB)').join('  ');
+      }
+    };
+  }
+  const cancelBtn = document.getElementById('mCancel');
+  if (cancelBtn) cancelBtn.onclick = async () => {
+    try { const ff = await window.__ffReady; if (ff) ff.terminate(); } catch {}
+    window.__ffReady = null;
+    if (msg) formMsg(msg, t('mediaCancelled'));
+    if (runBtn) { runBtn.disabled = false; runBtn.textContent = '▶ ' + t('procBtn'); }
+    cancelBtn.hidden = true;
+    const pw = document.getElementById('mProgWrap'); if (pw) pw.hidden = true;
+  };
+  if (runBtn) runBtn.onclick = async () => {
+    if (!files.length) { if (msg) formMsg(msg, t('chooseFile')); return; }
+    runBtn.disabled = true;
+    runBtn.textContent = '⏳ ' + (tool.engine === 'ffmpeg' ? t('mediaLoad') : t('toolWorking'));
+    if (msg) msg.textContent = '';
+    const pw = document.getElementById('mProgWrap');
+    const bar = document.getElementById('mProg');
+    try {
+      let result;
+      if (tool.engine === 'canvas') {
+        result = await runCanvasTool(tool, files);
+        outName = 'onno-' + tool.id + '.' + (result.mime.split('/')[1] || 'png').replace('jpeg', 'jpg');
+      } else {
+        if (pw) pw.hidden = false;
+        if (cancelBtn) cancelBtn.hidden = false;
+        result = await runFfmpegTool(tool, files, (p) => { if (bar) bar.style.width = Math.round(Math.max(0, Math.min(1, p)) * 100) + '%'; });
+        outName = 'onno-' + tool.id + '-' + result.outName;
+      }
+      outBlob = result.blob; outMime = result.mime;
+      const wrap = document.getElementById('mOut');
+      const prev = document.getElementById('mPreview');
+      const meta = document.getElementById('mOutMeta');
+      if (wrap && prev) {
+        wrap.hidden = false;
+        const url = URL.createObjectURL(outBlob);
+        prev.innerHTML = outMime.startsWith('image/')
+          ? `<img src="${url}" alt="" style="max-width:100%;max-height:300px;border-radius:10px">`
+          : outMime.startsWith('video/')
+            ? `<video src="${url}" controls playsinline style="max-width:100%;max-height:300px;border-radius:10px"></video>`
+            : `<audio src="${url}" controls style="width:100%"></audio>`;
+        if (meta) meta.textContent = Math.max(1, Math.round(outBlob.size / 1024)) + ' KB';
+      }
+      const saveBtn = document.getElementById('mSave');
+      const note = document.getElementById('mSaveNote');
+      const canSave = outMime.startsWith('image/') || outMime.startsWith('audio/');
+      if (saveBtn) saveBtn.style.display = canSave ? '' : 'none';
+      if (note) note.textContent = canSave ? '' : t('downloadOnlyNote');
+      if (msg) formMsg(msg, '✅ ' + t('mediaDone'), true);
+    } catch (e) {
+      if (msg) formMsg(msg, t('mediaFailed') + ' (' + String(e && e.message || e).slice(0, 120) + ')');
+    }
+    runBtn.disabled = false;
+    runBtn.textContent = '▶ ' + t('procBtn');
+    if (cancelBtn) cancelBtn.hidden = true;
+    if (pw) pw.hidden = true;
+  };
+  const dl = document.getElementById('mDl');
+  if (dl) dl.onclick = () => {
+    if (!outBlob) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(outBlob);
+    a.download = outName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  const save = document.getElementById('mSave');
+  if (save) save.onclick = async () => {
+    if (!outBlob) return;
+    save.disabled = true;
+    try {
+      await uploadUserFile(new File([outBlob], outName, { type: outMime }));
+      if (msg) formMsg(msg, '💾 ' + t('mediaSaved'), true);
+    } catch { if (msg) formMsg(msg, t('mediaFailed')); }
+    save.disabled = false;
+  };
+}
 function openToolSheet(id) {
   const tool = findTool(id);
   if (!tool) return;
@@ -3102,6 +3385,8 @@ function openToolSheet(id) {
           <button class="btn" id="toolDownload" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('downloadBtn')}</button>
         </div>
       </div>`;
+  } else if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg') && tool.status === 'active') {
+    body = mediaToolBody(tool);
   } else {
     body = `<div class="state" style="padding:14px"><h3>⏳ ${t('toolPending')}</h3><p>${esc(toolBlocker(tool))}</p></div>`;
   }
@@ -3121,6 +3406,7 @@ function openToolSheet(id) {
   ov.addEventListener('click', (e) => { if (e.target === ov) closeToolSheet(); });
   document.getElementById('toolClose').onclick = () => closeToolSheet();
   document.getElementById('toolFav').onclick = (e) => { const on = toolToggleFav(id); e.currentTarget.textContent = on ? '⭐' : '☆'; haptic('select'); };
+  if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg') && tool.status === 'active') wireMediaTool(tool);
   const openBtn = document.getElementById('toolOpen');
   if (openBtn) openBtn.onclick = () => {
     closeToolSheet();
