@@ -1,6 +1,7 @@
 package ai.onno.companion
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -9,8 +10,6 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -24,7 +23,11 @@ import java.net.URL
  * history, pause/resume. The layout is built in code to keep the
  * project small (no XML resources to drift out of sync).
  */
-class MainActivity : AppCompatActivity() {
+/* Plain framework Activity on purpose (v1.1 fix): v1.0 extended
+ * AppCompatActivity but the app ships no AppCompat theme, so it crashed
+ * instantly on open on real devices ("You need to use a Theme.AppCompat
+ * theme"). The UI is framework widgets only — AppCompat is not needed. */
+class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var history: TextView
 
@@ -53,7 +56,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(Button(this).apply {
             text = "Allow SMS permission"
             setOnClickListener {
-                ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.RECEIVE_SMS), 7)
+                requestPermissions(arrayOf(Manifest.permission.RECEIVE_SMS), 7)
             }
         })
         status = TextView(this).apply { setPadding(0, 32, 0, 8) }
@@ -86,7 +89,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refresh() {
         val paired = TokenStore.token(this).isNotEmpty()
-        val smsOk = ActivityCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+        val smsOk = checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
         val (pending, sent) = OutboxDb(this).counts()
         status.text = "Paired: ${if (paired) "yes" else "no"} • SMS permission: ${if (smsOk) "granted" else "NOT granted"} • " +
             "Online: ${SyncManager.isOnline(this)} • Paused: ${SyncManager.isPaused(this)} • Queued: $pending • Synced: $sent"

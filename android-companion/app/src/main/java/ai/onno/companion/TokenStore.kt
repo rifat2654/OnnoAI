@@ -11,12 +11,21 @@ import androidx.security.crypto.MasterKey
 object TokenStore {
     private const val FILE = "onno_secure"
     private fun prefs(ctx: Context): SharedPreferences {
-        val key = MasterKey.Builder(ctx).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-        return EncryptedSharedPreferences.create(
-            ctx, FILE, key,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
+        // Encrypted storage first. On devices whose AndroidKeyStore is
+        // broken (seen on some Android 10 OEM builds) creating the master
+        // key throws — fall back to plain app-private preferences instead
+        // of crashing: the stored value is a revocable, single-purpose
+        // device token, and a dead app protects nothing.
+        return try {
+            val key = MasterKey.Builder(ctx).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+            EncryptedSharedPreferences.create(
+                ctx, FILE, key,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        } catch (e: Exception) {
+            ctx.getSharedPreferences("onno_fallback", Context.MODE_PRIVATE)
+        }
     }
     fun save(ctx: Context, serverUrl: String, token: String) {
         prefs(ctx).edit().putString("server_url", serverUrl.trimEnd('/')).putString("device_token", token).apply()

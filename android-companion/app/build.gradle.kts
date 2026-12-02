@@ -10,8 +10,8 @@ android {
         applicationId = "ai.onno.companion"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
     buildTypes {
         release { isMinifyEnabled = false }
@@ -24,7 +24,8 @@ android {
 }
 
 dependencies {
-    implementation("androidx.appcompat:appcompat:1.7.0")
+    // No AppCompat: MainActivity is a plain framework Activity (v1.1 fix).
+    implementation("androidx.annotation:annotation:1.6.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
