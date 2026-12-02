@@ -256,13 +256,40 @@ export type StudioCompleteFn = (systemPrompt: string, message: string) => Promis
 export interface MultiStageProgress { stage: 'planning' | 'generating'; plan?: ProjectPlan; doneFiles: string[]; pendingFiles: string[] }
 export interface MultiStageResult { files: StudioFile[]; summary: string; plan: ProjectPlan; missing: string[]; batchesRun: number }
 
+/** Map a generation failure to an honest, user-actionable message.
+ * The generic string remains ONLY for truly unknown failures; known
+ * causes (provider capacity, quota, the project limit, a server-side
+ * configuration problem) are named so the user — and the owner — can
+ * tell what actually happened instead of guessing. */
+export function studioGenerationErrorMessage(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e ?? '');
+  if (msg.includes('at most')) return msg; // e.g. the Studio project limit — user-actionable, show verbatim
+  const kind = (e as { kind?: string } | null)?.kind;
+  if (kind === 'temporary_capacity' || kind === 'provider_error' || kind === 'network_or_unknown') {
+    return 'The AI service is temporarily unavailable (provider capacity). Your description is still in the form — please try again in a few minutes.';
+  }
+  if (kind === 'quota_or_rate_limit') return 'The AI usage quota is exhausted right now. Please try again later.';
+  if (kind === 'not_configured' || kind === 'key_problem' || kind === 'model_unavailable') {
+    return 'The AI service is not configured correctly on the server. Please tell the owner.';
+  }
+  return 'Generation failed just now. Please try again.';
+}
+
 export async function runMultiStageGeneration(
   complete: StudioCompleteFn,
   prompt: string,
   opts: { projectType?: string; onProgress?: (p: MultiStageProgress) => void } = {},
 ): Promise<MultiStageResult | null> {
   const typeLine = opts.projectType ? `\nProject type requested by the user: ${opts.projectType}` : '';
-  const planText = await complete(PLANNER_SYSTEM_PROMPT, prompt + typeLine);
+  let planText: string;
+  try {
+    planText = await complete(PLANNER_SYSTEM_PROMPT, prompt + typeLine);
+  } catch {
+    // A provider failure at the planning stage must not kill the whole
+    // job: returning null engages the caller's single-generation
+    // fallback, which gets its own chance (and its own honest error).
+    return null;
+  }
   const plan = parseProjectPlan(planText);
   if (!plan) return null;
   const batches = planBatches(plan);
@@ -277,8 +304,15 @@ export async function runMultiStageGeneration(
       `The user's COMPLETE original description follows — build to all of it:\n${prompt}${typeLine}\n\n` +
       (doneSoFar.length ? `Already generated (do not repeat these): ${doneSoFar.join(', ')}\n` : '') +
       `Generate ONLY these files now, completely and functionally: ${batch.join(', ')}`;
-    let files = parseFileBatch(await complete(STUDIO_PRO_SYSTEM_PROMPT, message));
-    if (!files) files = parseFileBatch(await complete(STUDIO_PRO_SYSTEM_PROMPT, message)); // one retry per batch
+    // One retry per batch. A provider THROW counts as a failed attempt,
+    // exactly like an unparseable reply — one bad call must not discard
+    // every file the other batches already produced.
+    const tryBatch = async (): Promise<StudioFile[] | null> => {
+      try { return parseFileBatch(await complete(STUDIO_PRO_SYSTEM_PROMPT, message)); }
+      catch { return null; }
+    };
+    let files = await tryBatch();
+    if (!files) files = await tryBatch();
     batchesRun++;
     if (files) for (const f of files) if (batch.includes(f.path)) byPath.set(f.path, f);
     opts.onProgress?.({ stage: 'generating', plan, doneFiles: [...byPath.keys()], pendingFiles: planned.filter((p) => !byPath.has(p)) });

@@ -58,7 +58,7 @@ import {
 } from './auth.js';
 import { getAccountSummary, saveSettings, type UserSettings } from './accountInfo.js';
 import { redeemSsoToken } from './sso.js';
-import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject, STUDIO_MAX_PROMPT_CHARS, STUDIO_MULTI_STAGE_THRESHOLD, runMultiStageGeneration } from './studioPro.js';
+import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject, STUDIO_MAX_PROMPT_CHARS, STUDIO_MULTI_STAGE_THRESHOLD, runMultiStageGeneration, studioGenerationErrorMessage } from './studioPro.js';
 import { publishNative, stopDeployment, listDeployments, recordExternalDeployment, resolveHosted, externalProvidersStatus } from './hosting.js';
 import { listHostingPlans, getHostingPlan, updateHostingPlan, getSubscription, effectivePlan, getWallet, updateWalletSettings, walletApply, walletHistory, usageSummary, createInvoice, listInvoices, validateCoupon } from './billing.js';
 import { paymentsStatus, buildInitParams, createTransaction, handleIpn, markCallback, listTransactions } from './payments.js';
@@ -2093,7 +2093,8 @@ export function createApp(db: Db) {
       return res.status(201).json({ project: { ...project, html: undefined }, model: r.model });
     } catch (e: any) {
       if (e?.message?.includes('at most')) return res.status(400).json({ error: e.message });
-      return res.status(502).json({ error: 'Generation failed just now. Please try again.' });
+      console.error('[studio] generate failed', e);
+      return res.status(502).json({ error: studioGenerationErrorMessage(e) });
     }
   });
   app.get('/api/studio/projects/:id', (req, res) => {
@@ -2157,7 +2158,18 @@ export function createApp(db: Db) {
           if (!saved.ok) { job.status = 'failed'; job.error = saved.error ?? 'Could not save the project.'; return; }
           recordDirect(db, { userId: u.id, taskType: 'automation', status: 'ok', provider: 'multi', model: 'multi-stage', promptTokens: null, completionTokens: null, routingReason: 'studio_generate_pro_multi' });
           job.status = 'done'; job.projectId = project.id; job.summary = summary; job.missing = missing; job.doneFiles = files.map((f) => f.path); job.pendingFiles = missing;
-        } catch { job.status = 'failed'; job.error = 'Generation failed just now. Please try again.'; }
+        } catch (e) {
+          // NEVER swallow the cause again: log it, persist an error row
+          // (with the provider's per-model attempts) so the failure is
+          // diagnosable afterwards, and show the user the real reason.
+          console.error('[studio] multi-stage generation job failed', job.id, e);
+          try {
+            const ae = e as { provider?: string; attempts?: Array<{ model: string; status: number | string; latencyMs?: number }> };
+            recordDirect(db, { userId: u.id, taskType: 'automation', status: 'error', provider: ae?.provider ?? 'gemini', model: null, promptTokens: null, completionTokens: null, routingReason: 'studio_generate_pro_multi_error',
+              attempts: Array.isArray(ae?.attempts) ? ae.attempts.map((a) => ({ provider: ae?.provider ?? 'gemini', model: a.model, httpStatus: typeof a.status === 'number' ? a.status : null, errorKind: typeof a.status === 'string' ? a.status : null, latencyMs: a.latencyMs ?? null })) : undefined });
+          } catch { /* diagnostics must never mask the real failure */ }
+          job.status = 'failed'; job.error = studioGenerationErrorMessage(e);
+        }
       })();
       return res.status(202).json({ mode: 'multi', jobId: job.id });
     }
@@ -2173,7 +2185,8 @@ export function createApp(db: Db) {
       return res.status(201).json({ mode: 'single', project: { ...project, html: undefined }, files: parsed.files.map((f) => f.path), summary: parsed.summary, model: r.model });
     } catch (e: any) {
       if (e?.message?.includes('at most')) return res.status(400).json({ error: e.message });
-      return res.status(502).json({ error: 'Generation failed just now. Please try again.' });
+      console.error('[studio] generate-pro failed', e);
+      return res.status(502).json({ error: studioGenerationErrorMessage(e) });
     }
   });
 

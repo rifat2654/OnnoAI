@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { runMultiStageGeneration, parseProjectPlan, planBatches, parseFileBatch, zipStore, STUDIO_MAX_PROMPT_CHARS } from '../studioPro.js';
+import { runMultiStageGeneration, parseProjectPlan, planBatches, parseFileBatch, zipStore, STUDIO_MAX_PROMPT_CHARS, studioGenerationErrorMessage } from '../studioPro.js';
 
 process.env.ALLOW_DEV_AUTH = 'true';
 process.env.ADMIN_SECRET = ['test', 'admin', 'secret'].join('-');
@@ -197,5 +197,79 @@ describe('Studio navigation regression — the button must never die silently', 
     const routes = appJs.split("id === 'studio'").length - 1;
     expect(routes).toBe(2); // section cards + global search results
     expect(appJs).toContain('studioView(); }');
+  });
+});
+
+/* Prepared fix (branch fix/studio-generation-resilience): one failed AI
+ * call must not kill a whole multi-stage generation, and a failed job
+ * must say WHY and leave a diagnosable record. On 2026-12-02 a real
+ * 3,599-char generation died with the generic message because the
+ * planner/batch calls were unguarded and the job catch swallowed the
+ * provider error entirely. */
+describe('multi-stage resilience — a provider throw is a failed attempt, not a dead job', () => {
+  it('a planner throw returns null (fallback engages) instead of rejecting', async () => {
+    const complete = async () => { throw new Error('provider down'); };
+    await expect(runMultiStageGeneration(complete, 'build me a shop')).resolves.toBeNull();
+  });
+
+  it('a batch that throws twice lands in missing; other batches still deliver', async () => {
+    const plan = { summary: 'S', files: [ { path: 'index.html', purpose: '' }, { path: 'a.js', purpose: '' }, { path: 'b.css', purpose: '' } ], features: [] };
+    const complete = async (sys: string, msg: string) => {
+      if (sys.includes('planning stage')) return JSON.stringify(plan);
+      if (msg.includes('a.js')) throw new Error('503 overloaded');
+      return JSON.stringify({ files: [{ path: 'index.html', content: '<html></html>' }], summary: '' });
+    };
+    const r = await runMultiStageGeneration(complete, 'a small site');
+    expect(r).not.toBeNull();
+    expect(r!.files.map((f) => f.path)).toEqual(['index.html']);
+    expect(r!.missing.sort()).toEqual(['a.js', 'b.css']);
+  });
+
+  it('error messages name the real cause; the generic string is the last resort', () => {
+    expect(studioGenerationErrorMessage(new Error('You can have at most 20 Studio projects.'))).toContain('at most 20');
+    expect(studioGenerationErrorMessage(Object.assign(new Error('x'), { kind: 'temporary_capacity' }))).toContain('temporarily unavailable');
+    expect(studioGenerationErrorMessage(Object.assign(new Error('x'), { kind: 'quota_or_rate_limit' }))).toContain('quota');
+    expect(studioGenerationErrorMessage(Object.assign(new Error('x'), { kind: 'key_problem' }))).toContain('not configured correctly');
+    expect(studioGenerationErrorMessage(new Error('mystery'))).toBe('Generation failed just now. Please try again.');
+  });
+});
+
+describe('failed generation jobs — honest error + a persisted record (HTTP)', () => {
+  let app: any;
+  let db: any;
+  let uid = 0;
+  beforeAll(async () => {
+    const { openDb } = await import('../db.js');
+    db = openDb(':memory:');
+    const mod = await import('../app.js');
+    app = mod.createApp(db);
+    const { setChatProvider, GeminiError } = await import('../chatProvider.js');
+    setChatProvider({ name: 'stub-503', isConfigured: () => true, complete: async () => { throw new GeminiError(503, 'model overloaded'); } });
+    const r = await request(app).post('/api/auth/telegram').send({ devUser: { id: 995010, first_name: 'F' } });
+    uid = r.body.user.id;
+  });
+  afterAll(async () => {
+    const { setChatProvider, geminiProvider } = await import('../chatProvider.js');
+    setChatProvider(geminiProvider);
+  });
+
+  it('a provider 503 ends the job FAILED with the real reason — and an ai_usage error row exists', async () => {
+    const res = await request(app).post('/api/studio/generate-pro').send({ devUser: { id: uid, first_name: 'F' }, prompt: longBrief(), name: 'Resilience Probe', kind: 'website' });
+    expect(res.status).toBe(202);
+    let job: any = null;
+    for (let i = 0; i < 40; i++) {
+      const jr = await request(app).get('/api/studio/generate-pro/jobs/' + res.body.jobId).send({ devUser: { id: uid, first_name: 'F' } });
+      expect(jr.status).toBe(200);
+      job = jr.body.job;
+      if (job.status === 'failed' || job.status === 'done') break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    expect(job.status).toBe('failed');
+    expect(job.error).toContain('temporarily unavailable');
+    expect(job.error).not.toBe('Generation failed just now. Please try again.');
+    // Fresh in-memory DB for this describe: any error row is this job's.
+    const rows = db.prepare("SELECT status, routing_reason FROM ai_usage WHERE status = 'error'").all() as any[];
+    expect(rows.length).toBeGreaterThanOrEqual(1);
+    expect(rows[0].routing_reason).toBe('studio_generate_pro_multi_error');
   });
 });
