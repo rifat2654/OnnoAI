@@ -1,31 +1,34 @@
 import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { config, isOwner } from './config.js';
 import { SECTIONS, getSection } from './sections.js';
-import { registerUser, getUser, countUsers, countPublished, countPublishedAgents, getSystemAgent, ensureActiveConversation, listConversationMessages, type Db } from './db.js';
+import { registerUser, getUser, countUsers, countPublished, countPublishedAgents, getSystemAgent, ensureActiveConversation, listConversationMessages, getToolPrefs, setToolFavorite, markToolUsed, type Db } from './db.js';
 import { getAccountSummary, getSettings } from './accountInfo.js';
 import { engineComplete } from './ai/engine.js';
-import { admit, finalize, getStoredPair } from './usage.js';
+import { admit, finalize, getStoredPair, recordDirect, getAiLimits, countQuotaUsed } from './usage.js';
+import { getToolPreset } from './toolPresets.js';
+import { loadToolCatalog, getCatalogTool, catName, catDesc, catBlocker, type CatalogTool } from './toolCatalog.js';
+import { extractText, documentTurnText } from './files.js';
 import { recordReferral } from './referrals.js';
 import { mintSsoToken } from './sso.js';
 import { getAccountByUserId } from './auth.js';
 import { importTelegramPhoto } from './telegramPhoto.js';
 
 export const BTN = {
-  agents: '🤖 Onno Agents', flow: '⚡ Onno Flow', studio: '🛠️ Onno Studio',
+  agents: '🤖 Onno Agents', flow: '⚡ Onno Flow', tools: '🧰 AI Tools',
   market: '🛒 Onno Market', books: '📚 Onno Books', academy: '🎓 Onno Academy',
   account: '👤 My Account', about: 'ℹ️ About Onno AI', help: '❓ Help',
   website: '🌐 Open Onno AI Website',
 } as const;
 
 const LABEL_TO_SECTION: Record<string, string> = {
-  [BTN.agents]: 'agents', [BTN.flow]: 'flow', [BTN.studio]: 'studio',
+  [BTN.agents]: 'agents', [BTN.flow]: 'flow',
   [BTN.market]: 'market', [BTN.books]: 'books', [BTN.academy]: 'academy',
 };
 
 export function mainKeyboard(): Keyboard {
   const kb = new Keyboard()
     .text(BTN.agents).text(BTN.flow).row()
-    .text(BTN.studio).text(BTN.market).row()
+    .text(BTN.tools).text(BTN.market).row()
     .text(BTN.books).text(BTN.academy).row()
     .text(BTN.account).text(BTN.about).row()
     .text(BTN.help).text(BTN.website);
@@ -102,19 +105,19 @@ function accountText(db: Db, telegramId: number): string {
   return `👤 <b>My Account</b>\n\nName: ${s.profile.name}\nUsername: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nRole: ${role}\n${emailLine}\nMembership: ${s.membership.tier} (${s.membership.status})${s.membership.expiresAt ? ` — until ${String(s.membership.expiresAt).slice(0, 10)}` : ''}\nPurchases: ${s.purchases.length}\n${refLine}\nMember since: ${s.profile.memberSince}\nStatus: ✅ Registered\n\nFull account settings, purchases and security live in the Mini App — tap 🌐 Open Onno AI App.`;
 }
 
-export const ABOUT_TEXT = `ℹ️ <b>About Onno AI</b>\n\nOnno AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.\n\nAll six sections are live — open the Mini App to explore them.`;
-export const HELP_TEXT = `❓ <b>Help</b>\n\n• Tap any menu button below to explore Onno AI\n• All six sections — Agents, Flow, Studio, Market, Books and Academy — are <b>live</b>\n• 🌐 <b>Open ONNO AI App</b> opens the Mini App\n• 🌐 <b>Open Onno AI Website</b> opens the full website — with a linked email account you are logged in automatically\n• Use /menu anytime to see the main menu\n• Use /account to see your registration\n\nNeed human help? Stay in this chat — support will be announced soon.`;
+export const ABOUT_TEXT = `ℹ️ <b>About Onno AI</b>\n\nOnno AI is an all-in-one AI platform — agents, automation, 100+ AI tools with a website & app builder, digital market, books and academy — in one place, inside Telegram.\n\nEverything is live — tap 🧰 AI Tools here, or open the Mini App to explore.`;
+export const HELP_TEXT = `❓ <b>Help</b>\n\n• Tap any menu button below to explore Onno AI\n• Agents, Flow, Market, Books and Academy are <b>live</b> — and 🧰 <b>AI Tools</b> runs 100+ tools (writing, OCR, translation, the Website & App Builder and more) right in this chat or in the Mini App\n• 🌐 <b>Open ONNO AI App</b> opens the Mini App\n• 🌐 <b>Open Onno AI Website</b> opens the full website — with a linked email account you are logged in automatically\n• Use /menu anytime to see the main menu\n• Use /account to see your registration\n\nNeed human help? Stay in this chat — support will be announced soon.`;
 export function aboutText(lang: BotLang = 'en'): string {
-  if (lang === 'bn') return `ℹ️ <b>Onno AI সম্পর্কে</b>\n\nOnno AI একটি অল-ইন-ওয়ান AI প্ল্যাটফর্ম — এজেন্ট, অটোমেশন, কনটেন্ট স্টুডিও, ডিজিটাল মার্কেট, বই ও একাডেমি — এক জায়গায়, টেলিগ্রামের ভেতরেই।\n\nছয়টি সেকশনই লাইভ — Mini App খুলে ঘুরে দেখুন।`;
+  if (lang === 'bn') return `ℹ️ <b>Onno AI সম্পর্কে</b>\n\nOnno AI একটি অল-ইন-ওয়ান AI প্ল্যাটফর্ম — এজেন্ট, অটোমেশন, ১০০+ AI টুলসসহ ওয়েবসাইট ও অ্যাপ বিল্ডার, ডিজিটাল মার্কেট, বই ও একাডেমি — এক জায়গায়, টেলিগ্রামের ভেতরেই।\n\nসবই লাইভ — এখানে 🧰 AI Tools চাপুন, অথবা Mini App খুলে ঘুরে দেখুন।`;
   return ABOUT_TEXT;
 }
 export function helpText(lang: BotLang = 'en'): string {
-  if (lang === 'bn') return `❓ <b>সাহায্য</b>\n\n• Onno AI ঘুরে দেখতে নিচের যেকোনো মেনু বোতাম চাপুন\n• ছয়টি সেকশনই — Agents, Flow, Studio, Market, Books ও Academy — <b>লাইভ</b>\n• 🌐 <b>Open ONNO AI App</b> Mini App খোলে\n• 🌐 <b>Open Onno AI Website</b> পুরো ওয়েবসাইট খোলে — ইমেইল অ্যাকাউন্ট যুক্ত থাকলে নিজে থেকেই লগ ইন হয়ে যাবে\n• প্রধান মেনু দেখতে যেকোনো সময় /menu ব্যবহার করুন\n• আপনার নিবন্ধন দেখতে /account ব্যবহার করুন\n\nমানুষের সাহায্য দরকার? এই চ্যাটেই থাকুন — শীঘ্রই সাপোর্টের ঘোষণা আসবে।`;
+  if (lang === 'bn') return `❓ <b>সাহায্য</b>\n\n• Onno AI ঘুরে দেখতে নিচের যেকোনো মেনু বোতাম চাপুন\n• Agents, Flow, Market, Books ও Academy <b>লাইভ</b> — আর 🧰 <b>AI Tools</b>-এ ১০০+ টুল (লেখা, OCR, অনুবাদ, ওয়েবসাইট ও অ্যাপ বিল্ডারসহ) এই চ্যাটেই বা Mini App-এ চলে\n• 🌐 <b>Open ONNO AI App</b> Mini App খোলে\n• 🌐 <b>Open Onno AI Website</b> পুরো ওয়েবসাইট খোলে — ইমেইল অ্যাকাউন্ট যুক্ত থাকলে নিজে থেকেই লগ ইন হয়ে যাবে\n• প্রধান মেনু দেখতে যেকোনো সময় /menu ব্যবহার করুন\n• আপনার নিবন্ধন দেখতে /account ব্যবহার করুন\n\nমানুষের সাহায্য দরকার? এই চ্যাটেই থাকুন — শীঘ্রই সাপোর্টের ঘোষণা আসবে।`;
   return HELP_TEXT;
 }
 export function welcomeText(firstName: string, lang: BotLang = 'en'): string {
-  if (lang === 'bn') return `👋 <b>Onno AI</b>-তে স্বাগতম, ${firstName}!\n\nআপনার অল-ইন-ওয়ান AI প্ল্যাটফর্ম — টেলিগ্রামের ভেতরেই।\n\n🤖 Agents  •  ⚡ Flow  •  🛠️ Studio\n🛒 Market  •  📚 Books  •  🎓 Academy\n\nছয়টি সেকশনই <b>লাইভ</b> ✅ — ঘুরে দেখতে নিচে একটি সেকশন বেছে নিন।`;
-  return `👋 Welcome to <b>Onno AI</b>, ${firstName}!\n\nYour all-in-one AI platform — right inside Telegram.\n\n🤖 Agents  •  ⚡ Flow  •  🛠️ Studio\n🛒 Market  •  📚 Books  •  🎓 Academy\n\nAll six sections are <b>live</b> ✅ — choose a section below to explore.`;
+  if (lang === 'bn') return `👋 <b>Onno AI</b>-তে স্বাগতম, ${firstName}!\n\nআপনার অল-ইন-ওয়ান AI প্ল্যাটফর্ম — টেলিগ্রামের ভেতরেই।\n\n🤖 Agents  •  ⚡ Flow  •  🧰 AI Tools\n🛒 Market  •  📚 Books  •  🎓 Academy\n\nসবই <b>লাইভ</b> ✅ — ঘুরে দেখতে নিচে একটি বেছে নিন।`;
+  return `👋 Welcome to <b>Onno AI</b>, ${firstName}!\n\nYour all-in-one AI platform — right inside Telegram.\n\n🤖 Agents  •  ⚡ Flow  •  🧰 AI Tools\n🛒 Market  •  📚 Books  •  🎓 Academy\n\nEverything is <b>live</b> ✅ — choose below to explore.`;
 }
 const MENU_TITLE: Record<BotLang, string> = {
   en: '🏠 <b>Onno AI — Main Menu</b>\nChoose a section:',
@@ -152,6 +155,205 @@ export function createBot(db: Db): Bot {
     if (!ctx.from || !isOwner(ctx.from.id)) return;
     ensure(ctx);
     await ctx.reply(`👑 <b>Owner Panel — Onno AI</b>\n\nRegistered users: <b>${countUsers(db)}</b>\nPublished products: <b>${countPublished(db)}</b>\nBot: @${config.botUsername}\n\n📦 <b>Product management:</b> open your Owner Dashboard${config.webAppUrl ? ` — ${config.webAppUrl.replace(/\/$/, '')}/admin` : ''} and log in with your ADMIN_SECRET to add, edit, publish or remove products.\n\nPayments & selling are NOT activated yet — that comes when you say so.`, { parse_mode: 'HTML' });
+  });
+
+  /* ============ Universal Workspace: 🧰 AI Tools in the bot ============
+   * The bot presents the SAME catalog as the Mini App and website
+   * (toolCatalog.ts loads tools.js — one source of truth). AI-preset
+   * tools run right here in chat (text / photo / voice / document
+   * input); workspace tools route to the Mini App; pending tools state
+   * their real blocker. Favorites + recents sync via user_tool_prefs. */
+  const pendingTool = new Map<number, { toolId: string; at: number }>();
+  const takePendingTool = (telegramId: number): CatalogTool | null => {
+    const p = pendingTool.get(telegramId);
+    if (!p) return null;
+    pendingTool.delete(telegramId);
+    if (Date.now() - p.at > 10 * 60 * 1000) return null;
+    return getCatalogTool(p.toolId);
+  };
+  const toolsHomeText = (lang: BotLang) => lang === 'bn'
+    ? '🧰 <b>AI Tools</b>\n\nএকটি বিভাগ বেছে নিন — যেসব টুল সত্যিই চলে সেগুলো এই চ্যাটেই চলবে।'
+    : '🧰 <b>AI Tools</b>\n\nChoose a category — tools that are live run right here in this chat.';
+  const toolsHomeKb = (userId: number): InlineKeyboard => {
+    const { cats } = loadToolCatalog();
+    const kb = new InlineKeyboard();
+    const prefs = getToolPrefs(db, userId);
+    if (prefs.favorites.length) kb.text(`⭐ ${prefs.favorites.length}`, 'tools:favs').row();
+    cats.forEach((c, i) => {
+      kb.text(`${c.icon} ${c.name.en}`, `tools:cat:${c.id}`);
+      if (i % 2 === 1) kb.row();
+    });
+    return kb;
+  };
+  const sendToolsHome = async (ctx: any) => {
+    const u = ensure(ctx);
+    if (!u) return;
+    const lang = langOf(db, u.telegram_id);
+    await ctx.reply(toolsHomeText(lang), { parse_mode: 'HTML', reply_markup: toolsHomeKb(u.id) });
+  };
+  const toolListKb = (list: CatalogTool[], lang: BotLang, backData: string): InlineKeyboard => {
+    const kb = new InlineKeyboard();
+    for (const tool of list) kb.text(`${tool.icon} ${catName(tool, lang)}${tool.status === 'pending' ? ' ⏳' : ''}`, `tools:open:${tool.id}`).row();
+    kb.text(lang === 'bn' ? '⬅️ বিভাগসমূহ' : '⬅️ Categories', backData);
+    return kb;
+  };
+  const toolDetail = async (ctx: any, tool: CatalogTool) => {
+    const u = ensure(ctx);
+    if (!u) return;
+    const lang = langOf(db, u.telegram_id);
+    const prefs = getToolPrefs(db, u.id);
+    const isFav = prefs.favorites.includes(tool.id);
+    const lines = [
+      `${tool.icon} <b>${catName(tool, lang)}</b>`,
+      catDesc(tool, lang),
+      '',
+      tool.status === 'active'
+        ? (lang === 'bn' ? '✅ <b>চালু</b> — এই টুলটি এখন ব্যবহার করা যায়।' : '✅ <b>Active</b> — this tool works now.')
+        : `⏳ <b>${lang === 'bn' ? 'অপেক্ষমাণ' : 'Pending'}</b> — ${catBlocker(tool, lang)}`,
+    ];
+    const kb = new InlineKeyboard();
+    if (tool.status === 'active' && tool.engine === 'ai') kb.text(lang === 'bn' ? '▶️ এখানে ব্যবহার করুন' : '▶️ Use it here', `tools:use:${tool.id}`).row();
+    if (tool.status === 'active' && tool.engine !== 'ai' && config.webAppUrl) kb.webApp(lang === 'bn' ? '🌐 অ্যাপে খুলুন' : '🌐 Open in the app', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
+    if (tool.status === 'active') kb.text(isFav ? '⭐' : '☆', `tools:fav:${tool.id}`);
+    kb.text(lang === 'bn' ? '⬅️ তালিকা' : '⬅️ List', `tools:cat:${tool.cat}`);
+    try { await ctx.editMessageText(lines.join('\n'), { parse_mode: 'HTML', reply_markup: kb }); }
+    catch { await ctx.reply(lines.join('\n'), { parse_mode: 'HTML', reply_markup: kb }); }
+  };
+  const runBotTool = async (ctx: any, u: any, tool: CatalogTool, input: { text?: string; attachment?: { kind: 'image' | 'audio'; mime: string; dataBase64: string }; docText?: string }) => {
+    const lang = langOf(db, u.telegram_id);
+    const preset = tool.preset ? getToolPreset(tool.preset) : null;
+    if (!preset) { await ctx.reply(lang === 'bn' ? 'এই টুলটি এখানে চালানো যায় না — Mini App-এ খুলুন।' : 'This tool runs in the Mini App — open it there.'); return; }
+    const limits = getAiLimits(db);
+    if (limits.dailyCap > 0 && countQuotaUsed(db, u.id) >= limits.dailyCap) {
+      await ctx.reply(lang === 'bn' ? '⏳ আজকের AI ব্যবহারের সীমা শেষ। আগামীকাল আবার চেষ্টা করুন।' : '⏳ You have reached today\u2019s AI usage limit. Please try again tomorrow.');
+      return;
+    }
+    await ctx.reply(`${tool.icon} ${catName(tool, lang)} — ${lang === 'bn' ? 'চলছে…' : 'working…'}`);
+    const message = input.docText ?? input.text ?? preset.filePrompt;
+    try {
+      const r = await engineComplete(db, {
+        systemPrompt: preset.system + (lang === 'bn' ? '\nRespond in Bengali (বাংলা).' : ''),
+        history: [],
+        message,
+        attachments: input.attachment ? [input.attachment] : undefined,
+      });
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'bot-tool:' + tool.id, attempts: (r.attempts ?? []).map((a) => ({ model: a.model, httpStatus: typeof a.status === 'number' ? a.status : null, latencyMs: a.latencyMs })) });
+      markToolUsed(db, u.id, tool.id);
+      const out = r.text || (lang === 'bn' ? 'কোনো ফলাফল পাওয়া যায়নি।' : 'No result was produced.');
+      for (let i = 0; i < out.length; i += 3800) await ctx.reply(out.slice(i, i + 3800));
+    } catch {
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'error', routingReason: 'bot-tool-error:' + tool.id, attempts: [] });
+      await ctx.reply(lang === 'bn' ? '❌ টুলটি এখন শেষ করতে পারেনি। একটু পরে আবার চেষ্টা করুন।' : '❌ The tool could not finish just now. Please try again in a moment.');
+    }
+  };
+
+  bot.command('tools', sendToolsHome);
+  bot.hears(BTN.tools, sendToolsHome);
+  bot.callbackQuery('tools:cats', async (ctx) => {
+    const u = ensure(ctx);
+    if (!u) return;
+    await ctx.answerCallbackQuery();
+    try { await ctx.editMessageText(toolsHomeText(langOf(db, u.telegram_id)), { parse_mode: 'HTML', reply_markup: toolsHomeKb(u.id) }); }
+    catch { await sendToolsHome(ctx); }
+  });
+  bot.callbackQuery('tools:favs', async (ctx) => {
+    const u = ensure(ctx);
+    if (!u) return;
+    await ctx.answerCallbackQuery();
+    const lang = langOf(db, u.telegram_id);
+    const prefs = getToolPrefs(db, u.id);
+    const list = prefs.favorites.map((id) => getCatalogTool(id)).filter(Boolean) as CatalogTool[];
+    if (!list.length) { await ctx.reply(lang === 'bn' ? 'এখনো কোনো পছন্দের টুল নেই।' : 'No favorite tools yet.'); return; }
+    await ctx.reply(`⭐ <b>${lang === 'bn' ? 'পছন্দের টুল' : 'Favorite tools'}</b>`, { parse_mode: 'HTML', reply_markup: toolListKb(list, lang, 'tools:cats') });
+  });
+  bot.callbackQuery(/^tools:cat:(.+)$/, async (ctx) => {
+    const u = ensure(ctx);
+    if (!u) return;
+    await ctx.answerCallbackQuery();
+    const lang = langOf(db, u.telegram_id);
+    const catId = ctx.match[1];
+    const { cats, tools } = loadToolCatalog();
+    const cat = cats.find((c) => c.id === catId);
+    const list = tools.filter((t) => t.cat === catId);
+    if (!cat || !list.length) return;
+    const title = `${cat.icon} <b>${lang === 'bn' && cat.name.bn ? cat.name.bn : cat.name.en}</b>`;
+    try { await ctx.editMessageText(title, { parse_mode: 'HTML', reply_markup: toolListKb(list, lang, 'tools:cats') }); }
+    catch { await ctx.reply(title, { parse_mode: 'HTML', reply_markup: toolListKb(list, lang, 'tools:cats') }); }
+  });
+  bot.callbackQuery(/^tools:open:(.+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const tool = getCatalogTool(ctx.match[1]);
+    if (tool) await toolDetail(ctx, tool);
+  });
+  bot.callbackQuery(/^tools:fav:(.+)$/, async (ctx) => {
+    const u = ensure(ctx);
+    if (!u) return;
+    const tool = getCatalogTool(ctx.match[1]);
+    if (!tool) return;
+    const prefs = getToolPrefs(db, u.id);
+    const nowFav = !prefs.favorites.includes(tool.id);
+    setToolFavorite(db, u.id, tool.id, nowFav);
+    await ctx.answerCallbackQuery({ text: nowFav ? '⭐' : '☆' });
+    await toolDetail(ctx, tool);
+  });
+  bot.callbackQuery(/^tools:use:(.+)$/, async (ctx) => {
+    const u = ensure(ctx);
+    if (!u || !ctx.from) return;
+    const tool = getCatalogTool(ctx.match[1]);
+    if (!tool || tool.engine !== 'ai') return;
+    await ctx.answerCallbackQuery();
+    pendingTool.set(ctx.from.id, { toolId: tool.id, at: Date.now() });
+    const lang = langOf(db, u.telegram_id);
+    const hint = tool.needsFile === 'image'
+      ? (lang === 'bn' ? 'এবার একটি ছবি পাঠান (চাইলে ক্যাপশনে নির্দেশনা লিখুন), অথবা শুধু লেখা পাঠান।' : 'Now send a photo (add instructions as the caption if you like), or just send text.')
+      : tool.needsFile === 'audio'
+        ? (lang === 'bn' ? 'এবার একটি voice message বা অডিও পাঠান, অথবা লেখা পাঠান।' : 'Now send a voice message or audio, or just send text.')
+        : tool.needsFile === 'document'
+          ? (lang === 'bn' ? 'এবার একটি ডকুমেন্ট (PDF/TXT) পাঠান, অথবা লেখা পাঠান।' : 'Now send a document (PDF/TXT), or just send text.')
+          : (lang === 'bn' ? 'এবার আপনার লেখাটি পাঠান।' : 'Now send your text.');
+    await ctx.reply(`${tool.icon} <b>${catName(tool, lang)}</b>\n\n${hint}\n\n<i>${lang === 'bn' ? 'বাতিল করতে /menu চাপুন।' : 'Tap /menu to cancel.'}</i>`, { parse_mode: 'HTML' });
+  });
+  bot.on('message:photo', async (ctx) => {
+    const u = ensure(ctx);
+    if (!u || !ctx.from) return;
+    const lang = langOf(db, u.telegram_id);
+    const tool = takePendingTool(ctx.from.id);
+    if (!tool) {
+      await ctx.reply(lang === 'bn' ? 'ছবি পেয়েছি 📷 — ছবি নিয়ে AI-এর উত্তর পেতে Mini App-এর চ্যাটে পাঠান, অথবা 🧰 AI Tools থেকে OCR / Image Understanding বেছে তারপর ছবি পাঠান।' : 'Got your photo 📷 — for AI answers about images, send it in the Mini App chat, or pick OCR / Image Understanding in 🧰 AI Tools and then send the photo.', { reply_markup: mainKeyboard() });
+      return;
+    }
+    try {
+      const photo = ctx.message.photo[ctx.message.photo.length - 1];
+      const gf = await ctx.api.getFile(photo.file_id);
+      const resp = await fetch(`https://api.telegram.org/file/bot${config.botToken}/${gf.file_path}`);
+      const buf = Buffer.from(await resp.arrayBuffer());
+      await runBotTool(ctx, u, tool, {
+        text: ctx.message.caption || undefined,
+        attachment: { kind: 'image', mime: 'image/jpeg', dataBase64: buf.toString('base64') },
+      });
+    } catch {
+      await ctx.reply(lang === 'bn' ? '❌ ছবিটা ডাউনলোড করা যায়নি। আবার চেষ্টা করুন।' : '❌ I could not download that photo. Please try again.');
+    }
+  });
+  bot.on('message:document', async (ctx) => {
+    const u = ensure(ctx);
+    if (!u || !ctx.from) return;
+    const lang = langOf(db, u.telegram_id);
+    const tool = takePendingTool(ctx.from.id);
+    if (!tool) return; // no tool selected: stay silent like before
+    try {
+      const doc = ctx.message.document;
+      if ((doc.file_size ?? 0) > 15 * 1024 * 1024) { await ctx.reply(lang === 'bn' ? '❌ ফাইলটি অনেক বড় (সর্বোচ্চ ১৫ MB)।' : '❌ That file is too large (max 15 MB).'); return; }
+      const gf = await ctx.api.getFile(doc.file_id);
+      const resp = await fetch(`https://api.telegram.org/file/bot${config.botToken}/${gf.file_path}`);
+      const buf = Buffer.from(await resp.arrayBuffer());
+      const name = doc.file_name || 'document';
+      const extracted = await extractText(buf, doc.mime_type || '', name);
+      const preset = tool.preset ? getToolPreset(tool.preset) : null;
+      await runBotTool(ctx, u, tool, { docText: documentTurnText(name, extracted, ctx.message.caption || (preset ? preset.filePrompt : '')) });
+    } catch {
+      await ctx.reply(lang === 'bn' ? '❌ ডকুমেন্টটা পড়া যায়নি। আবার চেষ্টা করুন।' : '❌ I could not read that document. Please try again.');
+    }
   });
 
   bot.hears(Object.keys(LABEL_TO_SECTION), async (ctx) => {
@@ -238,6 +440,32 @@ export function createBot(db: Db): Bot {
     const voice = ctx.message?.voice;
     if (!u || !voice) return;
     const lang = langOf(db, u.telegram_id);
+    /* A 🧰 AI Tool waiting for input takes this voice message: audio
+     * tools receive the clip itself; other tools receive its
+     * transcript as their text input. */
+    if (ctx.from) {
+      const tool = takePendingTool(ctx.from.id);
+      if (tool) {
+        try {
+          const file = await ctx.api.getFile(voice.file_id);
+          if (!file.file_path) throw new Error('Telegram returned no file path');
+          const resp = await fetch(`https://api.telegram.org/file/bot${config.botToken}/${file.file_path}`);
+          if (!resp.ok) throw new Error('download failed');
+          const buf = Buffer.from(await resp.arrayBuffer());
+          const att = { kind: 'audio' as const, mime: voice.mime_type || 'audio/ogg', dataBase64: buf.toString('base64') };
+          if (tool.needsFile === 'audio' || tool.preset === 'transcribe') {
+            await runBotTool(ctx, u, tool, { attachment: att });
+          } else {
+            const tp = getToolPreset('transcribe')!;
+            const tr = await engineComplete(db, { systemPrompt: tp.system, history: [], message: tp.filePrompt, attachments: [att] });
+            await runBotTool(ctx, u, tool, { text: tr.text || tp.filePrompt });
+          }
+        } catch {
+          await ctx.reply(lang === 'bn' ? '❌ ভয়েসটা প্রসেস করা যায়নি। আবার চেষ্টা করুন।' : '❌ I could not process that voice message. Please try again.');
+        }
+        return;
+      }
+    }
     const agent = getSystemAgent(db);
     const conversationId = ensureActiveConversation(db, u.id, agent.id);
     const clientMessageId = `tgvoice-${voice.file_unique_id}`.slice(0, 80);
@@ -295,8 +523,13 @@ export function createBot(db: Db): Bot {
   });
 
   bot.on('message:text', async (ctx) => {
-    ensure(ctx);
+    const u = ensure(ctx);
     const lang: BotLang = ctx.from ? langOf(db, ctx.from.id) : 'en';
+    /* A tool chosen from 🧰 AI Tools is waiting for this text. */
+    if (u && ctx.from && ctx.message.text && !ctx.message.text.startsWith('/')) {
+      const tool = takePendingTool(ctx.from.id);
+      if (tool) { await runBotTool(ctx, u, tool, { text: ctx.message.text }); return; }
+    }
     await ctx.reply(lang === 'bn' ? 'নিচের মেনু ব্যবহার করুন 👇 অথবা /menu চাপুন' : 'Use the menu below 👇 or tap /menu', { reply_markup: mainKeyboard() });
   });
   return bot;

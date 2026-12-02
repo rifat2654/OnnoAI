@@ -6,6 +6,7 @@ const tg = (window.Telegram && window.Telegram.WebApp) || null;
 const $app = document.getElementById('app');
 
 const ICONS = {
+  chat: '<svg viewBox="0 0 24 24"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM7 9h10v2H7zm0 4h7v2H7z"/></svg>',
   agents: '<svg viewBox="0 0 24 24"><path d="M12 2a2 2 0 0 1 2 2v1h3a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a4 4 0 0 1 4-4h3V4a2 2 0 0 1 2-2zM8.5 13.5A1.8 1.8 0 1 0 8.5 9.9a1.8 1.8 0 0 0 0 3.6zm7 0a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6zM8 18.5h8a3 3 0 0 0-3-1.6h-2A3 3 0 0 0 8 18.5z"/></svg>',
   flow: '<svg viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11L9.8 22 19 9.8h-6.5z"/></svg>',
   studio: '<svg viewBox="0 0 24 24"><path d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z"/></svg>',
@@ -20,7 +21,17 @@ const ICONS = {
   sun: '<svg viewBox="0 0 24 24"><path d="M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM11 2h2v3h-2zm0 17h2v3h-2zM2 11h3v2H2zm17 0h3v2h-3zM4.2 4.2l1.4-1.4 2.1 2.1-1.4 1.4zm12.1 12.1 1.4-1.4 2.1 2.1-1.4 1.4zm2.1-12.1 1.4 1.4-2.1 2.1-1.4-1.4zM6.3 17.7l1.4 1.4-2.1 2.1-1.4-1.4z"/></svg>',
   moon: '<svg viewBox="0 0 24 24"><path d="M20.6 14.2A8.5 8.5 0 0 1 9.8 3.4a.6.6 0 0 0-.7-.8 10 10 0 1 0 12.3 12.3.6.6 0 0 0-.8-.7z"/></svg>',
 };
-const TILE = { agents: 't-agents', flow: 't-flow', studio: 't-studio', market: 't-market', books: 't-books', academy: 't-academy' };
+const TILE = { agents: 't-agents', flow: 't-flow', studio: 't-studio', market: 't-market', books: 't-books', academy: 't-academy', chat: 't-agents' };
+/* Universal Workspace (spec §2/§3): in NAVIGATION surfaces (home grid,
+ * Explore, search) the Studio card is replaced IN POSITION by the
+ * Onno AI Chat card. sections.ts data is untouched — the bot menu and
+ * website keep their config; the Studio backend, projects and hosting
+ * are fully preserved and live inside Chat as the Website & App
+ * Builder tool. */
+const CHAT_SECTION = { id: 'chat', title: 'Onno AI Chat', emoji: '💬', tagline: 'Chat, 100+ tools & the Website Builder', description: 'Your universal AI workspace.', features: [], status: 'live' };
+function navSections() {
+  return (state.config ? state.config.sections : []).map((s) => (s.id === 'studio' ? CHAT_SECTION : s));
+}
 
 const settings = Object.assign(
   { theme: 'auto', haptics: true, reduceMotion: false },
@@ -128,7 +139,8 @@ function bindCards(root) {
   root.querySelectorAll('[data-section]').forEach((el) => el.addEventListener('click', () => {
     haptic();
     const id = el.dataset.section;
-    if (id === 'market' || id === 'books') openShop(id);
+    if (id === 'chat') { openOnnoChat(); }
+    else if (id === 'market' || id === 'books') openShop(id);
     else if (id === 'agents') openAgents();
     else if (id === 'flow') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; flowView(); }
     else if (id === 'academy') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; academyView(); }
@@ -371,7 +383,7 @@ function resetView(email, note) {
 
 /* ---------- views ---------- */
 function homeView() {
-  const secs = state.config.sections;
+  const secs = navSections();
   const roleChip = state.user
     ? `<span class="chip"><span class="dot"></span>${state.isOwner ? t('ownerAccount') : t('memberChip')}</span>`
     : `<span class="chip"><span class="dot"></span>${t('guestChip')}</span>`;
@@ -398,7 +410,7 @@ function homeView() {
 }
 function exploreView() {
   const q = state.query.trim().toLowerCase();
-  const secs = state.config.sections.filter((s) => { const L = secL(s); return !q || (s.title + ' ' + L.tagline + ' ' + L.description).toLowerCase().includes(q); });
+  const secs = navSections().filter((s) => { const L = secL(s); return !q || (s.title + ' ' + L.tagline + ' ' + L.description).toLowerCase().includes(q); });
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>${t('exploreTitle')}</h2><span>${secs.length} ${t('ofWord')} ${state.config.sections.length}</span></div>
     <label class="search">${ICONS.search}<input id="q" type="search" placeholder="${t('searchSections')}" value="${esc(state.query)}" aria-label="${t('searchSections')}"></label>
@@ -2930,16 +2942,30 @@ async function openHistorySheet(a) {
  * tools display their exact blocker (registry data, never faked). */
 const toolFavIds = () => { try { return JSON.parse(localStorage.getItem('onno-tools-fav') || '[]'); } catch { return []; } };
 const toolRecentIds = () => { try { return JSON.parse(localStorage.getItem('onno-tools-recent') || '[]'); } catch { return []; } };
+/* Favorites + recents SYNC with the account (Stage 3 ecosystem rule):
+ * localStorage is the offline cache; the server (user_tool_prefs) is
+ * the source of truth for a signed-in user, shared with the bot and
+ * the website. Sync is best-effort and never blocks the UI. */
+async function syncToolPrefs() {
+  const r = await apiGet('/api/me/tool-prefs');
+  if (!r.ok || !r.data) return;
+  try {
+    localStorage.setItem('onno-tools-fav', JSON.stringify(r.data.favorites || []));
+    localStorage.setItem('onno-tools-recent', JSON.stringify(r.data.recents || []));
+  } catch {}
+}
 function toolMarkRecent(id) {
   try {
     const r = [id, ...toolRecentIds().filter((x) => x !== id)].slice(0, 12);
     localStorage.setItem('onno-tools-recent', JSON.stringify(r));
   } catch {}
+  apiSend('/api/me/tool-prefs/recent', 'POST', { toolId: id }).catch(() => {});
 }
 function toolToggleFav(id) {
   const f = toolFavIds();
   const next = f.includes(id) ? f.filter((x) => x !== id) : [id, ...f];
   try { localStorage.setItem('onno-tools-fav', JSON.stringify(next)); } catch {}
+  apiSend('/api/me/tool-prefs/favorite', 'POST', { toolId: id, favorite: next.includes(id) }).catch(() => {});
   return next.includes(id);
 }
 const findTool = (id) => (window.ONNO_TOOLS || []).find((x) => x.id === id) || null;
@@ -3343,7 +3369,7 @@ async function loadSearchData() {
 function renderSearch(qRaw) {
   const box = document.getElementById('searchResults');
   const q = (qRaw || '').trim().toLowerCase();
-  const secs = (state.config.sections || []).filter((sec) => !q || (sec.title + ' ' + secL(sec).tagline).toLowerCase().includes(q));
+  const secs = navSections().filter((sec) => !q || (sec.title + ' ' + secL(sec).tagline).toLowerCase().includes(q));
   const agents = searchData ? searchData.agents.filter((a) => !q || (a.name + ' ' + a.category + ' ' + (a.description || '')).toLowerCase().includes(q)) : [];
   const products = searchData ? searchData.products.filter((p) => !q || (p.title + ' ' + (p.description || '') + ' ' + p.category).toLowerCase().includes(q)) : [];
   if (q && !secs.length && !agents.length && !products.length) { box.innerHTML = emptyState(t('gSearchTitle'), t('gSearchEmpty')); return; }
@@ -3417,6 +3443,7 @@ async function init() {
         else { localStorage.removeItem('onno-session'); state.sessionToken = null; }
       } catch { /* stay guest */ }
     }
+    if (state.user) syncToolPrefs(); // account-synced favorites + recents
     // First-entry gate: a verified Telegram user without an Onno AI account
     // creates one first; an unverified account finishes email verification.
     if (state.user && !state.account) return registerView();

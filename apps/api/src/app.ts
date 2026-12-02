@@ -23,7 +23,8 @@ import {
   type Db, type Product, type Agent,
 } from './db.js';
 import { aiConfigured, geminiKeyCount, discoverModels, getGeminiKeys, generateImage, GeminiError, type Attempt, type ChatAttachment } from './chatProvider.js';
-import { createFile, getFile, listFiles, deleteFileRecord, getConfigValue, setConfigValue } from './db.js';
+import { createFile, getFile, listFiles, deleteFileRecord, getConfigValue, setConfigValue, getToolPrefs, setToolFavorite, markToolUsed } from './db.js';
+import { loadToolCatalog, getCatalogTool, toolIdForPreset } from './toolCatalog.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
@@ -1673,11 +1674,50 @@ export function createApp(db: Db) {
         history: [], message: attached?.modelMessage ?? input, attachments: attached?.attachments,
       });
       recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'tool:' + toolId, attempts: (r.attempts ?? []).map((a) => ({ model: a.model, httpStatus: typeof a.status === 'number' ? a.status : null, latencyMs: a.latencyMs })) });
+      const catalogId = toolIdForPreset(toolId);
+      if (catalogId) markToolUsed(db, u.id, catalogId);
       return res.json({ text: r.text, model: r.model });
     } catch (e) {
       recordDirect(db, { userId: u.id, taskType: 'chat', status: 'error', routingReason: 'tool_error:' + toolId });
       return res.status(502).json({ error: 'The tool could not finish just now. Please try again.' });
     }
+  });
+
+  /* Ecosystem (Stage 3): the SAME catalog is public for the website.
+   * Served from the single registry (toolCatalog.ts ← tools.js) so the
+   * bot, Mini App and website can never drift apart. */
+  app.get('/api/tool-catalog', (req, res) => {
+    const { cats, tools } = loadToolCatalog();
+    return res.json({
+      categories: cats,
+      tools: tools.map((t) => ({
+        id: t.id, icon: t.icon, cat: t.cat, engine: t.engine, status: t.status,
+        needsFile: t.needsFile ?? null, name: t.name, desc: t.desc, blocker: t.blocker ?? null,
+      })),
+    });
+  });
+
+  /* Synced favorites + recents for the signed-in account. */
+  app.get('/api/me/tool-prefs', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json(getToolPrefs(db, u.id));
+  });
+  app.post('/api/me/tool-prefs/favorite', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const toolId = String(req.body?.toolId ?? '');
+    if (!getCatalogTool(toolId)) return res.status(404).json({ error: 'Unknown tool.' });
+    setToolFavorite(db, u.id, toolId, !!req.body?.favorite);
+    return res.json(getToolPrefs(db, u.id));
+  });
+  app.post('/api/me/tool-prefs/recent', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const toolId = String(req.body?.toolId ?? '');
+    if (!getCatalogTool(toolId)) return res.status(404).json({ error: 'Unknown tool.' });
+    markToolUsed(db, u.id, toolId);
+    return res.json(getToolPrefs(db, u.id));
   });
 
   /* ================= Phase 6: Team, analytics, evals ================= */

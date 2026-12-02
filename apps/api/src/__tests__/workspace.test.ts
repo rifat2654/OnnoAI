@@ -123,6 +123,57 @@ describe('POST /api/chat/tools/run', () => {
   });
 });
 
+describe('Stage 3 ecosystem unification', () => {
+  it('GET /api/tool-catalog serves the same registry the Mini App ships', async () => {
+    const r = await request(app).get('/api/tool-catalog');
+    expect(r.status).toBe(200);
+    expect(r.body.categories.length).toBe(9);
+    expect(r.body.tools.length).toBeGreaterThan(80);
+    const t2i = r.body.tools.find((x: any) => x.id === 'text2img');
+    expect(t2i.status).toBe('pending'); // image billing — never faked
+    expect(t2i.blocker.en).toContain('billing');
+    const builder = r.body.tools.find((x: any) => x.id === 'builder');
+    expect(builder.status).toBe('active');
+  });
+  it('tool prefs sync per account: favorite + recent round-trip, isolated per user', async () => {
+    const anon = await request(app).get('/api/me/tool-prefs');
+    expect(anon.status).toBe(401);
+    const fav = await request(app).post('/api/me/tool-prefs/favorite').set(authA).send({ toolId: 'ocr', favorite: true });
+    expect(fav.status).toBe(200);
+    expect(fav.body.favorites).toContain('ocr');
+    const rec = await request(app).post('/api/me/tool-prefs/recent').set(authA).send({ toolId: 'email' });
+    expect(rec.body.recents[0]).toBe('email');
+    const mine = await request(app).get('/api/me/tool-prefs').set(authA);
+    expect(mine.body.favorites).toContain('ocr');
+    const other = await request(app).get('/api/me/tool-prefs').set(authB);
+    expect(other.body.favorites).not.toContain('ocr');
+    const badTool = await request(app).post('/api/me/tool-prefs/favorite').set(authA).send({ toolId: 'nope', favorite: true });
+    expect(badTool.status).toBe(404);
+    const unfav = await request(app).post('/api/me/tool-prefs/favorite').set(authA).send({ toolId: 'ocr', favorite: false });
+    expect(unfav.body.favorites).not.toContain('ocr');
+  });
+  it('the server catalog loader reads the same tools.js file (no drift possible)', async () => {
+    const { loadToolCatalog } = await import('../toolCatalog.js');
+    const { tools } = loadToolCatalog();
+    expect(tools.length).toBeGreaterThan(80);
+    expect(tools.find((t) => t.id === 'builder')?.view).toBe('studio');
+  });
+  it('bot + website present the unified navigation', () => {
+    const botSrc = readFileSync(new URL('../bot.ts', import.meta.url), 'utf8');
+    expect(botSrc).toContain("tools: '🧰 AI Tools'");
+    expect(botSrc).toContain("bot.callbackQuery(/^tools:cat:");
+    expect(botSrc).toContain('loadToolCatalog');
+    const site = readFileSync(new URL('../../public/site/index.html', import.meta.url), 'utf8');
+    expect(site).toContain('id="toolsGrid"');
+    expect(site).toContain("fetch('/api/tool-catalog')");
+    expect(site).toContain('Onno AI Chat');
+    expect(site).not.toContain('>Onno Studio</a>');
+    const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+    expect(appJs).toContain('function navSections()');
+    expect(appJs).toContain("syncToolPrefs");
+  });
+});
+
 describe('client tool registry honesty invariants', () => {
   const src = readFileSync(new URL('../../public/miniapp/tools.js', import.meta.url), 'utf8');
   const fakeWindow: any = {};
@@ -162,6 +213,6 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=28');
+    expect(html).toContain('app.js?v=29');
   });
 });

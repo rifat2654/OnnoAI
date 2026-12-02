@@ -22,12 +22,23 @@ describe('ONNO AI foundation', () => {
   it('bot keyboard labels match the section config exactly (button routing stays intact)', () => {
     // The bot routes presses by matching BTN text, and LABEL_TO_SECTION derives
     // from BTN — so BTN must equal "<emoji> <title>" from the shared config.
+    // Universal Workspace exception (owner's ecosystem instruction,
+    // 2026-12-02): the bot keyboard's Studio entry is replaced by
+    // 🧰 AI Tools — Studio lives on inside Chat as the Website & App
+    // Builder; sections.ts itself is unchanged.
     for (const s of SECTIONS) {
+      if (s.id === 'studio') continue;
       expect((BTN as any)[s.id]).toBe(`${s.emoji} ${s.title}`);
     }
+    expect((BTN as any).tools).toBe('🧰 AI Tools');
     expect(BTN.about).toBe('ℹ️ About Onno AI');
     const texts = (mainKeyboard() as any).keyboard.flat().map((b: any) => b.text);
-    for (const s of SECTIONS) expect(texts).toContain(`${s.emoji} ${s.title}`);
+    for (const s of SECTIONS) {
+      if (s.id === 'studio') continue;
+      expect(texts).toContain(`${s.emoji} ${s.title}`);
+    }
+    expect(texts).toContain('🧰 AI Tools');
+    expect(texts).not.toContain('🛠️ Onno Studio');
     expect(texts).toContain('ℹ️ About Onno AI');
     expect(texts).not.toContain('🎬 ONNO Studio');
   });

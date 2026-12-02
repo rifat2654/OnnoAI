@@ -195,8 +195,13 @@ describe('Studio navigation regression — the button must never die silently', 
   });
   it('both Studio entry points route to studioView', () => {
     const routes = appJs.split("id === 'studio'").length - 1;
-    expect(routes).toBe(2); // section cards + global search results
+    // 2 routes to studioView (section cards + global search results)
+    // + 1 navSections() replacement (Universal Workspace: nav surfaces
+    // swap the Studio card for Onno AI Chat; studioView stays reachable
+    // via the Website & App Builder tool and these routes).
+    expect(routes).toBe(3);
     expect(appJs).toContain('studioView(); }');
+    expect(appJs).toContain("s.id === 'studio' ? CHAT_SECTION : s");
   });
 });
 

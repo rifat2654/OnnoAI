@@ -390,6 +390,15 @@ export function migrate(db: Db): void {
     detail TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  -- Universal Workspace: synced tool favorites + recents (one account
+  -- across bot, Mini App and website — never a duplicate data system).
+  CREATE TABLE IF NOT EXISTS user_tool_prefs (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    tool_id TEXT NOT NULL,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    last_used_at TEXT,
+    PRIMARY KEY (user_id, tool_id)
+  );
   -- Per-user preferences for My Account settings (theme / notifications / language).
   CREATE TABLE IF NOT EXISTS user_settings (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
@@ -1459,4 +1468,23 @@ export function writeAudit(db: Db, actor: string, action: string, opts: {
 }
 export function listAudit(db: Db, limit = 50): Array<Record<string, unknown>> {
   return db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(limit) as unknown as Array<Record<string, unknown>>;
+}
+
+/* ---------------- Universal Workspace: tool prefs ------------------- */
+export function getToolPrefs(db: Db, userId: number): { favorites: string[]; recents: string[] } {
+  const favs = db.prepare('SELECT tool_id FROM user_tool_prefs WHERE user_id = ? AND favorite = 1 ORDER BY tool_id')
+    .all(userId) as unknown as Array<{ tool_id: string }>;
+  const recs = db.prepare('SELECT tool_id FROM user_tool_prefs WHERE user_id = ? AND last_used_at IS NOT NULL ORDER BY last_used_at DESC LIMIT 12')
+    .all(userId) as unknown as Array<{ tool_id: string }>;
+  return { favorites: favs.map((r) => r.tool_id), recents: recs.map((r) => r.tool_id) };
+}
+export function setToolFavorite(db: Db, userId: number, toolId: string, favorite: boolean): void {
+  db.prepare(`INSERT INTO user_tool_prefs (user_id, tool_id, favorite) VALUES (?, ?, ?)
+    ON CONFLICT(user_id, tool_id) DO UPDATE SET favorite = excluded.favorite`)
+    .run(userId, toolId, favorite ? 1 : 0);
+}
+export function markToolUsed(db: Db, userId: number, toolId: string): void {
+  db.prepare(`INSERT INTO user_tool_prefs (user_id, tool_id, last_used_at) VALUES (?, ?, datetime('now'))
+    ON CONFLICT(user_id, tool_id) DO UPDATE SET last_used_at = datetime('now')`)
+    .run(userId, toolId);
 }

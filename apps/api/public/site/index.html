@@ -117,10 +117,18 @@
     <div class="card"><h3 data-i="cap3t">📚 Knowledge &amp; Memory</h3><p data-i="cap3">Your documents become a searchable Knowledge Base; saved memories personalize every chat.</p></div>
     <div class="card"><h3 data-i="cap4t">⚡ Flow</h3><p data-i="cap4">Workflows with schedules and webhooks, reminders and notifications that actually arrive.</p></div>
     <div class="card"><h3 data-i="cap5t">💻 Code</h3><p data-i="cap5">A project workspace with real syntax checking and an AI coding assistant.</p></div>
-    <div class="card"><h3 data-i="cap6t">🛠️ Studio</h3><p data-i="cap6">Describe a website and get a working page you can preview instantly.</p></div>
+    <div class="card"><h3 data-i="cap6t">💬 Onno AI Chat</h3><p data-i="cap6">Your universal workspace — AI chat, 100+ tools, and the Website &amp; App Builder: describe a website and get a working page you can preview instantly.</p></div>
     <div class="card"><h3 data-i="cap7t">🎓 Academy</h3><p data-i="cap7">Structured courses with progress tracking and verifiable certificates.</p></div>
     <div class="card"><h3 data-i="cap8t">🛒 Market &amp; Books</h3><p data-i="cap8">Digital products and publications published by the owner — browsable today.</p></div>
   </div>
+</div></section>
+
+<section id="tools"><div class="wrap">
+  <h2 data-i="toolsTitle">AI Tools</h2>
+  <p class="sub" data-i="toolsSub">The same live catalog as the Telegram bot and Mini App — statuses are real: Active means it works today, Pending names exactly what it is waiting for.</p>
+  <div id="toolsCats" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px"></div>
+  <div class="grid" id="toolsGrid"></div>
+  <p style="margin-top:18px"><a class="btn" href="/app" data-i="toolsCta">Open the workspace</a></p>
 </div></section>
 
 <section id="pricing" style="background:var(--surface)"><div class="wrap">
@@ -206,7 +214,7 @@
     </div>
     <div>
       <h4 data-i="footModulesH">Modules</h4>
-      <a href="/app">Onno Agents</a><a href="/app">Onno Flow</a><a href="/app">Onno Studio</a><a href="/app">Onno Market</a><a href="/app">Onno Books</a><a href="/app">Onno Academy</a>
+      <a href="/app">Onno Agents</a><a href="/app">Onno Flow</a><a href="/app">Onno AI Chat</a><a href="/app">Onno Market</a><a href="/app">Onno Books</a><a href="/app">Onno Academy</a>
     </div>
     <div>
       <h4 data-i="footHelpH">Help</h4>
@@ -239,7 +247,7 @@ const STR = {
     howTitle: 'How it works',
     how1t: '1. Create an account', how1: 'Right here on the web, or in the Telegram bot — verify your email and you are in.',
     how2t: '2. Chat and build agents', how2: 'General AI chat, your own agents from 12 ready templates, a Knowledge Base and memory.',
-    how3t: '3. Automate and learn', how3: 'Automate work with Flow, take courses in Academy, build websites with Studio.',
+    how3t: '3. Automate and learn', how3: 'Automate work with Flow, take courses in Academy, build websites with the Website & App Builder inside Chat.',
     loginTitle: 'Already have an account? Log in', loginSub: 'Logging in opens the web app with your account, right in this browser.',
     loginBtn: 'Log in', forgotLink: 'Forgot your password?', fgSend: 'Send reset code', fgBtn: 'Change password',
     tgTitle: 'Using Telegram?', tgSub: 'The same account works in the bot\u2019s Mini App — just log in with your email and password. If you created your account on the web, you can link Telegram later from the Mini App.',
@@ -262,7 +270,7 @@ const STR = {
     cap3t: '📚 Knowledge & Memory', cap3: 'Your documents become a searchable Knowledge Base; saved memories personalize every chat.',
     cap4t: '⚡ Flow', cap4: 'Workflows with schedules and webhooks, reminders and notifications that actually arrive.',
     cap5t: '💻 Code', cap5: 'A project workspace with real syntax checking and an AI coding assistant.',
-    cap6t: '🛠️ Studio', cap6: 'Describe a website and get a working page you can preview instantly.',
+    cap6t: '💬 Onno AI Chat', cap6: 'Your universal workspace — AI chat, 100+ tools, and the Website & App Builder: describe a website and get a working page you can preview instantly.', toolsTitle: 'AI Tools', toolsSub: 'The same live catalog as the Telegram bot and Mini App — statuses are real: Active means it works today, Pending names exactly what it is waiting for.', toolsCta: 'Open the workspace', toolsActive: 'Active', toolsPending: 'Pending',
     cap7t: '🎓 Academy', cap7: 'Structured courses with progress tracking and verifiable certificates.',
     cap8t: '🛒 Market & Books', cap8: 'Digital products and publications published by the owner — browsable today.',
     ctaTitle: 'Ready to think beyond?', ctaSub: 'Create your free account — it takes a minute, and no Telegram is required.',
@@ -292,7 +300,7 @@ const STR = {
     howTitle: 'কীভাবে কাজ করে',
     how1t: '১. অ্যাকাউন্ট খুলুন', how1: 'এখানে ওয়েবে অথবা Telegram বটে — ইমেইল যাচাই করলেই তৈরি।',
     how2t: '২. চ্যাট ও এজেন্ট ব্যবহার করুন', how2: 'সাধারণ AI চ্যাট, ১২টি রেডি টেমপ্লেট থেকে নিজের এজেন্ট, Knowledge Base আর মেমোরি।',
-    how3t: '৩. অটোমেট ও শিখুন', how3: 'Flow দিয়ে কাজ অটোমেট করুন, Academy-তে কোর্স করুন, Studio দিয়ে ওয়েবসাইট বানান।',
+    how3t: '৩. অটোমেট ও শিখুন', how3: 'Flow দিয়ে কাজ অটোমেট করুন, Academy-তে কোর্স করুন, Chat-এর ভেতরের Website & App Builder দিয়ে ওয়েবসাইট বানান।',
     loginTitle: 'ইতিমধ্যে অ্যাকাউন্ট আছে? লগ ইন করুন', loginSub: 'লগ ইন করলে এই ব্রাউজারেই ওয়েব অ্যাপে আপনার অ্যাকাউন্ট খুলবে।',
     loginBtn: 'লগ ইন', forgotLink: 'পাসওয়ার্ড ভুলে গেছেন?', fgSend: 'রিসেট কোড পাঠান', fgBtn: 'পাসওয়ার্ড বদলান',
     tgTitle: 'Telegram-এ ব্যবহার করেন?', tgSub: 'একই অ্যাকাউন্ট বটের Mini App-এও চলে — ইমেইল ও পাসওয়ার্ড দিয়ে লগ ইন করলেই হবে। ওয়েবে নতুন অ্যাকাউন্ট খুললে পরে Telegram লিংক করার অপশন Mini App-এ পাবেন।',
@@ -315,7 +323,7 @@ const STR = {
     cap3t: '📚 Knowledge ও Memory', cap3: 'আপনার ডকুমেন্ট দিয়ে অনুসন্ধানযোগ্য Knowledge Base; সংরক্ষিত মেমোরি প্রতিটি চ্যাটকে ব্যক্তিগত করে।',
     cap4t: '⚡ Flow', cap4: 'সময়সূচি ও webhookসহ ওয়ার্কফ্লো, রিমাইন্ডার আর সত্যিকারের পৌঁছানো নোটিফিকেশন।',
     cap5t: '💻 Code', cap5: 'আসল syntax যাচাই আর AI কোডিং সহকারীসহ প্রজেক্ট ওয়ার্কস্পেস।',
-    cap6t: '🛠️ Studio', cap6: 'ওয়েবসাইটের বর্ণনা দিন, সাথে সাথে প্রিভিউ করা যায় এমন পেজ পেয়ে যান।',
+    cap6t: '💬 Onno AI Chat', cap6: 'আপনার Universal Workspace — AI চ্যাট, ১০০+ টুল, আর Website & App Builder: ওয়েবসাইটের বর্ণনা দিন, সাথে সাথে প্রিভিউ করা যায় এমন পেজ পেয়ে যান।', toolsTitle: 'AI টুলস', toolsSub: 'Telegram bot ও Mini App-এর একই লাইভ ক্যাটালগ — স্ট্যাটাসগুলো আসল: Active মানে আজই চলে, Pending মানে ঠিক কীসের অপেক্ষায় আছে তা লেখা আছে।', toolsCta: 'ওয়ার্কস্পেস খুলুন', toolsActive: 'চালু', toolsPending: 'অপেক্ষমাণ',
     cap7t: '🎓 Academy', cap7: 'অগ্রগতি ট্র্যাকিং আর যাচাইযোগ্য সার্টিফিকেটসহ সাজানো কোর্স।',
     cap8t: '🛒 Market ও Books', cap8: 'মালিকের প্রকাশিত ডিজিটাল পণ্য ও প্রকাশনা — আজই দেখা যায়।',
     ctaTitle: 'ভাবনার সীমানা পেরোতে তৈরি?', ctaSub: 'ফ্রি অ্যাকাউন্ট খুলুন — এক মিনিটেই হয়ে যাবে, Telegram লাগবে না।',
@@ -381,6 +389,7 @@ document.getElementById('langToggle').addEventListener('click', () => {
 const MODULE_TEXT = {
   agents: ['AI agents that work for you', 'আপনার জন্য কাজ করা AI এজেন্ট'],
   flow: ['Automations & workflows', 'অটোমেশন ও ওয়ার্কফ্লো'],
+  chat: ['Chat, 100+ tools & the Website Builder', 'চ্যাট, ১০০+ টুল ও ওয়েবসাইট বিল্ডার'],
   studio: ['Build websites & apps with AI', 'AI দিয়ে ওয়েবসাইট ও অ্যাপ বানান'],
   market: ['Digital products & services', 'ডিজিটাল পণ্য ও সেবা'],
   books: ['Books & digital publications', 'বই ও ডিজিটাল প্রকাশনা'],
@@ -390,7 +399,10 @@ function renderModules(sections) {
   window.__sections = sections;
   const grid = document.getElementById('moduleGrid');
   if (!grid || !sections.length) return;
-  grid.innerHTML = sections.map((s) => { const mt = MODULE_TEXT[s.id] || [s.tagline, s.tagline]; return `<div class="card"><div class="icon">${s.emoji}</div><h3>${s.title}</h3><p>${lang === 'en' ? mt[0] : mt[1]}</p><span class="badge">${s.status === 'live' ? 'LIVE' : 'SOON'}</span>${s.status === 'live' ? ` <a href="/app" style="margin-left:8px;font-weight:700">${T().openApp} →</a>` : ''}</div>`; }).join('');
+  /* Universal Workspace: the Studio module card is replaced in position
+   * by Onno AI Chat (the builder lives inside Chat now). */
+  const nav = sections.map((s) => (s.id === 'studio' ? { id: 'chat', title: 'Onno AI Chat', emoji: '💬', tagline: MODULE_TEXT.chat[0], status: 'live' } : s));
+  grid.innerHTML = nav.map((s) => { const mt = MODULE_TEXT[s.id] || [s.tagline, s.tagline]; return `<div class="card"><div class="icon">${s.emoji}</div><h3>${s.title}</h3><p>${lang === 'en' ? mt[0] : mt[1]}</p><span class="badge">${s.status === 'live' ? 'LIVE' : 'SOON'}</span>${s.status === 'live' ? ` <a href="/app" style="margin-left:8px;font-weight:700">${T().openApp} →</a>` : ''}</div>`; }).join('');
 }
 fetch('/api/config').then((r) => r.json()).then((cfg) => renderModules(cfg.sections)).catch(() => {});
 const PLAN_BN = {
@@ -499,6 +511,33 @@ try {
   }
 } catch {}
 applyLang();
+</script>
+<script>
+/* Universal Workspace tools section: renders the LIVE catalog from
+ * GET /api/tools — the identical registry the bot and Mini App use. */
+(function () {
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  function renderTools(data) {
+    window.__toolsData = data;
+    var catsEl = document.getElementById('toolsCats');
+    var gridEl = document.getElementById('toolsGrid');
+    if (!catsEl || !gridEl || !data) return;
+    var L = (typeof lang !== 'undefined' && lang === 'bn') ? 'bn' : 'en';
+    var dict = (typeof T === 'function') ? T() : {};
+    catsEl.innerHTML = data.categories.map(function (c) {
+      var inCat = data.tools.filter(function (t) { return t.cat === c.id; });
+      var act = inCat.filter(function (t) { return t.status === 'active'; }).length;
+      return '<span class="badge" style="font-size:13px;padding:6px 12px">' + esc(c.icon) + ' ' + esc((c.name && (c.name[L] || c.name.en)) || c.id) + ' — ' + act + '/' + inCat.length + '</span>';
+    }).join('');
+    gridEl.innerHTML = data.tools.map(function (t) {
+      var on = t.status === 'active';
+      return '<div class="card"><h3>' + esc(t.icon) + ' ' + esc((t.name && (t.name[L] || t.name.en)) || t.id) + '</h3><p>' + esc((t.desc && (t.desc[L] || t.desc.en)) || '') + '</p><span class="badge">' + (on ? '✅ ' + esc(dict.toolsActive || 'Active') : '⏳ ' + esc(dict.toolsPending || 'Pending')) + '</span></div>';
+    }).join('');
+  }
+  fetch('/api/tool-catalog').then(function (r) { return r.json(); }).then(renderTools).catch(function () {});
+  var prevApply = applyLang;
+  applyLang = function () { prevApply(); if (window.__toolsData) renderTools(window.__toolsData); if (window.__sections) renderModules(window.__sections); };
+})();
 </script>
 </body>
 </html>
