@@ -1911,21 +1911,35 @@ async function studioView() {
       const res = await apiSend('/api/studio/generate-pro', 'POST', { prompt, name: nameInput.value, kind, projectType });
       if (!res.ok) { msg(et(res.data.error) || t('loadError'), false); return; }
       if (res.data.mode === 'multi' && res.data.jobId) {
+        const jobId = res.data.jobId;
+        const cancelBtn = document.createElement('button');
+        cancelBtn.className = 'btn'; cancelBtn.style.cssText = 'width:100%;margin-top:8px';
+        cancelBtn.textContent = t('cancelBtn');
+        btn.insertAdjacentElement('afterend', cancelBtn);
+        let cancelling = false;
+        cancelBtn.onclick = async () => {
+          if (cancelling) return; cancelling = true;
+          cancelBtn.disabled = true; cancelBtn.textContent = t('genCancelling');
+          await apiSend('/api/studio/jobs/' + jobId + '/cancel', 'POST', {});
+        };
+        const cleanup = () => { try { cancelBtn.remove(); } catch (e) {} };
         const started = Date.now();
         for (;;) {
           await new Promise((r) => setTimeout(r, 2500));
-          const jr = await apiGet('/api/studio/generate-pro/jobs/' + res.data.jobId);
-          if (!jr.ok) { msg(t('loadError'), false); return; }
+          const jr = await apiGet('/api/studio/generate-pro/jobs/' + jobId);
+          if (!jr.ok) { cleanup(); msg(t('loadError'), false); return; }
           const j = jr.data.job;
           if (j.status === 'planning') msg(t('genPlanning'), true);
           else if (j.status === 'generating') msg(t('genBuilding') + ': ' + (j.doneFiles || []).length + ' ✓ · ' + (j.pendingFiles || []).length + ' …', true);
           else if (j.status === 'done') {
+            cleanup();
             try { localStorage.removeItem(draftKey); } catch (e) {}
             if (j.missing && j.missing.length) window.__studioFlash = t('genIncomplete') + ' ' + j.missing.join(', ');
             studioView();
             return;
-          } else if (j.status === 'failed') { msg(et(j.error) || t('loadError'), false); return; }
-          if (Date.now() - started > 12 * 60 * 1000) { msg(t('loadError'), false); return; }
+          } else if (j.status === 'cancelled') { cleanup(); msg(t('genCancelled'), false); return; }
+          else if (j.status === 'failed') { cleanup(); msg(et(j.error) || t('loadError'), false); return; }
+          if (Date.now() - started > 12 * 60 * 1000) { cleanup(); msg(t('loadError'), false); return; }
         }
       }
       try { localStorage.removeItem(draftKey); } catch (e) {}

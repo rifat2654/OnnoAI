@@ -275,12 +275,20 @@ export function studioGenerationErrorMessage(e: unknown): string {
   return 'Generation failed just now. Please try again.';
 }
 
+/** Thrown by runMultiStageGeneration when the caller reports (via
+ * opts.shouldStop) that the job was cancelled. Distinct type so the job
+ * runner can mark the job 'cancelled' instead of 'failed'. */
+export class StudioJobCancelledError extends Error {
+  constructor() { super('Generation cancelled by the user.'); this.name = 'StudioJobCancelledError'; }
+}
+
 export async function runMultiStageGeneration(
   complete: StudioCompleteFn,
   prompt: string,
-  opts: { projectType?: string; onProgress?: (p: MultiStageProgress) => void } = {},
+  opts: { projectType?: string; onProgress?: (p: MultiStageProgress) => void; shouldStop?: () => boolean } = {},
 ): Promise<MultiStageResult | null> {
   const typeLine = opts.projectType ? `\nProject type requested by the user: ${opts.projectType}` : '';
+  if (opts.shouldStop?.()) throw new StudioJobCancelledError();
   let planText: string;
   try {
     planText = await complete(PLANNER_SYSTEM_PROMPT, prompt + typeLine);
@@ -298,6 +306,7 @@ export async function runMultiStageGeneration(
   const byPath = new Map<string, StudioFile>();
   let batchesRun = 0;
   for (const batch of batches) {
+    if (opts.shouldStop?.()) throw new StudioJobCancelledError();
     const doneSoFar = [...byPath.keys()];
     const message =
       `Project plan: ${plan.summary}\nPlanned features: ${plan.features.join('; ') || '(see description)'}\n\n` +

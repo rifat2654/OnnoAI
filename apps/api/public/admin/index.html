@@ -117,6 +117,14 @@ textarea{min-height:84px;resize:vertical}
     </div>
 
     <div class="card">
+      <h2>🛠️ Studio Generation Health</h2>
+      <p class="sub" id="studioHealthLine">Loading…</p>
+      <div id="studioHealthFailures">—</div>
+      <h3 style="margin:14px 0 6px">Recent failed / cancelled jobs</h3>
+      <div id="studioHealthJobs">—</div>
+    </div>
+
+    <div class="card">
       <h2 id="formTitle">➕ Add new product</h2>
       <input type="hidden" id="fId">
       <label>Product name *</label><input id="fTitle" maxlength="200" placeholder="e.g. My eBook name">
@@ -768,7 +776,17 @@ $('coursePublishBtn').addEventListener('click', async () => {
     loadCourses();
   } catch (e) { m.textContent = '❌ ' + (e.message || 'Failed.'); m.className = 'msg err'; }
 });
-$('loadBtn').addEventListener('click', () => { setTimeout(loadAgents, 400); setTimeout(loadCourses, 400); setTimeout(loadMonetization, 500); setTimeout(loadMfs, 600); });
+$('loadBtn').addEventListener('click', () => { setTimeout(loadAgents, 400); setTimeout(loadCourses, 400); setTimeout(loadMonetization, 500); setTimeout(loadMfs, 600); setTimeout(loadStudioHealth, 700); });
+async function loadStudioHealth() {
+  try {
+    const d = await api('/api/owner/studio/health', { headers: headers() });
+    $('studioHealthLine').textContent = `Last 24h: ${d.ok24h} succeeded · ${d.errors24h} failed (Studio generations)`;
+    $('studioHealthFailures').innerHTML = d.failures.length ? d.failures.map(f =>
+      `<p class="sub" style="margin:4px 0">❌ ${esc(f.createdAt)} — user ${f.userId} · ${esc(f.routingReason || '')} · last attempt: ${f.lastHttpStatus ?? esc(f.lastErrorKind || '—')}</p>`).join('') : '<p class="sub">No generation failures recorded.</p>';
+    $('studioHealthJobs').innerHTML = d.recentFailedJobs.length ? d.recentFailedJobs.map(j =>
+      `<p class="sub" style="margin:4px 0">${j.status === 'cancelled' ? '🚫' : '❌'} ${esc(j.createdAt)} — user ${j.userId} · ${esc(j.error || '')}</p>`).join('') : '<p class="sub">No failed or cancelled jobs.</p>';
+  } catch (e) { $('studioHealthLine').textContent = 'Could not load Studio health.'; }
+}
 async function loadMfs() {
   try {
     const ov = await api('/api/owner/mfs/overview', { headers: headers() });

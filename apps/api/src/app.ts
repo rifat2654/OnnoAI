@@ -58,7 +58,8 @@ import {
 } from './auth.js';
 import { getAccountSummary, saveSettings, type UserSettings } from './accountInfo.js';
 import { redeemSsoToken } from './sso.js';
-import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject, STUDIO_MAX_PROMPT_CHARS, STUDIO_MULTI_STAGE_THRESHOLD, runMultiStageGeneration, studioGenerationErrorMessage } from './studioPro.js';
+import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject, STUDIO_MAX_PROMPT_CHARS, STUDIO_MULTI_STAGE_THRESHOLD, runMultiStageGeneration, studioGenerationErrorMessage, StudioJobCancelledError } from './studioPro.js';
+import { createStudioJob, getStudioJob, listStudioJobs, updateStudioJob, requestJobCancel, isCancelRequested, logJobEvent, listJobEvents, markInterruptedJobs, toClientJob, newJobId } from './studioJobs.js';
 import { publishNative, stopDeployment, listDeployments, recordExternalDeployment, resolveHosted, externalProvidersStatus } from './hosting.js';
 import { listHostingPlans, getHostingPlan, updateHostingPlan, getSubscription, effectivePlan, getWallet, updateWalletSettings, walletApply, walletHistory, usageSummary, createInvoice, listInvoices, validateCoupon } from './billing.js';
 import { paymentsStatus, buildInitParams, createTransaction, handleIpn, markCallback, listTransactions } from './payments.js';
@@ -194,6 +195,10 @@ export function createApp(db: Db) {
   mkdirSync(join(config.uploadsDir, 'files'), { recursive: true });
   mkdirSync(join(config.uploadsDir, 'avatars'), { recursive: true });
   mkdirSync(join(config.uploadsDir, 'userfiles'), { recursive: true });
+
+  // Studio Phase 1: jobs are persisted now — any job a previous process
+  // left "running" was interrupted by this restart; mark it honestly.
+  try { markInterruptedJobs(db); } catch { /* the sweep must never block boot */ }
   const storage = multer.diskStorage({
     destination: (req, _file, cb) => cb(null, join(config.uploadsDir, req.path.includes('/cover') ? 'covers' : 'files')),
     filename: (_req, file, cb) => cb(null, `${Date.now()}-${randomBytes(6).toString('hex')}${extname(file.originalname).toLowerCase()}`),
@@ -2118,11 +2123,78 @@ export function createApp(db: Db) {
 
   /* ================= Studio Pro + Hosting + Billing (2026-12-02) ================= */
 
-  /* Multi-stage generation jobs (large prompts): in-memory, owner-scoped,
-   * polled by the Mini App. A job is lost if the server restarts — the
-   * client then simply asks the user to try again; nothing is faked. */
-  interface StudioJob { id: string; userId: number; status: 'planning' | 'generating' | 'done' | 'failed'; doneFiles: string[]; pendingFiles: string[]; projectId?: number; missing?: string[]; summary?: string; error?: string; createdAt: number }
-  const studioJobs = new Map<string, StudioJob>();
+  /* Multi-stage generation jobs (large prompts) — PERSISTED since Studio
+   * Phase 1 (studio_jobs + studio_job_events). A job survives restarts
+   * (an interrupted one is marked honestly at boot), can be cancelled
+   * between stages, retried after failure, and carries a real build log.
+   * The runner below is shared by generate-pro and the retry endpoint. */
+  const runStudioGenerationJob = (jobId: string, userId: number): void => {
+    void (async () => {
+      const job = getStudioJob(db, userId, jobId);
+      if (!job) return;
+      const { prompt, name, projectKind: kind, projectType } = job;
+      const complete = async (sys: string, msg: string) => (await engineComplete(db, { systemPrompt: sys, history: [], message: msg })).text;
+      try {
+        logJobEvent(db, jobId, 'planning', 'info', 'Planning started.');
+        let planLogged = false;
+        const result = await runMultiStageGeneration(complete, prompt, {
+          projectType: projectType || undefined,
+          shouldStop: () => isCancelRequested(db, jobId),
+          onProgress: (p) => {
+            updateStudioJob(db, jobId, { status: p.stage, doneFiles: p.doneFiles, pendingFiles: p.pendingFiles });
+            if (p.stage === 'generating' && !planLogged) {
+              planLogged = true;
+              logJobEvent(db, jobId, 'coding', 'info', `Plan ready — ${p.pendingFiles.length} file(s) planned. Generation started.`);
+            }
+          },
+        });
+        let files = result?.files ?? [];
+        let summary = result?.summary ?? '';
+        let missing = result?.missing ?? [];
+        if (!result || !files.some((f) => f.path === 'index.html')) {
+          if (isCancelRequested(db, jobId)) throw new StudioJobCancelledError();
+          // Planner path failed — fall back to one full-prompt generation (still no truncation).
+          logJobEvent(db, jobId, 'fallback', 'warn', 'Planner path produced no usable project — falling back to a single full-prompt generation.');
+          const r = await engineComplete(db, { systemPrompt: STUDIO_PRO_SYSTEM_PROMPT, history: [], message: prompt + (projectType ? `\nProject type requested by the user: ${projectType}` : '') });
+          const parsed = parseGeneratedProject(r.text);
+          if (!parsed) {
+            updateStudioJob(db, jobId, { status: 'failed', error: 'The AI did not return a complete project this time. Please try again.', errorKind: 'unparseable' });
+            logJobEvent(db, jobId, 'generation', 'error', 'The AI did not return a complete project.');
+            return;
+          }
+          files = parsed.files; summary = parsed.summary; missing = [];
+        }
+        if (isCancelRequested(db, jobId)) throw new StudioJobCancelledError();
+        const project = saveStudioProject(db, userId, { name, prompt, kind, html: files.find((f) => f.path === 'index.html')!.content });
+        const saved = saveProjectFiles(db, userId, project.id, files, 'generated-multi');
+        if (!saved.ok) {
+          updateStudioJob(db, jobId, { status: 'failed', error: saved.error ?? 'Could not save the project.', errorKind: 'save_failed' });
+          logJobEvent(db, jobId, 'save', 'error', saved.error ?? 'Could not save the project.');
+          return;
+        }
+        recordDirect(db, { userId, taskType: 'automation', status: 'ok', provider: 'multi', model: 'multi-stage', promptTokens: null, completionTokens: null, routingReason: 'studio_generate_pro_multi' });
+        if (missing.length) logJobEvent(db, jobId, 'coding', 'warn', `Files that could not be generated: ${missing.join(', ')}`);
+        logJobEvent(db, jobId, 'save', 'info', `Project saved with ${files.length} file(s).`);
+        updateStudioJob(db, jobId, { status: 'done', projectId: project.id, summary, missing, doneFiles: files.map((f) => f.path), pendingFiles: missing });
+      } catch (e) {
+        if (e instanceof StudioJobCancelledError) {
+          updateStudioJob(db, jobId, { status: 'cancelled', error: 'Generation cancelled by the user.' });
+          logJobEvent(db, jobId, 'cancel', 'warn', 'Generation cancelled — no project was saved.');
+          return;
+        }
+        // NEVER swallow the cause: log it, persist an error row (with the
+        // provider's per-model attempts), and show the real reason.
+        console.error('[studio] multi-stage generation job failed', jobId, e);
+        const ae = e as { provider?: string; kind?: string; attempts?: Array<{ model: string; status: number | string; latencyMs?: number }> };
+        updateStudioJob(db, jobId, { status: 'failed', error: studioGenerationErrorMessage(e), errorKind: ae?.kind ?? null });
+        logJobEvent(db, jobId, 'generation', 'error', studioGenerationErrorMessage(e));
+        try {
+          recordDirect(db, { userId, taskType: 'automation', status: 'error', provider: ae?.provider ?? 'gemini', model: null, promptTokens: null, completionTokens: null, routingReason: 'studio_generate_pro_multi_error',
+            attempts: Array.isArray(ae?.attempts) ? ae.attempts.map((a) => ({ provider: ae?.provider ?? 'gemini', model: a.model, httpStatus: typeof a.status === 'number' ? a.status : null, errorKind: typeof a.status === 'string' ? a.status : null, latencyMs: a.latencyMs ?? null })) : undefined });
+        } catch { /* diagnostics must never mask the real failure */ }
+      }
+    })();
+  };
 
   app.post('/api/studio/generate-pro', async (req, res) => {
     const u = anyUser(req);
@@ -2134,43 +2206,10 @@ export function createApp(db: Db) {
     const kind = req.body?.kind === 'app' ? 'app' : 'website';
     const projectType = String(req.body?.projectType ?? '').trim().slice(0, 40);
     const name = String(req.body?.name ?? '').trim().slice(0, 100) || prompt.slice(0, 60);
-    const complete = async (sys: string, msg: string) => (await engineComplete(db, { systemPrompt: sys, history: [], message: msg })).text;
 
     if (prompt.length > STUDIO_MULTI_STAGE_THRESHOLD) {
-      const job: StudioJob = { id: 'job_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36), userId: u.id, status: 'planning', doneFiles: [], pendingFiles: [], createdAt: Date.now() };
-      studioJobs.set(job.id, job);
-      for (const [id, j] of studioJobs) if (Date.now() - j.createdAt > 30 * 60_000) studioJobs.delete(id);
-      void (async () => {
-        try {
-          const result = await runMultiStageGeneration(complete, prompt, { projectType: projectType || undefined, onProgress: (p) => { job.status = p.stage; job.doneFiles = p.doneFiles; job.pendingFiles = p.pendingFiles; } });
-          let files = result?.files ?? [];
-          let summary = result?.summary ?? '';
-          let missing = result?.missing ?? [];
-          if (!result || !files.some((f) => f.path === 'index.html')) {
-            // Planner path failed — fall back to one full-prompt generation (still no truncation).
-            const r = await engineComplete(db, { systemPrompt: STUDIO_PRO_SYSTEM_PROMPT, history: [], message: prompt + (projectType ? `\nProject type requested by the user: ${projectType}` : '') });
-            const parsed = parseGeneratedProject(r.text);
-            if (!parsed) { job.status = 'failed'; job.error = 'The AI did not return a complete project this time. Please try again.'; return; }
-            files = parsed.files; summary = parsed.summary; missing = [];
-          }
-          const project = saveStudioProject(db, u.id, { name, prompt, kind, html: files.find((f) => f.path === 'index.html')!.content });
-          const saved = saveProjectFiles(db, u.id, project.id, files, 'generated-multi');
-          if (!saved.ok) { job.status = 'failed'; job.error = saved.error ?? 'Could not save the project.'; return; }
-          recordDirect(db, { userId: u.id, taskType: 'automation', status: 'ok', provider: 'multi', model: 'multi-stage', promptTokens: null, completionTokens: null, routingReason: 'studio_generate_pro_multi' });
-          job.status = 'done'; job.projectId = project.id; job.summary = summary; job.missing = missing; job.doneFiles = files.map((f) => f.path); job.pendingFiles = missing;
-        } catch (e) {
-          // NEVER swallow the cause again: log it, persist an error row
-          // (with the provider's per-model attempts) so the failure is
-          // diagnosable afterwards, and show the user the real reason.
-          console.error('[studio] multi-stage generation job failed', job.id, e);
-          try {
-            const ae = e as { provider?: string; attempts?: Array<{ model: string; status: number | string; latencyMs?: number }> };
-            recordDirect(db, { userId: u.id, taskType: 'automation', status: 'error', provider: ae?.provider ?? 'gemini', model: null, promptTokens: null, completionTokens: null, routingReason: 'studio_generate_pro_multi_error',
-              attempts: Array.isArray(ae?.attempts) ? ae.attempts.map((a) => ({ provider: ae?.provider ?? 'gemini', model: a.model, httpStatus: typeof a.status === 'number' ? a.status : null, errorKind: typeof a.status === 'string' ? a.status : null, latencyMs: a.latencyMs ?? null })) : undefined });
-          } catch { /* diagnostics must never mask the real failure */ }
-          job.status = 'failed'; job.error = studioGenerationErrorMessage(e);
-        }
-      })();
+      const job = createStudioJob(db, { id: newJobId(), userId: u.id, kind: 'generate_multi', prompt, name, projectKind: kind, projectType });
+      runStudioGenerationJob(job.id, u.id);
       return res.status(202).json({ mode: 'multi', jobId: job.id });
     }
 
@@ -2193,9 +2232,64 @@ export function createApp(db: Db) {
   app.get('/api/studio/generate-pro/jobs/:jobId', (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
-    const job = studioJobs.get(String(req.params.jobId));
-    if (!job || job.userId !== u.id) return res.status(404).json({ error: 'Generation job not found.' });
-    return res.json({ job: { status: job.status, doneFiles: job.doneFiles, pendingFiles: job.pendingFiles, projectId: job.projectId ?? null, missing: job.missing ?? [], summary: job.summary ?? '', error: job.error ?? null } });
+    const job = getStudioJob(db, u.id, String(req.params.jobId));
+    if (!job) return res.status(404).json({ error: 'Generation job not found.' });
+    return res.json({ job: toClientJob(job) });
+  });
+
+  /* Studio jobs API (Phase 1): history, build log, cancel, retry. */
+  app.get('/api/studio/jobs', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const jobs = listStudioJobs(db, u.id).map((j) => ({ id: j.id, kind: j.kind, name: j.name, createdAt: j.createdAt, finishedAt: j.finishedAt, errorKind: j.errorKind, retryOf: j.retryOf, ...toClientJob(j) }));
+    return res.json({ jobs });
+  });
+  app.get('/api/studio/jobs/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const job = getStudioJob(db, u.id, String(req.params.id));
+    if (!job) return res.status(404).json({ error: 'Generation job not found.' });
+    return res.json({ job: { id: job.id, kind: job.kind, name: job.name, createdAt: job.createdAt, finishedAt: job.finishedAt, errorKind: job.errorKind, retryOf: job.retryOf, ...toClientJob(job) }, events: listJobEvents(db, job.id) });
+  });
+  app.post('/api/studio/jobs/:id/cancel', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const job = requestJobCancel(db, u.id, String(req.params.id));
+    if (!job) return res.status(404).json({ error: 'Generation job not found.' });
+    return res.json({ job: toClientJob(job) });
+  });
+  app.post('/api/studio/jobs/:id/retry', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const old = getStudioJob(db, u.id, String(req.params.id));
+    if (!old) return res.status(404).json({ error: 'Generation job not found.' });
+    if (old.status !== 'failed' && old.status !== 'cancelled') return res.status(400).json({ error: 'Only a failed or cancelled generation can be retried.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const job = createStudioJob(db, { id: newJobId(), userId: u.id, kind: old.kind, prompt: old.prompt, name: old.name, projectKind: old.projectKind, projectType: old.projectType, retryOf: old.id });
+    logJobEvent(db, job.id, 'queue', 'info', `Retry of job ${old.id}.`);
+    runStudioGenerationJob(job.id, u.id);
+    return res.status(202).json({ mode: 'multi', jobId: job.id, retryOf: old.id });
+  });
+
+  /* Owner visibility into Studio generation health (Phase 1): the
+   * failures that used to vanish now read back from ai_usage (with the
+   * provider's last attempt) + the persisted job table. */
+  app.get('/api/owner/studio/health', ownerOnly, (_req, res) => {
+    const failures = db.prepare(`SELECT u.request_id, u.user_id, u.final_provider, u.final_model, u.routing_reason, u.created_at,
+        (SELECT a.http_status FROM ai_usage_attempts a WHERE a.request_id = u.request_id ORDER BY a.attempt_no DESC LIMIT 1) AS last_http_status,
+        (SELECT a.error_kind FROM ai_usage_attempts a WHERE a.request_id = u.request_id ORDER BY a.attempt_no DESC LIMIT 1) AS last_error_kind
+      FROM ai_usage u WHERE u.task_type = 'automation' AND u.status = 'error' ORDER BY u.id DESC LIMIT 20`).all() as any[];
+    const counts = db.prepare(`SELECT
+        SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors24h,
+        SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok24h
+      FROM ai_usage WHERE task_type = 'automation' AND created_at >= datetime('now', '-1 day')`).get() as any;
+    const recentJobs = db.prepare(`SELECT id, user_id, status, error, error_kind, created_at, finished_at FROM studio_jobs
+      WHERE status IN ('failed', 'cancelled') ORDER BY created_at DESC LIMIT 10`).all() as any[];
+    return res.json({
+      errors24h: counts?.errors24h ?? 0, ok24h: counts?.ok24h ?? 0,
+      failures: failures.map((f) => ({ requestId: f.request_id, userId: f.user_id, provider: f.final_provider, model: f.final_model, routingReason: f.routing_reason, createdAt: f.created_at, lastHttpStatus: f.last_http_status, lastErrorKind: f.last_error_kind })),
+      recentFailedJobs: recentJobs.map((j) => ({ id: j.id, userId: j.user_id, status: j.status, error: j.error, errorKind: j.error_kind, createdAt: j.created_at, finishedAt: j.finished_at })),
+    });
   });
 
   app.get('/api/studio/projects/:id/files', (req, res) => {

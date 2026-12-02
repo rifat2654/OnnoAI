@@ -127,6 +127,42 @@ export function migrate(db: Db): void {
     snapshot_json TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  -- Studio workspace Phase 1 (2026-12-02): PERSISTED generation jobs +
+  -- their build-log events. Jobs used to live in an in-memory Map (a
+  -- restart silently deleted them); now a job row survives restarts and
+  -- an interrupted job is marked honestly on boot. Events are the real
+  -- stage log the workspace's Build Logs view renders — nothing is
+  -- written here that did not happen.
+  CREATE TABLE IF NOT EXISTS studio_jobs (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    project_id INTEGER,
+    kind TEXT NOT NULL DEFAULT 'generate_multi',
+    status TEXT NOT NULL DEFAULT 'planning' CHECK (status IN ('planning', 'generating', 'done', 'failed', 'cancelled')),
+    prompt TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    project_kind TEXT NOT NULL DEFAULT 'website',
+    project_type TEXT NOT NULL DEFAULT '',
+    done_files_json TEXT NOT NULL DEFAULT '[]',
+    pending_files_json TEXT NOT NULL DEFAULT '[]',
+    missing_json TEXT NOT NULL DEFAULT '[]',
+    summary TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    error_kind TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    retry_of TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS studio_job_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL REFERENCES studio_jobs(id),
+    stage TEXT NOT NULL DEFAULT '',
+    level TEXT NOT NULL DEFAULT 'info' CHECK (level IN ('info', 'warn', 'error')),
+    message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   CREATE TABLE IF NOT EXISTS deployments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
