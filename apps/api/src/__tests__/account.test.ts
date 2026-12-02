@@ -44,7 +44,9 @@ describe('My Account summary + settings + security', () => {
     expect(sum.body.referral.grants).toEqual([]);
     expect(sum.body.referral.code).toBeTruthy();
     expect(sum.body.purchases).toEqual([]);          // honest empty state
-    expect(sum.body.sessions.count).toBe(1);
+    // 2 sessions: verification now issues one (so web users land
+    // signed in after the code step) + the explicit login above.
+    expect(sum.body.sessions.count).toBe(2);
     expect(sum.body.settings).toMatchObject({ theme: 'auto', notifications: true, language: 'en' });
     expect(sum.body.deletionRequest).toBeNull();
 
@@ -71,7 +73,7 @@ describe('My Account summary + settings + security', () => {
     // logout-all kills every web session, including the current one
     const out = await request(app).post('/api/me/logout-all').set(bearer).send({});
     expect(out.status).toBe(200);
-    expect(out.body.sessionsRemoved).toBe(1);
+    expect(out.body.sessionsRemoved).toBe(2); // verify-issued + login sessions
     expect((await request(app).get('/api/me/summary').set(bearer)).status).toBe(401);
 
     // single-session logout endpoint also works

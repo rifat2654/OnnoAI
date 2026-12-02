@@ -43,6 +43,14 @@ describe('Email/password auth linked to Telegram', () => {
     const ver = await request(app).post('/api/auth/verify-email').send({ email: CREDS.email, code: reg.body.devCode });
     expect(ver.status).toBe(200);
     expect(ver.body.account.emailVerified).toBe(true);
+    // Verification issues a session (like login): a web user who
+    // registers + verifies inside /app must land signed in — without
+    // the token the chat and every authenticated screen fail 401
+    // (browser check 2026-12-02: "Could not load the chat").
+    expect(typeof ver.body.token).toBe('string');
+    const convs = await request(app).get('/api/chat/conversations').set('Authorization', `Bearer ${ver.body.token}`);
+    expect(convs.status).toBe(200);
+    expect(convs.body.aiConfigured).toBeDefined();
 
     // telegram auth response now carries the linked account
     const tg = await request(app).post('/api/auth/telegram').send({ devUser: DEV });

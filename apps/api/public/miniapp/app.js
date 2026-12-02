@@ -324,6 +324,10 @@ function verifyView(email, note, webMode) {
     const msg = document.getElementById('vMsg');
     const { ok, data } = await apiPost('/api/auth/verify-email', { email, code: document.getElementById('vCode').value });
     if (!ok) return formMsg(msg, et(data.error) || t('verificationFailed'));
+    // The server issues a session on verification (like login) —
+    // store it, or a web user lands home with no token and every
+    // authenticated screen (chat included) fails to load.
+    if (data.token) { state.sessionToken = data.token; localStorage.setItem('onno-session', data.token); }
     state.account = data.account;
     haptic(); navigate('home');
   };

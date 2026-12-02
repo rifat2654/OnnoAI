@@ -531,7 +531,18 @@ export function createApp(db: Db) {
     if (!consumeCode(db, acc.id, 'verify', String(req.body?.code ?? ''))) return res.status(400).json({ error: 'Invalid or expired code. Please check the code or request a new one.' });
     markEmailVerified(db, acc.id);
     onEmailVerified(db, acc.user_id); // referral becomes verified; may earn the referrer Premium (campaign permitting)
-    return res.json({ account: publicAccount(getAccountByEmail(db, email)!) });
+    // Verifying the code proves ownership of the account, so issue a
+    // session exactly like login does. Without it, a WEB user who
+    // registered + verified inside /app landed on the home screen
+    // with no token and every authenticated call (chat included)
+    // failed 401 — the chat showed "Could not load the chat" and a
+    // misleading "AI is not connected" state (browser check
+    // 2026-12-02). Telegram users never noticed: initData auth
+    // covers them. The already-verified branch above stays
+    // token-less on purpose (a bare email+no code must not mint a
+    // session).
+    const token = createSession(db, acc.id);
+    return res.json({ account: publicAccount(getAccountByEmail(db, email)!), token });
   });
 
   app.post('/api/auth/login', (req, res) => {
