@@ -30,4 +30,8 @@ describe('bot texts tell the truth about live sections', () => {
     const bot = readFileSync(new URL('../bot.ts', import.meta.url), 'utf8');
     expect(bot).toContain('kb2.webApp');
   });
+  it('no orphaned section: callback handlers remain (no keyboard ever emitted them)', () => {
+    const bot = readFileSync(new URL('../bot.ts', import.meta.url), 'utf8');
+    expect(bot).not.toContain('callbackQuery(`section:');
+  });
 });

@@ -211,12 +211,12 @@ export function createBot(db: Db): Bot {
     await ctx.answerCallbackQuery();
     await ctx.reply(MENU_TITLE[ctx.from ? langOf(db, ctx.from.id) : 'en'], { parse_mode: 'HTML', reply_markup: mainKeyboard() });
   });
-  for (const s of SECTIONS) {
-    bot.callbackQuery(`section:${s.id}`, async (ctx) => {
-      await ctx.answerCallbackQuery();
-      await ctx.reply(sectionText(s.id, ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() });
-    });
-  }
+  /* Button audit fix (2026-12-02): the old `section:<id>` callbackQuery
+   * handlers were removed — no keyboard in any version ever emitted
+   * `section:` callback data (verified by grep across src/), so they
+   * were unreachable dead code that made the surface look wired when
+   * it was not. Section navigation happens through the reply keyboard
+   * (bot.hears) instead. */
   /* Phase 3 — Telegram voice messages: download → Gemini transcription
    * (audio attachment through the unified engine) → a normal Onno Chat
    * turn in the user's system-agent conversation. The send runs through
