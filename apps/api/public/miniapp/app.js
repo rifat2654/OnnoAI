@@ -2401,6 +2401,7 @@ async function studioView() {
       <select id="studioKind" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="website">${t('typeWebsite')}</option><option value="webapp">${t('typeWebApp')}</option><option value="mobile">${t('typeMobileApp')}</option><option value="other">${t('typeOther')}</option></select></div>
     <button class="btn" id="studioGenBtn" style="width:100%">${t('studioGenerate')}</button>
     <p class="form-msg" id="studioMsg"></p>
+    <div id="studioJobBox"></div>
     <div class="card" style="margin:10px 0">
       <h4 style="margin:0 0 4px">${t('zipImportTitle')}</h4>
       <p class="muted" style="margin:0 0 8px">${t('zipImportNote')}</p>
@@ -2430,7 +2431,9 @@ async function studioView() {
     const c2 = document.getElementById('studioCharCountFs'); if (c2) c2.textContent = counterText(taFs.value.length);
     if (clearBtn) clearBtn.style.display = (ta.value || nameInput.value) ? '' : 'none';
   };
-  const saveDraft = () => { try { localStorage.setItem(draftKey, JSON.stringify({ prompt: ta.value, name: nameInput.value })); } catch (e) {} };
+  const kindInput = document.getElementById('studioKind');
+  const saveDraft = () => { try { localStorage.setItem(draftKey, JSON.stringify({ prompt: ta.value, name: nameInput.value, kind: kindInput ? kindInput.value : undefined })); } catch (e) {} };
+  if (kindInput) kindInput.addEventListener('change', saveDraft);
   const autoGrow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(Math.max(ta.scrollHeight, 180), 520) + 'px'; };
   const syncFrom = (src) => { const other = src === ta ? taFs : ta; other.value = src.value; paintCounters(); saveDraft(); if (src === ta) autoGrow(); };
   ta.addEventListener('input', () => syncFrom(ta));
@@ -2438,7 +2441,7 @@ async function studioView() {
   nameInput.addEventListener('input', () => { saveDraft(); paintCounters(); });
   try {
     const d = JSON.parse(localStorage.getItem(draftKey) || 'null');
-    if (d && (d.prompt || d.name)) { ta.value = d.prompt || ''; taFs.value = ta.value; nameInput.value = d.name || ''; msg(t('draftRestored'), true); }
+    if (d && (d.prompt || d.name)) { ta.value = d.prompt || ''; taFs.value = ta.value; nameInput.value = d.name || ''; if (d.kind && kindInput) kindInput.value = d.kind; msg(t('draftRestored'), true); }
   } catch (e) {}
   paintCounters(); autoGrow();
   document.getElementById('studioFsBtn').onclick = () => { taFs.value = ta.value; document.getElementById('studioFsOverlay').style.display = 'flex'; paintCounters(); taFs.focus(); };
@@ -2448,6 +2451,64 @@ async function studioView() {
     ta.value = ''; taFs.value = ''; nameInput.value = '';
     try { localStorage.removeItem(draftKey); } catch (e) {}
     paintCounters(); autoGrow();
+  };
+  /* Job watch: renders one generation job's progress into
+   * #studioJobBox (elapsed time included, so a working job never
+   * looks frozen at "0 ✓") and settles the view when it ends. Used
+   * by Generate AND by the resume-on-entry path at the bottom of
+   * this view — jobs are persisted server-side, and leaving the
+   * page must not strand a running one invisibly (owner report
+   * 2026-12-02: generation seemed stuck and Back felt like starting
+   * over). The loop stops itself when the box leaves the DOM. */
+  const showStudioJobFailed = (jobId, j) => {
+    const box = document.getElementById('studioJobBox');
+    if (!box) return;
+    box.innerHTML = `<div class="card" style="margin:10px 0"><p class="form-msg err" style="margin:0 0 8px">${esc(et(j.error) || t('loadError'))}</p><button class="btn" id="studioJobRetry" style="width:100%">${t('retryBtn')}</button></div>`;
+    document.getElementById('studioJobRetry').onclick = async () => {
+      const r = await apiSend('/api/studio/jobs/' + jobId + '/retry', 'POST', {});
+      if (r.ok && r.data.jobId) watchStudioJob(r.data.jobId);
+      else { const m = box.querySelector('.form-msg'); if (m) m.textContent = et(r.data.error) || t('loadError'); }
+    };
+  };
+  const watchStudioJob = (jobId, startedAt) => {
+    const box = document.getElementById('studioJobBox');
+    if (!box) return;
+    const started = startedAt || Date.now();
+    box.innerHTML = `<div class="card" style="margin:10px 0"><p class="form-msg ok" id="studioJobMsg" style="margin:0 0 8px">${t('genPlanning')}</p><button class="btn" id="studioJobCancel" style="width:100%">${t('cancelBtn')}</button></div>`;
+    const jm = document.getElementById('studioJobMsg');
+    let cancelling = false;
+    document.getElementById('studioJobCancel').onclick = async () => {
+      if (cancelling) return; cancelling = true;
+      const b = document.getElementById('studioJobCancel'); if (b) { b.disabled = true; b.textContent = t('genCancelling'); }
+      await apiSend('/api/studio/jobs/' + jobId + '/cancel', 'POST', {});
+    };
+    (async () => {
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 2500));
+        if (!box.isConnected) return; // user left — the job keeps running server-side; resume-on-entry picks it up again
+        const jr = await apiGet('/api/studio/generate-pro/jobs/' + jobId);
+        if (!jr.ok) { jm.textContent = t('loadError'); return; }
+        const j = jr.data.job;
+        const secs = Math.floor((Date.now() - started) / 1000);
+        const el = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
+        if (j.status === 'planning') jm.textContent = t('genPlanning') + ' · ' + el;
+        else if (j.status === 'generating') jm.textContent = t('genBuilding') + ': ' + (j.doneFiles || []).length + ' ✓ · ' + (j.pendingFiles || []).length + ' … · ' + el;
+        else if (j.status === 'done') {
+          try { localStorage.removeItem(draftKey); } catch (e) {}
+          if (j.missing && j.missing.length) window.__studioFlash = t('genIncomplete') + ' ' + j.missing.join(', ');
+          studioView();
+          return;
+        } else if (j.status === 'cancelled') { jm.textContent = t('genCancelled'); const b = document.getElementById('studioJobCancel'); if (b) b.remove(); return; }
+        else if (j.status === 'failed') { showStudioJobFailed(jobId, j); return; }
+        if (Date.now() - started > 12 * 60 * 1000) {
+          // Not an error: the job continues server-side and the
+          // resume path will re-attach when the user returns.
+          jm.textContent = t('genStillRunning');
+          const b = document.getElementById('studioJobCancel'); if (b) b.remove();
+          return;
+        }
+      }
+    })();
   };
   document.getElementById('studioGenBtn').onclick = async () => {
     const prompt = ta.value.trim();
@@ -2463,36 +2524,8 @@ async function studioView() {
       const res = await apiSend('/api/studio/generate-pro', 'POST', { prompt, name: nameInput.value, kind, projectType });
       if (!res.ok) { msg(et(res.data.error) || t('loadError'), false); return; }
       if (res.data.mode === 'multi' && res.data.jobId) {
-        const jobId = res.data.jobId;
-        const cancelBtn = document.createElement('button');
-        cancelBtn.className = 'btn'; cancelBtn.style.cssText = 'width:100%;margin-top:8px';
-        cancelBtn.textContent = t('cancelBtn');
-        btn.insertAdjacentElement('afterend', cancelBtn);
-        let cancelling = false;
-        cancelBtn.onclick = async () => {
-          if (cancelling) return; cancelling = true;
-          cancelBtn.disabled = true; cancelBtn.textContent = t('genCancelling');
-          await apiSend('/api/studio/jobs/' + jobId + '/cancel', 'POST', {});
-        };
-        const cleanup = () => { try { cancelBtn.remove(); } catch (e) {} };
-        const started = Date.now();
-        for (;;) {
-          await new Promise((r) => setTimeout(r, 2500));
-          const jr = await apiGet('/api/studio/generate-pro/jobs/' + jobId);
-          if (!jr.ok) { cleanup(); msg(t('loadError'), false); return; }
-          const j = jr.data.job;
-          if (j.status === 'planning') msg(t('genPlanning'), true);
-          else if (j.status === 'generating') msg(t('genBuilding') + ': ' + (j.doneFiles || []).length + ' ✓ · ' + (j.pendingFiles || []).length + ' …', true);
-          else if (j.status === 'done') {
-            cleanup();
-            try { localStorage.removeItem(draftKey); } catch (e) {}
-            if (j.missing && j.missing.length) window.__studioFlash = t('genIncomplete') + ' ' + j.missing.join(', ');
-            studioView();
-            return;
-          } else if (j.status === 'cancelled') { cleanup(); msg(t('genCancelled'), false); return; }
-          else if (j.status === 'failed') { cleanup(); msg(et(j.error) || t('loadError'), false); return; }
-          if (Date.now() - started > 12 * 60 * 1000) { cleanup(); msg(t('loadError'), false); return; }
-        }
+        watchStudioJob(res.data.jobId);
+        return;
       }
       try { localStorage.removeItem(draftKey); } catch (e) {}
       studioView();
@@ -2514,6 +2547,18 @@ async function studioView() {
   $app.querySelectorAll('[data-studio-open]').forEach((b) => b.onclick = () => studioWorkspace(Number(b.dataset.studioOpen)));
   const studioSearch = document.getElementById('studioSearch');
   if (studioSearch) studioSearch.oninput = () => { const q = studioSearch.value.trim().toLowerCase(); $app.querySelectorAll('[data-project-card]').forEach((c) => { c.style.display = !q || (c.dataset.name || '').includes(q) ? '' : 'none'; }); };
+  /* Resume on entry: a generation job that is still running (or one
+   * that failed within the last hour) is surfaced here with its
+   * progress / error + retry — never a silent dead end. */
+  (async () => {
+    const r = await apiGet('/api/studio/jobs');
+    if (!r.ok || state.view !== 'studio') return;
+    const jobs = r.data.jobs || [];
+    const active = jobs.find((j) => j.status === 'planning' || j.status === 'generating');
+    if (active) { watchStudioJob(active.id, Date.parse(active.createdAt) || Date.now()); return; }
+    const failed = jobs.find((j) => j.status === 'failed' && !j.projectId && Date.now() - (Date.parse(j.createdAt) || 0) < 60 * 60 * 1000);
+    if (failed) showStudioJobFailed(failed.id, failed);
+  })();
   loadBillingPanel();
   window.scrollTo({ top: 0 });
 }

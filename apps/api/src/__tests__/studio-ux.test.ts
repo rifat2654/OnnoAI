@@ -278,3 +278,20 @@ describe('failed generation jobs — honest error + a persisted record (HTTP)', 
     expect(rows[0].routing_reason).toBe('studio_generate_pro_multi_error');
   });
 });
+
+describe('Studio job visibility in the client (owner report 2026-12-02)', () => {
+  it('the view can watch a job and resumes it on entry — leaving never strands a running generation', () => {
+    expect(appJs).toContain('const watchStudioJob = (jobId');
+    expect(appJs).toContain('const showStudioJobFailed = (jobId');
+    expect(appJs).toContain("apiGet('/api/studio/jobs')");
+    expect(appJs).toContain("'/api/studio/jobs/' + jobId + '/retry'");
+    expect(appJs).toContain("'/api/studio/jobs/' + jobId + '/cancel'");
+    expect(appJs).toContain('id="studioJobBox"');
+    expect(appJs).toContain('box.isConnected'); // the loop stops when the user leaves; the job itself keeps running server-side
+    expect(i18nJs).toContain('genStillRunning');
+  });
+  it('the draft preserves the project type as well as prompt + name', () => {
+    expect(appJs).toContain('kind: kindInput ? kindInput.value : undefined');
+    expect(appJs).toContain('if (d.kind && kindInput) kindInput.value = d.kind');
+  });
+});
