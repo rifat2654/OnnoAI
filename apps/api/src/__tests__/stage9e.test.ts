@@ -166,12 +166,20 @@ describe('Stage 9E: registry state', () => {
     expect(rar.desc.en).toContain('Extraction only');
   });
 
-  it('SD trio stays pending with the spike-result blocker (no unverified activation)', () => {
+  it('SD trio: the on-device SD pipeline stays unverified — the tools are functional via the External Gateway instead', () => {
+    // Superseded 2026-12-02 by the owner's "make every feature
+    // functional" directive: the trio now routes through the
+    // External AI Tool Gateway to Google Flow (the same honest,
+    // labeled pattern as the video tools). The Stage 9 spike
+    // verdict itself is unchanged — no in-app SD generation is
+    // claimed anywhere; the registry says the work happens on
+    // Flow's site.
     for (const id of ['text2img', 'img2img', 'img-edit']) {
       const tool = byId(id);
-      expect(tool.status).toBe('pending');
-      expect(tool.blocker.en).toContain('Spike result (Stage 9)');
-      expect(tool.blocker.en).toContain('WebGPU');
+      expect(tool.engine).toBe('external');
+      expect(tool.status).toBe('active');
+      expect(tool.desc.en).toContain('Google Flow');
+      expect(tool.desc.en).toContain('not inside Onno AI');
     }
   });
 });

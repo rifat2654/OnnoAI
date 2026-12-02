@@ -36,14 +36,16 @@ beforeAll(async () => {
 });
 
 describe('External AI Tool Gateway', () => {
-  it('status lists the four verified providers; launch requires auth', async () => {
+  it('status lists the verified providers; launch requires auth', async () => {
     const anon = await request(app).get('/api/tools/external');
     expect(anon.status).toBe(401);
     const u = await makeUser();
     const r = await request(app).get('/api/tools/external').set('Authorization', 'Bearer ' + u.token);
     expect(r.status).toBe(200);
     const hosts = Object.fromEntries(r.body.tools.map((t: any) => [t.toolId, t.host]));
-    expect(hosts).toEqual({ text2video: 'labs.google', 'video-ai-pro': 'labs.google', 'vocal-remove': 'vocalremover.org', 'music-gen': 'suno.com' });
+    // 2026-12-02 (owner: "make every feature functional"): the image
+    // trio joined the gateway on the same verified Google Flow host.
+    expect(hosts).toEqual({ text2video: 'labs.google', 'video-ai-pro': 'labs.google', 'vocal-remove': 'vocalremover.org', 'music-gen': 'suno.com', text2img: 'labs.google', img2img: 'labs.google', 'img-edit': 'labs.google' });
     expect(r.body.quota).toMatchObject({ planId: 'free', limit: 3, used: 0, remaining: 3 });
   });
 

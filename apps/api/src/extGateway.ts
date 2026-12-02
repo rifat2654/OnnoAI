@@ -4,8 +4,8 @@ import { effectivePlan } from './billing.js';
 
 /* External AI Tool Gateway (owner program, 2026-12-02).
  *
- * Onno AI does NOT generate video/music or separate vocals for these
- * four tools — it LAUNCHES the user to a verified external platform
+ * Onno AI does NOT generate video/music/images or separate vocals for these
+ * tools — it LAUNCHES the user to a verified external platform
  * where the processing happens. Every surface says so. This module
  * owns: the editable provider registry, the shared daily launch
  * quota, and the allowlist that keeps destinations safe.
@@ -42,6 +42,21 @@ const DEFAULT_PROVIDERS: ExtProvider[] = [
     toolId: 'video-ai-pro', name: 'Google Flow', url: 'https://labs.google/flow', enabled: true,
     noteEn: 'Google Flow’s advanced studio: Ingredients to Video, Frames to Video and the highest-quality Veo modes. A free Google account gets daily Flow credits; advanced modes may need a paid Google AI plan.',
     noteBn: 'Google Flow-এর advanced studio: Ingredients to Video, Frames to Video ও সর্বোচ্চ quality-র Veo mode। Free Google account-এ প্রতিদিন Flow credits মেলে; advanced mode-এর জন্য paid Google AI plan লাগতে পারে।',
+  },
+  {
+    toolId: 'text2img', name: 'Google Flow', url: 'https://labs.google/flow', enabled: true,
+    noteEn: 'Google Flow creates images from your text prompt with Nano Banana. A free Google account gets daily Flow credits; some modes may need a paid Google AI plan.',
+    noteBn: 'Google Flow আপনার লেখা prompt থেকে Nano Banana দিয়ে ছবি বানায়। Free Google account-এ প্রতিদিন Flow credits মেলে; কিছু mode-এর জন্য paid Google AI plan লাগতে পারে।',
+  },
+  {
+    toolId: 'img2img', name: 'Google Flow', url: 'https://labs.google/flow', enabled: true,
+    noteEn: 'Google Flow restyles and transforms your uploaded image with Nano Banana. A free Google account gets daily Flow credits; some modes may need a paid Google AI plan.',
+    noteBn: 'Google Flow আপনার আপলোড করা ছবিকে Nano Banana দিয়ে নতুন রূপ দেয়। Free Google account-এ প্রতিদিন Flow credits মেলে; কিছু mode-এর জন্য paid Google AI plan লাগতে পারে।',
+  },
+  {
+    toolId: 'img-edit', name: 'Google Flow', url: 'https://labs.google/flow', enabled: true,
+    noteEn: 'Google Flow edits your image from a written instruction with Nano Banana (add/remove objects, change style, relight). A free Google account gets daily Flow credits; some modes may need a paid Google AI plan.',
+    noteBn: 'Google Flow লিখিত নির্দেশ অনুযায়ী Nano Banana দিয়ে আপনার ছবি edit করে (জিনিস যোগ/বাদ, style বদল, আলো বদল)। Free Google account-এ প্রতিদিন Flow credits মেলে; কিছু mode-এর জন্য paid Google AI plan লাগতে পারে।',
   },
   {
     toolId: 'vocal-remove', name: 'Vocal Remover', url: 'https://vocalremover.org', enabled: true,

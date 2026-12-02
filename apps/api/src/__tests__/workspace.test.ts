@@ -433,8 +433,11 @@ describe('Stage 3 ecosystem unification', () => {
     expect(r.body.categories.length).toBe(9);
     expect(r.body.tools.length).toBeGreaterThan(80);
     const t2i = r.body.tools.find((x: any) => x.id === 'text2img');
-    expect(t2i.status).toBe('pending'); // unverified generation — never faked active
-    expect(t2i.blocker.en).toContain('WebGPU');
+    // Since 2026-12-02 the trio is functional via the External
+    // Gateway (Google Flow) — active as an EXTERNAL tool, with the
+    // description stating plainly that generation happens there.
+    expect(t2i.status).toBe('active');
+    expect(t2i.engine).toBe('external');
     const builder = r.body.tools.find((x: any) => x.id === 'builder');
     expect(builder.status).toBe('active');
   });
