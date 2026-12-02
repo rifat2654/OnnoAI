@@ -60,6 +60,7 @@ import { getAccountSummary, saveSettings, type UserSettings } from './accountInf
 import { redeemSsoToken } from './sso.js';
 import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject, STUDIO_MAX_PROMPT_CHARS, STUDIO_MULTI_STAGE_THRESHOLD, runMultiStageGeneration, studioGenerationErrorMessage, StudioJobCancelledError } from './studioPro.js';
 import { createStudioJob, getStudioJob, listStudioJobs, updateStudioJob, requestJobCancel, isCancelRequested, logJobEvent, listJobEvents, markInterruptedJobs, toClientJob, newJobId } from './studioJobs.js';
+import { mintPreviewToken, verifyPreviewToken, resolvePreviewFile, injectConsoleBridge } from './preview.js';
 import { publishNative, stopDeployment, listDeployments, recordExternalDeployment, resolveHosted, externalProvidersStatus } from './hosting.js';
 import { listHostingPlans, getHostingPlan, updateHostingPlan, getSubscription, effectivePlan, getWallet, updateWalletSettings, walletApply, walletHistory, usageSummary, createInvoice, listInvoices, validateCoupon } from './billing.js';
 import { paymentsStatus, buildInitParams, createTransaction, handleIpn, markCallback, listTransactions } from './payments.js';
@@ -2271,6 +2272,18 @@ export function createApp(db: Db) {
     return res.status(202).json({ mode: 'multi', jobId: job.id, retryOf: old.id });
   });
 
+  /* Studio Phase 2 — served draft preview. The token mint is a normal
+   * authenticated API call; the serving route is token-scoped because
+   * an iframe cannot send auth headers. */
+  app.get('/api/studio/projects/:id/preview', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const pid = Number(req.params.id);
+    if (!getProjectFiles(db, u.id, pid)) return res.status(404).json({ error: 'Project not found.' });
+    const { token, expiresInSec } = mintPreviewToken(u.id, pid);
+    return res.json({ url: `/preview/${pid}/${token}/`, expiresInSec });
+  });
+
   /* Owner visibility into Studio generation health (Phase 1): the
    * failures that used to vanish now read back from ai_usage (with the
    * provider's last attempt) + the persisted job table. */
@@ -2404,6 +2417,24 @@ export function createApp(db: Db) {
     return res.send(found.content);
   });
   app.get('/hosted/:slug', (req, res) => res.redirect(`/hosted/${req.params.slug}/`));
+
+  /* Studio Phase 2 — draft preview serving (token-scoped, owner-only,
+   * current files, console bridge injected into HTML). Published
+   * /hosted/ pages above are never modified by the bridge. */
+  app.get('/preview/:projectId/:token/*', (req, res) => {
+    const pid = Number(req.params.projectId);
+    const userId = verifyPreviewToken(String(req.params.token), pid);
+    if (!userId) return res.status(404).send('Not found');
+    const rel = String((req.params as any)[0] ?? '');
+    const found = resolvePreviewFile(db, userId, pid, rel);
+    if (!found) return res.status(404).send('Not found');
+    const ext = found.path.split('.').pop()?.toLowerCase() ?? 'html';
+    res.setHeader('Content-Type', HOST_MIME[ext] ?? 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-same-origin');
+    return res.send(ext === 'html' ? injectConsoleBridge(found.content) : found.content);
+  });
+  app.get('/preview/:projectId/:token', (req, res) => res.redirect(`/preview/${req.params.projectId}/${req.params.token}/`));
 
   /* ---- Billing: plans, wallet, usage, invoices ---- */
   app.get('/api/billing/plans', (_req, res) => {

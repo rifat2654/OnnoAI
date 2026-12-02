@@ -1979,7 +1979,20 @@ async function studioProjectPanel(projectId) {
   const myDep = (depsRes.ok ? depsRes.data.deployments : []).find((d) => d.projectId === projectId && d.kind === 'native' && d.status === 'live');
   box.innerHTML = `<div class="card" style="margin-top:12px">
     <h4 style="margin:0 0 6px">${esc(project.name)}</h4>
-    <iframe id="studioFrame" style="width:100%;height:420px;border:1px solid var(--border);border-radius:12px;background:#fff" sandbox="allow-scripts allow-forms"></iframe>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 6px">
+      <button class="btn" data-sp-width="100%" style="padding:6px 10px">${t('previewDesktop')}</button>
+      <button class="btn" data-sp-width="768px" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewTablet')}</button>
+      <button class="btn" data-sp-width="390px" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewMobile')}</button>
+      <button class="btn" id="spPreviewReload" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewReload')}</button>
+    </div>
+    <div id="studioFrameWrap" style="margin:0 auto;max-width:100%;width:100%">
+      <iframe id="studioFrame" style="width:100%;height:420px;border:1px solid var(--border);border-radius:12px;background:#fff" sandbox="allow-scripts allow-forms allow-popups allow-same-origin"></iframe>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;margin:10px 0 4px">
+      <h4 style="margin:0">${t('previewConsole')}</h4>
+      <button class="btn" id="spConsoleClear" style="padding:4px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewClear')}</button>
+    </div>
+    <div id="studioConsoleLines" style="height:130px;overflow:auto;padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:var(--surface);font-family:monospace;font-size:11px;line-height:1.5"></div>
     <p class="muted" style="margin:8px 0 4px">${t('proNote')}</p>
     ${myDep ? `<p style="margin:4px 0">🌐 ${t('proPublished')} <a href="${esc(myDep.url)}" target="_blank" rel="noopener">${esc(myDep.url)}</a></p>` : ''}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
@@ -2005,7 +2018,37 @@ async function studioProjectPanel(projectId) {
     <button class="btn" id="spExtBtn" style="width:100%">${t('extRecord')}</button>
   </div>`;
   const frame = document.getElementById('studioFrame');
-  frame.srcdoc = (files.find((f) => f.path === 'index.html') || {}).content || project.html || '';
+  const consoleLines = document.getElementById('studioConsoleLines');
+  const addConsoleLine = (level, text) => {
+    if (!consoleLines) return;
+    const div = document.createElement('div');
+    div.textContent = (level === 'error' ? '⛔ ' : level === 'warn' ? '⚠️ ' : '› ') + text;
+    div.style.cssText = 'padding:2px 0;border-bottom:1px solid var(--border);' + (level === 'error' ? 'color:#e5484d' : level === 'warn' ? 'color:#f5a524' : '');
+    consoleLines.appendChild(div);
+    while (consoleLines.children.length > 100) consoleLines.removeChild(consoleLines.firstChild);
+    consoleLines.scrollTop = consoleLines.scrollHeight;
+  };
+  if (window.__onnoConsoleHandler) window.removeEventListener('message', window.__onnoConsoleHandler);
+  window.__onnoConsoleHandler = (e) => {
+    if (e.origin !== location.origin) return;
+    const d = e.data;
+    if (!d || d.__onnoConsole !== 1 || !document.getElementById('studioFrame')) return;
+    addConsoleLine(d.level, d.text);
+  };
+  window.addEventListener('message', window.__onnoConsoleHandler);
+  document.getElementById('spConsoleClear').onclick = () => { if (consoleLines) consoleLines.innerHTML = ''; };
+  const loadPreview = async () => {
+    const pv = await apiGet('/api/studio/projects/' + projectId + '/preview');
+    if (pv.ok && pv.data.url) { frame.removeAttribute('srcdoc'); frame.src = pv.data.url; }
+    else { addConsoleLine('warn', t('previewBasic')); frame.srcdoc = (files.find((f) => f.path === 'index.html') || {}).content || project.html || ''; }
+  };
+  loadPreview();
+  document.getElementById('spPreviewReload').onclick = () => loadPreview();
+  box.querySelectorAll('[data-sp-width]').forEach((b) => b.onclick = () => {
+    document.getElementById('studioFrameWrap').style.width = b.dataset.spWidth;
+    box.querySelectorAll('[data-sp-width]').forEach((x) => { x.style.background = 'var(--surface)'; x.style.color = 'var(--text)'; x.style.border = '1px solid var(--border)'; });
+    b.style.background = ''; b.style.color = ''; b.style.border = ''; // back to the accent .btn look = selected
+  });
   const smsg = (text, ok) => { const m = document.getElementById('spMsg'); if (m) { m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); } };
   let currentPath = 'index.html';
   const renderTabs = () => {
