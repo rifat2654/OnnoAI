@@ -3098,6 +3098,9 @@ function mediaControlsHtml(tool) {
     case 'audio-fx': return row(t('effectLbl'), sel('mEffect', '<option value="fadein">Fade in</option><option value="bass">Bass boost</option><option value="treble">Treble boost</option><option value="reverse">Reverse</option><option value="normalize">Normalize loudness</option><option value="denoise">Noise reduction</option>'));
     case 'pdf-rotate': return row(t('angleLbl'), sel('mAngle', '<option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>'));
     case 'pdf-extract': return row(t('pagesLbl'), '<input id="mPages" type="text" placeholder="1-3,5" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
+    case 'poster': return row(t('sizeLbl'), sel('mSize2', '<option value="square">Square 1:1</option><option value="portrait">Portrait A4</option><option value="story">Story 9:16</option>')) + row(t('layoutLbl'), sel('mLayout', '<option value="center">Center</option><option value="bottom">Bottom</option><option value="top">Top</option>')) + row(t('textLbl'), '<input id="mTitle" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">') + row('', '<input id="mSub" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">') + row(t('effectLbl'), sel('mAccent', '<option value="sky">Sky</option><option value="amber">Amber</option><option value="green">Green</option><option value="rose">Rose</option><option value="violet">Violet</option>'));
+    case 'thumbnail-creator': return row(t('textLbl'), '<input id="mTitle" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">') + row(t('layoutLbl'), sel('mLayout', '<option value="bottom">Bottom</option><option value="center">Center</option>')) + row(t('effectLbl'), sel('mAccent', '<option value="amber">Amber</option><option value="sky">Sky</option><option value="rose">Rose</option><option value="green">Green</option><option value="violet">Violet</option>'));
+    case 'pdf-protect': return row(t('modeLbl'), sel('mMode', '<option value="protect">🔐 Protect</option><option value="unlock">🔓 Unlock</option>')) + row(t('passwordPh'), '<input id="mPassword" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
     case 'csv-analyzer': return row(t('askDataLbl'), '<input id="mQuestion" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
     case 'chart-gen': return row(t('chartTypeLbl'), sel('mChartType', '<option value="bar">📊 Bar</option><option value="line">📈 Line</option><option value="pie">🥧 Pie</option>')) + row(t('textLbl'), '<input id="mChartTitle" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
     default: return '';
@@ -3157,7 +3160,69 @@ function loadImgEl(file) {
     img.src = url;
   });
 }
+/* Stage 9A: Poster Maker + Thumbnail Designer — template designers on
+ * the Canvas engine (NOT AI generation). Photo optional: without one, an
+ * accent gradient is the background. Layout math lives in designops.js. */
+async function runDesignTool(tool, files) {
+  const D = window.ONNO_DESIGN;
+  const isThumb = tool.id === 'thumbnail-creator';
+  const size = isThumb ? { w: 1280, h: 720 } : D.posterSize((document.getElementById('mSize2') || {}).value || 'square');
+  const accent = D.ACCENTS[(document.getElementById('mAccent') || {}).value] || D.ACCENTS.sky;
+  const title = ((document.getElementById('mTitle') || {}).value || '').trim() || (isThumb ? 'My Video' : 'My Poster');
+  const sub = isThumb ? '' : ((document.getElementById('mSub') || {}).value || '').trim();
+  const layout = (document.getElementById('mLayout') || {}).value || 'center';
+  const cv = document.createElement('canvas');
+  cv.width = size.w; cv.height = size.h;
+  const cx = cv.getContext('2d');
+  if (files && files.length) {
+    const loaded = await loadImgEl(files[0]);
+    const img = loaded.img;
+    const scale = Math.max(size.w / img.naturalWidth, size.h / img.naturalHeight);
+    const dw = img.naturalWidth * scale, dh = img.naturalHeight * scale;
+    cx.drawImage(img, (size.w - dw) / 2, (size.h - dh) / 2, dw, dh);
+    URL.revokeObjectURL(loaded.url);
+    cx.fillStyle = 'rgba(2,6,16,0.45)';
+    cx.fillRect(0, 0, size.w, size.h);
+  } else {
+    const g = cx.createLinearGradient(0, 0, size.w, size.h);
+    g.addColorStop(0, accent[0]); g.addColorStop(1, accent[1]);
+    cx.fillStyle = g;
+    cx.fillRect(0, 0, size.w, size.h);
+  }
+  const maxW = size.w * 0.86;
+  let font = isThumb ? 96 : Math.round(size.w * 0.088);
+  cx.textAlign = 'center';
+  cx.textBaseline = 'middle';
+  const wrapAt = (f) => D.wrapLines(title, Math.max(6, Math.floor(maxW / (f * 0.58))));
+  cx.font = '800 ' + font + 'px system-ui, sans-serif';
+  let lines = wrapAt(font);
+  while (lines.some((l) => cx.measureText(l).width > maxW) && font > 26) { font -= 6; cx.font = '800 ' + font + 'px system-ui, sans-serif'; lines = wrapAt(font); }
+  lines = lines.slice(0, isThumb ? 3 : 5);
+  const lh = font * 1.18;
+  let y = size.h * D.titleAnchor(layout) - ((lines.length - 1) * lh) / 2;
+  cx.fillStyle = accent[0];
+  const barW = Math.min(size.w * 0.3, 280);
+  cx.fillRect((size.w - barW) / 2, y - lh * 0.95, barW, Math.max(6, font * 0.12));
+  cx.shadowColor = 'rgba(0,0,0,0.55)';
+  cx.shadowBlur = Math.round(font * 0.22);
+  cx.shadowOffsetY = 3;
+  cx.fillStyle = '#FFFFFF';
+  for (const line of lines) { cx.fillText(line, size.w / 2, y); y += lh; }
+  cx.shadowColor = 'transparent'; cx.shadowBlur = 0; cx.shadowOffsetY = 0;
+  if (sub) {
+    const sf = Math.max(22, Math.round(font * 0.42));
+    cx.font = '500 ' + sf + 'px system-ui, sans-serif';
+    cx.fillStyle = 'rgba(255,255,255,0.92)';
+    const slines = D.wrapLines(sub, Math.max(10, Math.floor(maxW / (sf * 0.55)))).slice(0, 3);
+    y += sf * 0.2;
+    for (const line of slines) { cx.fillText(line, size.w / 2, y); y += sf * 1.3; }
+  }
+  const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+  return { blob, mime: 'image/png', name: isThumb ? 'onno-thumbnail.png' : 'onno-poster.png' };
+}
+
 async function runCanvasTool(tool, files) {
+  if (tool.id === 'poster' || tool.id === 'thumbnail-creator') return runDesignTool(tool, files);
   const first = await loadImgEl(files[0]);
   const img = first.img;
   const W = img.naturalWidth, H = img.naturalHeight;
@@ -3325,9 +3390,37 @@ async function pdfRenderPagePngs(file, maxPages, scale) {
   }
   return { pngs, totalPages: doc.numPages };
 }
+/* Stage 9A: qpdf (Apache 2.0) compiled to WASM — PDF password
+ * protect/unlock runs 100% on-device. Module cached after first load. */
+function loadQpdf() {
+  if (!window.__qpdfP) {
+    window.__qpdfP = import('./vendor/qpdf/qpdf.js').then((m) => m.default({
+      locateFile: () => new URL('./vendor/qpdf/qpdf.wasm', document.baseURI).href,
+      noInitialRun: true,
+    }));
+  }
+  return window.__qpdfP;
+}
+
 async function runPdfTool(tool, files) {
   const P = window.ONNO_PDF;
   const buf = async (f) => new Uint8Array(await f.arrayBuffer());
+  if (tool.op === 'protect') {
+    const mode = (document.getElementById('mMode') || {}).value || 'protect';
+    const pw = (document.getElementById('mPassword') || {}).value || '';
+    if (!pw) throw new Error(t('passwordPh'));
+    const qpdf = await loadQpdf();
+    try { qpdf.FS.unlink('/in.pdf'); } catch {}
+    try { qpdf.FS.unlink('/out.pdf'); } catch {}
+    qpdf.FS.writeFile('/in.pdf', await buf(files[0]));
+    const args = mode === 'protect'
+      ? ['--encrypt', pw, pw, '256', '--', '/in.pdf', '/out.pdf']
+      : ['--password=' + pw, '--decrypt', '/in.pdf', '/out.pdf'];
+    const rc = qpdf.callMain(args);
+    if (rc !== 0) throw new Error(mode === 'unlock' ? 'Unlock failed — wrong password or not a protected PDF.' : 'Protect failed — is this a valid PDF?');
+    const out = qpdf.FS.readFile('/out.pdf');
+    return { blob: new Blob([out], { type: 'application/pdf' }), mime: 'application/pdf', name: mode === 'protect' ? 'onno-protected.pdf' : 'onno-unlocked.pdf' };
+  }
   if (tool.op === 'merge') {
     const L = await loadPdfLib();
     const out = await P.pdfMerge(L, await Promise.all(files.map((f) => f.arrayBuffer())));
@@ -3564,7 +3657,7 @@ function wireMediaTool(tool) {
     const pw = document.getElementById('mProgWrap'); if (pw) pw.hidden = true;
   };
   if (runBtn) runBtn.onclick = async () => {
-    if (!files.length && tool.id !== 'chart-gen') { if (msg) formMsg(msg, t('chooseFile')); return; }
+    if (!files.length && tool.id !== 'chart-gen' && tool.id !== 'poster' && tool.id !== 'thumbnail-creator') { if (msg) formMsg(msg, t('chooseFile')); return; }
     runBtn.disabled = true;
     runBtn.textContent = '⏳ ' + (tool.engine === 'ffmpeg' ? t('mediaLoad') : t('toolWorking'));
     if (msg) msg.textContent = '';
@@ -3676,6 +3769,77 @@ function wireMediaTool(tool) {
     save.disabled = false;
   };
 }
+/* Stage 9A: React App Runner — esbuild-wasm (MIT) bundles the user's
+ * React code 100% on-device; the preview runs in a sandboxed iframe.
+ * NO user code ever executes on the server. React/ReactDOM/scheduler
+ * production builds are vendored under vendor/react-tree (MIT). */
+const REACT_SAMPLE = [
+  "import React, { useState } from 'react';",
+  "import { createRoot } from 'react-dom/client';",
+  '',
+  'function App() {',
+  '  const [count, setCount] = useState(0);',
+  '  const [name, setName] = useState(\'\');',
+  '  return (',
+  '    <div style={{ fontFamily: \'system-ui\', padding: 24, textAlign: \'center\' }}>',
+  '      <h1>⚛️ My React App</h1>',
+  '      <p>Hello {name || \'friend\'}! Edit the code and press Run.</p>',
+  '      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" style={{ padding: 8, borderRadius: 8, border: \'1px solid #ccc\' }} />',
+  '      <div style={{ marginTop: 16 }}>',
+  '        <button onClick={() => setCount(count + 1)} style={{ padding: \'10px 18px\', borderRadius: 10, border: 0, background: \'#0EA5E9\', color: \'#fff\', fontSize: 16 }}>Clicked {count} times</button>',
+  '      </div>',
+  '    </div>',
+  '  );',
+  '}',
+  '',
+  "createRoot(document.getElementById('root')).render(<App />);",
+].join('\n');
+
+function loadEsbuild() {
+  if (!window.__esbP) {
+    window.__esbP = import('./vendor/esbuild/browser.js').then(async (esb) => {
+      await esb.initialize({ wasmURL: new URL('./vendor/esbuild/esbuild.wasm', document.baseURI).href });
+      return esb;
+    });
+  }
+  return window.__esbP;
+}
+
+const __reactFileCache = {};
+function reactTreePlugin() {
+  const base = './vendor/react-tree/';
+  const entryFor = {
+    react: 'react/index.js', 'react-dom': 'react-dom/index.js',
+    'react-dom/client': 'react-dom/client.js', scheduler: 'scheduler/index.js',
+    'react/jsx-runtime': 'react/jsx-runtime.js',
+  };
+  const prodSwap = (p) => p.replace(/\.development\.js$/, '.production.min.js').replace(/scheduler\.development\.js$/, 'scheduler.production.min.js');
+  return {
+    name: 'onno-react-tree',
+    setup(build) {
+      build.onResolve({ filter: /.*/ }, (args) => {
+        if (args.kind === 'entry-point') return null;
+        if (entryFor[args.path]) return { path: entryFor[args.path], namespace: 'vrt' };
+        if (args.path.startsWith('.')) {
+          const dir = args.importer.split('/').slice(0, -1).join('/');
+          let p = (dir ? dir + '/' : '') + args.path.replace(/^\.\//, '');
+          if (!p.endsWith('.js')) p += '.js';
+          return { path: prodSwap(p), namespace: 'vrt' };
+        }
+        return { errors: [{ text: 'Package "' + args.path + '" is not available in the React Runner. Only react and react-dom are included.' }] };
+      });
+      build.onLoad({ filter: /.*/, namespace: 'vrt' }, async (args) => {
+        if (!__reactFileCache[args.path]) {
+          const res = await fetch(base + args.path);
+          if (!res.ok) return { errors: [{ text: 'Could not load ' + args.path }] };
+          __reactFileCache[args.path] = await res.text();
+        }
+        return { contents: __reactFileCache[args.path], loader: 'js' };
+      });
+    },
+  };
+}
+
 function openToolSheet(id) {
   const tool = findTool(id);
   if (!tool) return;
@@ -3736,6 +3900,14 @@ function openToolSheet(id) {
           <button class="btn" id="uDl" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('downloadBtn')}</button>
         </div>
       </div>`;
+  } else if (tool.engine === 'react' && tool.status === 'active') {
+    body = `
+      <p style="color:var(--muted);font-size:12.5px;margin:0 0 8px">${t('reactHint')}</p>
+      <textarea id="rCode" rows="13" spellcheck="false" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:12.5px;font-family:ui-monospace,Menlo,monospace;outline:none"></textarea>
+      <button class="btn" id="rRun" style="width:100%;margin-top:8px">▶ ${t('runBtn')}</button>
+      <p class="form-msg" id="rMsg"></p>
+      <iframe id="rFrame" sandbox="allow-scripts" title="React preview" style="width:100%;height:380px;border:1px solid var(--border);border-radius:14px;background:#fff" hidden></iframe>
+      <button class="btn" id="rDl" hidden style="width:100%;margin-top:8px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('bundleBtn')}</button>`;
   } else {
     body = `<div class="state" style="padding:14px"><h3>⏳ ${t('toolPending')}</h3><p>${esc(toolBlocker(tool))}</p></div>`;
   }
@@ -3809,6 +3981,45 @@ function openToolSheet(id) {
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 4000);
       };
+    };
+  }
+  if (tool.engine === 'react' && tool.status === 'active') {
+    const codeEl = document.getElementById('rCode');
+    if (codeEl && !codeEl.value) codeEl.value = REACT_SAMPLE;
+    const runBtn = document.getElementById('rRun');
+    if (runBtn) runBtn.onclick = async () => {
+      const msg = document.getElementById('rMsg');
+      runBtn.disabled = true;
+      runBtn.textContent = '⏳ ' + t('toolWorking');
+      try {
+        const esb = await loadEsbuild();
+        const out = await esb.build({
+          stdin: { contents: codeEl.value, loader: 'tsx', resolveDir: '/' },
+          bundle: true, write: false, format: 'iife', platform: 'browser',
+          define: { 'process.env.NODE_ENV': '"production"' },
+          plugins: [reactTreePlugin()],
+        });
+        const code = out.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
+        const frame = document.getElementById('rFrame');
+        frame.hidden = false;
+        frame.srcdoc = '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0"><div id="root"></div><script>' + code + '<\/script></body></html>';
+        if (msg) formMsg(msg, '✅ ' + t('mediaDone'), true);
+        const dl = document.getElementById('rDl');
+        dl.hidden = false;
+        dl.onclick = () => {
+          const blob = new Blob([code], { type: 'text/javascript' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'react-app-bundle.js';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+        };
+      } catch (e) {
+        const errs = (e && e.errors && e.errors.length) ? e.errors.map((x) => x.text).join('\n') : String((e && e.message) || e);
+        if (msg) formMsg(msg, errs.slice(0, 600));
+      }
+      runBtn.disabled = false;
+      runBtn.textContent = '▶ ' + t('runBtn');
     };
   }
   const openBtn = document.getElementById('toolOpen');
