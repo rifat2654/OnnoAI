@@ -4114,6 +4114,17 @@ function openToolSheet(id) {
         <div class="chip" id="pFileChip" style="margin:0 0 8px"></div>
         <button class="btn" id="pDl" style="width:100%">⬇ ${t('downloadBtn')} (.pptx)</button>
       </div>`;
+  } else if (tool.engine === 'external' && tool.status === 'active') {
+    body = `
+      <div class="chip" id="xProvider" style="margin:0 0 8px">🌐 …</div>
+      <p style="color:var(--muted);font-size:12px;margin:0 2px 8px" id="xNote"></p>
+      <p style="font-size:13px;margin:0 2px 10px" id="xRemaining"></p>
+      <textarea id="xPrompt" rows="3" placeholder="${t('extPromptPh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px;outline:none"></textarea>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn" id="xCopy" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">📋 ${t('copyBtn')}</button>
+        <button class="btn" id="xOpen" style="flex:2">🌐 ${t('extOpenBtn')}</button>
+      </div>
+      <p class="form-msg" id="xMsg"></p>`;
   } else if (tool.engine === 'office' && tool.status === 'active') {
     body = `
       <input id="oFile" type="file" accept=".docx,.xlsx,.pptx,.odt,.ods,.odp,.rtf,.doc,.xls,.ppt,.csv" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px">
@@ -4217,6 +4228,42 @@ function openToolSheet(id) {
       if (chip) chip.textContent = '📽️ ' + data.file.name + ' • ' + data.slideCount + ' slides • ' + Math.max(1, Math.round(data.file.size / 1024)) + ' KB';
       const dl = document.getElementById('pDl');
       if (dl) dl.onclick = () => downloadUserFile(data.file.id, data.file.name);
+    };
+  }
+  if (tool.engine === 'external' && tool.status === 'active') {
+    let extKey = '';
+    const xRem = document.getElementById('xRemaining');
+    const paintExt = (data) => {
+      const mine = (data.tools || []).find((x) => x.toolId === tool.id);
+      const prov = document.getElementById('xProvider');
+      const note = document.getElementById('xNote');
+      if (prov && mine) prov.textContent = '🌐 ' + mine.provider + ' • ' + mine.host;
+      if (note && mine) note.textContent = (mine.note && (mine.note[LANG] || mine.note.en)) || '';
+      if (xRem && data.quota) xRem.textContent = t('extRemaining', { left: data.quota.remaining, total: data.quota.limit });
+    };
+    apiGet('/api/tools/external').then(({ ok, data }) => { if (ok) paintExt(data); });
+    const copyBtn = document.getElementById('xCopy');
+    if (copyBtn) copyBtn.onclick = async () => {
+      const v = (document.getElementById('xPrompt').value || '').trim();
+      if (!v) return;
+      try { await navigator.clipboard.writeText(v); formMsg(document.getElementById('xMsg'), '✅ ' + t('copiedMsg'), true); } catch { /* clipboard unavailable */ }
+    };
+    const openBtn = document.getElementById('xOpen');
+    if (openBtn) openBtn.onclick = async () => {
+      const msg = document.getElementById('xMsg');
+      if (!extKey) extKey = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'k' + Date.now() + Math.random().toString(36).slice(2);
+      openBtn.disabled = true;
+      const { ok, data } = await apiSend('/api/tools/external/launch', 'POST', { toolId: tool.id, idempotencyKey: extKey });
+      openBtn.disabled = false;
+      if (!ok) {
+        if (data && data.error === 'EXTERNAL_QUOTA_EXHAUSTED') { if (msg) formMsg(msg, t('extExhausted')); if (data.quota && xRem) xRem.textContent = t('extRemaining', { left: data.quota.remaining, total: data.quota.limit }); }
+        else if (msg) formMsg(msg, (data && data.error) || t('wentWrong'));
+        return;
+      }
+      extKey = ''; // a successful launch consumes the key; the next tap is a new launch
+      if (data.quota && xRem) xRem.textContent = t('extRemaining', { left: data.quota.remaining, total: data.quota.limit });
+      if (window.Telegram && Telegram.WebApp && Telegram.WebApp.openLink) Telegram.WebApp.openLink(data.url);
+      else window.open(data.url, '_blank');
     };
   }
   if (tool.engine === 'office' && tool.status === 'active') {

@@ -76,6 +76,13 @@ textarea{min-height:84px;resize:vertical}
     </div>
 
     <div class="card">
+      <h2>🌐 External AI Tools — Providers</h2>
+      <p class="sub">These four tools launch users to an external platform — processing happens there, never inside Onno AI. One shared daily quota per user: Free 3 • Pro 10 • Business 20. Destination URLs are restricted to the safety allowlist.</p>
+      <div id="extRows">Loading…</div>
+      <p class="msg" id="extMsg"></p>
+    </div>
+
+    <div class="card">
       <h2>💰 Monetization — Hosting Plans, Wallet & Payments</h2>
       <p class="sub" id="payStatus">Loading…</p>
       <div id="planRows"></div>
@@ -311,7 +318,7 @@ async function load() {
     PRODUCTS = d.products;
     $('main').classList.remove('hidden');
     $('loginMsg').textContent = '✅ Dashboard loaded.'; $('loginMsg').className = 'msg ok';
-    fillCategories(); render(); loadReferral(); loadAiModels(); loadAiLimits(); loadAiProviders(); loadAiAnalytics();
+    fillCategories(); render(); loadReferral(); loadAiModels(); loadAiLimits(); loadAiProviders(); loadAiAnalytics(); loadExtProviders();
   } catch (e) { $('loginMsg').textContent = '❌ ' + e.message + ' — check the secret and try again.'; $('loginMsg').className = 'msg err'; }
 }
 
@@ -333,6 +340,33 @@ $('refSave').addEventListener('click', async () => {
     loadReferral();
   } catch (e) { $('refMsg').textContent = '❌ ' + e.message; $('refMsg').className = 'msg err'; }
 });
+
+async function loadExtProviders() {
+  try {
+    const d = await api('/api/owner/ext-providers', { headers: headers() });
+    $('extRows').innerHTML = d.providers.map((p) => `
+      <div style="border-top:1px solid var(--border);padding:10px 0">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <b style="min-width:110px">${esc(p.toolId)}</b>
+          <input id="ext-name-${esc(p.toolId)}" value="${esc(p.name)}" style="flex:1;min-width:120px">
+          <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ext-on-${esc(p.toolId)}" ${p.enabled ? 'checked' : ''} style="width:auto"> Enabled</label>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <input id="ext-url-${esc(p.toolId)}" value="${esc(p.url)}" style="flex:1">
+          <button class="btn" data-ext-save="${esc(p.toolId)}">Save</button>
+        </div>
+      </div>`).join('');
+    $('extRows').querySelectorAll('[data-ext-save]').forEach((b) => b.addEventListener('click', async () => {
+      const id = b.getAttribute('data-ext-save');
+      try {
+        await api('/api/owner/ext-providers/' + encodeURIComponent(id), { method: 'PUT', headers: headers(), body: JSON.stringify({
+          name: $('ext-name-' + id).value.trim(), url: $('ext-url-' + id).value.trim(), enabled: $('ext-on-' + id).checked }) });
+        $('extMsg').textContent = '✅ Saved ' + id + '.'; $('extMsg').className = 'msg ok';
+        loadExtProviders();
+      } catch (e) { $('extMsg').textContent = '❌ ' + e.message; $('extMsg').className = 'msg err'; }
+    }));
+  } catch (e) { $('extRows').textContent = 'Could not load providers: ' + e.message; }
+}
 
 $('loadBtn').addEventListener('click', load);
 if (SECRET) { $('secret').value = SECRET; load(); }

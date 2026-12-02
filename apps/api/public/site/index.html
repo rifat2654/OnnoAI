@@ -270,7 +270,7 @@ const STR = {
     cap3t: '📚 Knowledge & Memory', cap3: 'Your documents become a searchable Knowledge Base; saved memories personalize every chat.',
     cap4t: '⚡ Flow', cap4: 'Workflows with schedules and webhooks, reminders and notifications that actually arrive.',
     cap5t: '💻 Code', cap5: 'A project workspace with real syntax checking and an AI coding assistant.',
-    cap6t: '💬 Onno AI Chat', cap6: 'Your universal workspace — AI chat, 100+ tools, and the Website & App Builder: describe a website and get a working page you can preview instantly.', toolsTitle: 'AI Tools', toolsSub: 'The same live catalog as the Telegram bot and Mini App — statuses are real: Active means it works today, Pending names exactly what it is waiting for.', toolsCta: 'Open the workspace', toolsActive: 'Active', toolsPending: 'Pending',
+    cap6t: '💬 Onno AI Chat', cap6: 'Your universal workspace — AI chat, 100+ tools, and the Website & App Builder: describe a website and get a working page you can preview instantly.', toolsTitle: 'AI Tools', toolsSub: 'The same live catalog as the Telegram bot and Mini App — statuses are real: Active means it works today, Pending names exactly what it is waiting for.', toolsCta: 'Open the workspace', toolsActive: 'Active', toolsPending: 'Pending', extLeft: 'launches left today',
     cap7t: '🎓 Academy', cap7: 'Structured courses with progress tracking and verifiable certificates.',
     cap8t: '🛒 Market & Books', cap8: 'Digital products and publications published by the owner — browsable today.',
     ctaTitle: 'Ready to think beyond?', ctaSub: 'Create your free account — it takes a minute, and no Telegram is required.',
@@ -323,7 +323,7 @@ const STR = {
     cap3t: '📚 Knowledge ও Memory', cap3: 'আপনার ডকুমেন্ট দিয়ে অনুসন্ধানযোগ্য Knowledge Base; সংরক্ষিত মেমোরি প্রতিটি চ্যাটকে ব্যক্তিগত করে।',
     cap4t: '⚡ Flow', cap4: 'সময়সূচি ও webhookসহ ওয়ার্কফ্লো, রিমাইন্ডার আর সত্যিকারের পৌঁছানো নোটিফিকেশন।',
     cap5t: '💻 Code', cap5: 'আসল syntax যাচাই আর AI কোডিং সহকারীসহ প্রজেক্ট ওয়ার্কস্পেস।',
-    cap6t: '💬 Onno AI Chat', cap6: 'আপনার Universal Workspace — AI চ্যাট, ১০০+ টুল, আর Website & App Builder: ওয়েবসাইটের বর্ণনা দিন, সাথে সাথে প্রিভিউ করা যায় এমন পেজ পেয়ে যান।', toolsTitle: 'AI টুলস', toolsSub: 'Telegram bot ও Mini App-এর একই লাইভ ক্যাটালগ — স্ট্যাটাসগুলো আসল: Active মানে আজই চলে, Pending মানে ঠিক কীসের অপেক্ষায় আছে তা লেখা আছে।', toolsCta: 'ওয়ার্কস্পেস খুলুন', toolsActive: 'চালু', toolsPending: 'অপেক্ষমাণ',
+    cap6t: '💬 Onno AI Chat', cap6: 'আপনার Universal Workspace — AI চ্যাট, ১০০+ টুল, আর Website & App Builder: ওয়েবসাইটের বর্ণনা দিন, সাথে সাথে প্রিভিউ করা যায় এমন পেজ পেয়ে যান।', toolsTitle: 'AI টুলস', toolsSub: 'Telegram bot ও Mini App-এর একই লাইভ ক্যাটালগ — স্ট্যাটাসগুলো আসল: Active মানে আজই চলে, Pending মানে ঠিক কীসের অপেক্ষায় আছে তা লেখা আছে।', toolsCta: 'ওয়ার্কস্পেস খুলুন', toolsActive: 'চালু', toolsPending: 'অপেক্ষমাণ', extLeft: 'টি launch বাকি আজ',
     cap7t: '🎓 Academy', cap7: 'অগ্রগতি ট্র্যাকিং আর যাচাইযোগ্য সার্টিফিকেটসহ সাজানো কোর্স।',
     cap8t: '🛒 Market ও Books', cap8: 'মালিকের প্রকাশিত ডিজিটাল পণ্য ও প্রকাশনা — আজই দেখা যায়।',
     ctaTitle: 'ভাবনার সীমানা পেরোতে তৈরি?', ctaSub: 'ফ্রি অ্যাকাউন্ট খুলুন — এক মিনিটেই হয়ে যাবে, Telegram লাগবে না।',
@@ -531,10 +531,24 @@ applyLang();
     }).join('');
     gridEl.innerHTML = data.tools.map(function (t) {
       var on = t.status === 'active';
-      return '<div class="card"><h3>' + esc(t.icon) + ' ' + esc((t.name && (t.name[L] || t.name.en)) || t.id) + '</h3><p>' + esc((t.desc && (t.desc[L] || t.desc.en)) || '') + '</p><span class="badge">' + (on ? '✅ ' + esc(dict.toolsActive || 'Active') : '⏳ ' + esc(dict.toolsPending || 'Pending')) + '</span></div>';
+      return '<div class="card" data-tid="' + esc(t.id) + '"><h3>' + esc(t.icon) + ' ' + esc((t.name && (t.name[L] || t.name.en)) || t.id) + '</h3><p>' + esc((t.desc && (t.desc[L] || t.desc.en)) || '') + '</p><span class="badge">' + (on ? '✅ ' + esc(dict.toolsActive || 'Active') : '⏳ ' + esc(dict.toolsPending || 'Pending')) + '</span><span class="ext-slot"></span></div>';
     }).join('');
   }
   fetch('/api/tool-catalog').then(function (r) { return r.json(); }).then(renderTools).catch(function () {});
+  // External AI Tools: when signed in, show the shared daily launch
+  // quota on the four external cards — the same counter as the bot
+  // and the Mini App (one account, one quota).
+  try {
+    var sess = localStorage.getItem('onno-session');
+    if (sess) fetch('/api/tools/external', { headers: { Authorization: 'Bearer ' + sess } }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d || !d.quota || !d.tools) return;
+      var dict2 = (typeof T === 'function') ? T() : {};
+      d.tools.forEach(function (x) {
+        var card = document.querySelector('[data-tid="' + x.toolId + '"] .ext-slot');
+        if (card) card.innerHTML = '<br><span class="badge">🌐 ' + esc(x.provider) + ' • ' + d.quota.remaining + '/' + d.quota.limit + ' ' + esc(dict2.extLeft || 'launches left today') + '</span>';
+      });
+    }).catch(function () {});
+  } catch (e) {}
   var prevApply = applyLang;
   applyLang = function () { prevApply(); if (window.__toolsData) renderTools(window.__toolsData); if (window.__sections) renderModules(window.__sections); };
 })();

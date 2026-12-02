@@ -9,12 +9,13 @@
 import { readFileSync } from 'node:fs';
 import { searchStatus, searchVerified } from './search.js';
 import { officeStatus } from './office.js';
+import { extProviderEnabled, EXT_TOOL_IDS } from './extGateway.js';
 
 export interface CatalogTool {
   id: string;
   icon: string;
   cat: string;
-  engine: 'chat' | 'ai' | 'view' | 'canvas' | 'ffmpeg' | 'pdf' | 'pending' | 'data' | 'pptx' | 'url' | 'onnx' | 'tts' | 'podcast' | 'react' | 'font' | 'archive' | 'office';
+  engine: 'chat' | 'ai' | 'view' | 'canvas' | 'ffmpeg' | 'pdf' | 'pending' | 'data' | 'pptx' | 'url' | 'onnx' | 'tts' | 'podcast' | 'react' | 'font' | 'archive' | 'office' | 'external';
   status: 'active' | 'pending';
   preset?: string;
   needsFile?: 'image' | 'audio' | 'document' | 'any';
@@ -51,6 +52,12 @@ export function loadToolCatalog(): { cats: CatalogCat[]; tools: CatalogTool[] } 
         }
       } catch { /* search module not initialized in this context */ }
       return t;
+    }
+    // External Gateway: a tool whose provider the owner disabled (or
+    // whose destination fails the allowlist) shows Pending with an
+    // honest blocker instead of launching nowhere.
+    if (EXT_TOOL_IDS.includes(t.id) && t.status === 'active' && !extProviderEnabled(t.id)) {
+      return { ...t, status: 'pending' as const, blocker: { en: 'This external provider is temporarily unavailable. Please try again later.', bn: 'এই external provider আপাতত unavailable। পরে আবার চেষ্টা করুন।' } };
     }
     // Stage 9E live override: Office -> PDF shows Active on the bot
     // and website only when the LibreOffice converter is actually

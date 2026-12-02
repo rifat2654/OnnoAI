@@ -28,6 +28,7 @@ import { loadToolCatalog, getCatalogTool, toolIdForPreset } from './toolCatalog.
 import { fetchPublicPage } from './urlAnalyze.js';
 import { ttsBnStatus, generateBnSpeech, TTS_BN_MAX_CHARS, TTS_BN_SPEAKERS } from './ttsBn.js';
 import { officeStatus, convertOfficeToPdf, OFFICE_INPUT_EXTS, OFFICE_MAX_BYTES } from './office.js';
+import { getExtProviders, getExtProvider, setExtProvider, extQuotaStatus, reserveExtLaunch, EXT_TOOL_IDS } from './extGateway.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
@@ -1857,6 +1858,49 @@ export function createApp(db: Db) {
     } catch (e) {
       console.error('[office] conversion failed:', e);
       return res.status(500).json({ error: 'OFFICE_CONVERSION_FAILED' });
+    }
+  });
+
+  /* External AI Tool Gateway: Onno AI launches the user to a
+   * verified external platform (processing happens THERE — every
+   * surface says so). One shared daily quota across all four tools,
+   * reserved atomically + idempotently on the server; the launch
+   * URL only ever comes from the allowlisted registry. */
+  app.get('/api/tools/external', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const quota = extQuotaStatus(db, u.id);
+    return res.json({
+      quota,
+      tools: getExtProviders(db).map((p) => ({
+        toolId: p.toolId, provider: p.name, host: new URL(p.url).hostname,
+        enabled: p.enabled, note: { en: p.noteEn, bn: p.noteBn },
+      })),
+    });
+  });
+  app.post('/api/tools/external/launch', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const toolId = String(req.body?.toolId ?? '');
+    const idemKey = String(req.body?.idempotencyKey ?? '').trim();
+    if (!EXT_TOOL_IDS.includes(toolId)) return res.status(400).json({ error: 'Unknown external tool.' });
+    if (!idemKey || idemKey.length > 80) return res.status(400).json({ error: 'A valid idempotencyKey is required.' });
+    const r = reserveExtLaunch(db, u.id, toolId, `${u.id}:${idemKey}`);
+    if (!r.ok) {
+      if (r.reason === 'quota_exhausted') return res.status(429).json({ error: 'EXTERNAL_QUOTA_EXHAUSTED', quota: r.quota });
+      return res.status(503).json({ error: 'PROVIDER_UNAVAILABLE', quota: r.quota });
+    }
+    return res.json({ url: r.url, provider: r.provider, duplicate: r.duplicate, quota: r.quota });
+  });
+  app.get('/api/owner/ext-providers', ownerOnly, (_req, res) => res.json({ providers: getExtProviders(db) }));
+  app.put('/api/owner/ext-providers/:toolId', ownerOnly, (req, res) => {
+    try {
+      const p = setExtProvider(db, String(req.params.toolId), req.body ?? {});
+      return res.json({ provider: p });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'ERROR';
+      return res.status(400).json({ error: msg });
     }
   });
 

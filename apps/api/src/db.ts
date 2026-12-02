@@ -399,6 +399,19 @@ export function migrate(db: Db): void {
     last_used_at TEXT,
     PRIMARY KEY (user_id, tool_id)
   );
+  -- External AI Tool Gateway: one row per counted launch. The UNIQUE
+  -- idempotency key makes duplicate clicks/retries free; counting a
+  -- user's rows for a UTC day_key IS the shared daily quota counter
+  -- (and the audit trail) — no separate counter can drift from it.
+  CREATE TABLE IF NOT EXISTS ext_launches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    tool_id TEXT NOT NULL,
+    idem_key TEXT NOT NULL UNIQUE,
+    day_key TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_ext_launches_user_day ON ext_launches(user_id, day_key);
   -- Per-user preferences for My Account settings (theme / notifications / language).
   CREATE TABLE IF NOT EXISTS user_settings (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),

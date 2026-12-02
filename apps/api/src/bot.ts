@@ -10,6 +10,7 @@ import { loadToolCatalog, getCatalogTool, catName, catDesc, catBlocker, type Cat
 import { extractText, documentTurnText } from './files.js';
 import { recordReferral } from './referrals.js';
 import { mintSsoToken } from './sso.js';
+import { getExtProvider, extQuotaStatus, reserveExtLaunch } from './extGateway.js';
 import { getAccountByUserId } from './auth.js';
 import { importTelegramPhoto } from './telegramPhoto.js';
 
@@ -211,9 +212,23 @@ export function createBot(db: Db): Bot {
         ? (lang === 'bn' ? '✅ <b>চালু</b> — এই টুলটি এখন ব্যবহার করা যায়।' : '✅ <b>Active</b> — this tool works now.')
         : `⏳ <b>${lang === 'bn' ? 'অপেক্ষমাণ' : 'Pending'}</b> — ${catBlocker(tool, lang)}`,
     ];
+    if (tool.status === 'active' && tool.engine === 'external') {
+      const p = getExtProvider(db, tool.id);
+      const q = extQuotaStatus(db, u.id);
+      if (p) {
+        lines.push('', lang === 'bn'
+          ? `🌐 <b>Provider:</b> ${p.name} — processing হবে তাদের site-এ, Onno AI-এর ভেতরে নয়।`
+          : `🌐 <b>Provider:</b> ${p.name} — processing happens on their site, not inside Onno AI.`);
+        lines.push(lang === 'bn' ? p.noteBn : p.noteEn);
+        lines.push('', lang === 'bn'
+          ? `🎟️ External AI Tools — আজ ${q.limit}টির মধ্যে ${q.remaining}টি launch বাকি।`
+          : `🎟️ External AI Tools — ${q.remaining}/${q.limit} launches remaining today.`);
+      }
+    }
     const kb = new InlineKeyboard();
     if (tool.status === 'active' && tool.engine === 'ai') kb.text(lang === 'bn' ? '▶️ এখানে ব্যবহার করুন' : '▶️ Use it here', `tools:use:${tool.id}`).row();
-    if (tool.status === 'active' && tool.engine !== 'ai' && config.webAppUrl) kb.webApp(lang === 'bn' ? '🌐 অ্যাপে খুলুন' : '🌐 Open in the app', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
+    if (tool.status === 'active' && tool.engine === 'external') kb.text(lang === 'bn' ? '🌐 External Tool খুলুন' : '🌐 Open External Tool', `tools:ext:${tool.id}`).row();
+    if (tool.status === 'active' && tool.engine !== 'ai' && tool.engine !== 'external' && config.webAppUrl) kb.webApp(lang === 'bn' ? '🌐 অ্যাপে খুলুন' : '🌐 Open in the app', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
     if (tool.status === 'active') kb.text(isFav ? '⭐' : '☆', `tools:fav:${tool.id}`);
     kb.text(lang === 'bn' ? '⬅️ তালিকা' : '⬅️ List', `tools:cat:${tool.cat}`);
     try { await ctx.editMessageText(lines.join('\n'), { parse_mode: 'HTML', reply_markup: kb }); }
@@ -312,6 +327,34 @@ export function createBot(db: Db): Bot {
           ? (lang === 'bn' ? 'এবার একটি ডকুমেন্ট (PDF/TXT) পাঠান, অথবা লেখা পাঠান।' : 'Now send a document (PDF/TXT), or just send text.')
           : (lang === 'bn' ? 'এবার আপনার লেখাটি পাঠান।' : 'Now send your text.');
     await ctx.reply(`${tool.icon} <b>${catName(tool, lang)}</b>\n\n${hint}\n\n<i>${lang === 'bn' ? 'বাতিল করতে /menu চাপুন।' : 'Tap /menu to cancel.'}</i>`, { parse_mode: 'HTML' });
+  });
+  bot.callbackQuery(/^tools:ext:(.+)$/, async (ctx) => {
+    const u = ensure(ctx);
+    if (!u || !ctx.from) return;
+    const tool = getCatalogTool(ctx.match[1]);
+    if (!tool || tool.engine !== 'external') return;
+    const lang = langOf(db, u.telegram_id);
+    // Idempotent per tap target: re-delivery of the same callback
+    // (same message) returns the original launch without counting.
+    const msgId = ctx.callbackQuery.message?.message_id ?? 0;
+    const r = reserveExtLaunch(db, u.id, tool.id, `bot:${u.id}:${msgId}:${tool.id}`);
+    if (!r.ok) {
+      await ctx.answerCallbackQuery({
+        text: r.reason === 'quota_exhausted'
+          ? (lang === 'bn' ? 'আজকের External AI Tool limit শেষ।' : 'Your daily External AI Tool limit has been reached.')
+          : (lang === 'bn' ? 'Provider আপাতত unavailable।' : 'This provider is temporarily unavailable.'),
+        show_alert: true,
+      });
+      return;
+    }
+    await ctx.answerCallbackQuery();
+    const kb = new InlineKeyboard().url(lang === 'bn' ? `🌐 ${r.provider} খুলুন` : `🌐 Open ${r.provider}`, r.url);
+    await ctx.reply(
+      `${tool.icon} <b>${catName(tool, lang)}</b>\n\n` +
+      (lang === 'bn'
+        ? `নিচের বোতামে চাপ দিলে ${r.provider} খুলবে — processing হবে সেখানেই।\n🎟️ আজ ${r.quota.limit}টির মধ্যে ${r.quota.remaining}টি launch বাকি।`
+        : `Tap the button below to open ${r.provider} — processing happens there.\n🎟️ ${r.quota.remaining}/${r.quota.limit} launches remaining today.`),
+      { parse_mode: 'HTML', reply_markup: kb });
   });
   bot.on('message:photo', async (ctx) => {
     const u = ensure(ctx);
