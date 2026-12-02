@@ -156,7 +156,7 @@ describe('Stage 9E: registry state', () => {
   it('rar-ebook-font was split: rar-extract active (proven), ebook-convert pending with a precise blocker', () => {
     expect(byId('rar-ebook-font')).toBeUndefined();
     expect(byId('ebook-convert').status).toBe('pending');
-    expect(byId('ebook-convert').blocker.en).toContain('Calibre');
+    expect(byId('ebook-convert').blocker.en).toContain('verified in production');
     const rar = byId('rar-extract');
     expect(rar.status).toBe('active');
     expect(rar.engine).toBe('archive');

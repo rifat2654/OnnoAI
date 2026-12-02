@@ -10,6 +10,12 @@ COPY package.json package-lock.json ./
 COPY apps/api/package.json ./apps/api/package.json
 RUN npm ci
 COPY . .
+# eBook Converter: a Bengali-capable font (Hind Siliguri, SIL OFL) so
+# LibreOffice shapes Bengali text correctly in generated PDFs — the
+# base image ships no Bengali font, which garbled PDF text output.
+RUN mkdir -p /usr/share/fonts/truetype/onno \
+  && cp apps/api/assets/fonts/*.ttf /usr/share/fonts/truetype/onno/ \
+  && fc-cache -f
 RUN npm run build
 ENV NODE_ENV=production
 ENV DATABASE_PATH=/data/onno.db

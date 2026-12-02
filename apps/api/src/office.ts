@@ -62,8 +62,19 @@ export function convertOfficeToPdf(input: Buffer, ext: string, workRoot: string)
   return run;
 }
 
+/** Convert a standalone HTML document to PDF through the same
+ * single-flight LibreOffice queue (used by the eBook Converter for
+ * its PDF output — LibreOffice's text layout shapes Bengali and
+ * other complex scripts correctly). HTML is accepted ONLY through
+ * this entry point; the office endpoint's format set is unchanged. */
+export function convertHtmlToPdf(input: Buffer, workRoot: string): Promise<Buffer> {
+  const run = chain.then(() => doConvert(input, 'html', workRoot));
+  chain = run.catch(() => undefined);
+  return run;
+}
+
 async function doConvert(input: Buffer, ext: string, workRoot: string): Promise<Buffer> {
-  if (!OFFICE_INPUT_EXTS.has(ext)) throw new Error('UNSUPPORTED_OFFICE_FORMAT');
+  if (ext !== 'html' && !OFFICE_INPUT_EXTS.has(ext)) throw new Error('UNSUPPORTED_OFFICE_FORMAT');
   const base = join(workRoot, 'office-jobs');
   mkdirSync(base, { recursive: true });
   if (!profileDir) {

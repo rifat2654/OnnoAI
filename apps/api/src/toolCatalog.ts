@@ -15,7 +15,7 @@ export interface CatalogTool {
   id: string;
   icon: string;
   cat: string;
-  engine: 'chat' | 'ai' | 'view' | 'canvas' | 'ffmpeg' | 'pdf' | 'pending' | 'data' | 'pptx' | 'url' | 'onnx' | 'tts' | 'podcast' | 'react' | 'font' | 'archive' | 'office' | 'external';
+  engine: 'chat' | 'ai' | 'view' | 'canvas' | 'ffmpeg' | 'pdf' | 'pending' | 'data' | 'pptx' | 'url' | 'onnx' | 'tts' | 'podcast' | 'react' | 'font' | 'archive' | 'office' | 'external' | 'ebook';
   status: 'active' | 'pending';
   preset?: string;
   needsFile?: 'image' | 'audio' | 'document' | 'any';

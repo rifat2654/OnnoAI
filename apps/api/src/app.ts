@@ -29,6 +29,7 @@ import { fetchPublicPage } from './urlAnalyze.js';
 import { ttsBnStatus, generateBnSpeech, TTS_BN_MAX_CHARS, TTS_BN_SPEAKERS } from './ttsBn.js';
 import { officeStatus, convertOfficeToPdf, OFFICE_INPUT_EXTS, OFFICE_MAX_BYTES } from './office.js';
 import { getExtProviders, getExtProvider, setExtProvider, extQuotaStatus, reserveExtLaunch, EXT_TOOL_IDS } from './extGateway.js';
+import { convertEbook, inspectEbook, EbookError, EBOOK_MAX_BYTES, type EbookOutputFormat } from './ebook.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
@@ -1858,6 +1859,79 @@ export function createApp(db: Db) {
     } catch (e) {
       console.error('[office] conversion failed:', e);
       return res.status(500).json({ error: 'OFFICE_CONVERSION_FAILED' });
+    }
+  });
+
+  /* Onno AI eBook Converter (native): inspect detects the REAL
+   * format from file signatures and returns metadata + the outputs
+   * the compatibility matrix allows; convert parses the book and
+   * writes the target format, optionally applying metadata edits
+   * and a replacement cover. Concurrency is capped so parallel jobs
+   * cannot exhaust the trial plan's RAM; PDF output additionally
+   * flows through the single-flight LibreOffice queue. DRM-protected
+   * books are refused — protection is never bypassed. */
+  let ebookInFlight = 0;
+  const EBOOK_MAX_CONCURRENT = 2;
+  const EBOOK_OUTPUTS: EbookOutputFormat[] = ['epub', 'pdf', 'txt', 'html', 'docx'];
+  app.get('/api/tools/ebook/status', (_req, res) => res.json({ ready: true, pdfReady: officeStatus().ready, maxBytes: EBOOK_MAX_BYTES }));
+  app.post('/api/tools/ebook-inspect', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const fileId = parseInt(String(req.body?.fileId ?? ''), 10);
+    if (!fileId) return res.status(400).json({ error: 'An uploaded book file is required.' });
+    const src = getFile(db, u.id, fileId);
+    if (!src) return res.status(404).json({ error: 'File not found.' });
+    try {
+      const info = await inspectEbook(readFileSync(fileDiskPath(src.storage_name)));
+      return res.json(info);
+    } catch (e) {
+      if (e instanceof EbookError) return res.status(400).json({ error: e.code, message: e.message });
+      console.error('[ebook] inspect failed:', e);
+      return res.status(500).json({ error: 'EBOOK_INSPECT_FAILED' });
+    }
+  });
+  app.post('/api/tools/ebook-convert', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const fileId = parseInt(String(req.body?.fileId ?? ''), 10);
+    if (!fileId) return res.status(400).json({ error: 'An uploaded book file is required.' });
+    const src = getFile(db, u.id, fileId);
+    if (!src) return res.status(404).json({ error: 'File not found.' });
+    const to = String(req.body?.to ?? '') as EbookOutputFormat;
+    if (!EBOOK_OUTPUTS.includes(to)) return res.status(400).json({ error: 'Choose a valid output format.' });
+    if (to === 'pdf' && officeStatus().state !== 'ready') return res.status(503).json({ error: 'PDF_NOT_AVAILABLE', message: 'PDF output is not available on the server right now.' });
+    if (ebookInFlight >= EBOOK_MAX_CONCURRENT) return res.status(429).json({ error: 'EBOOK_BUSY', message: 'Another conversion is in progress. Please try again in a moment.' });
+    if (!quotaGate(res, u.id)) return;
+    let newCover: { data: Buffer; mediaType: string } | null = null;
+    const coverFileId = parseInt(String(req.body?.coverFileId ?? ''), 10);
+    if (coverFileId) {
+      const cf = getFile(db, u.id, coverFileId);
+      if (!cf) return res.status(404).json({ error: 'Cover file not found.' });
+      if (cf.kind !== 'image' || !['image/jpeg', 'image/png', 'image/webp'].includes(cf.mime)) {
+        return res.status(400).json({ error: 'The cover must be a JPG, PNG or WebP image.' });
+      }
+      newCover = { data: readFileSync(fileDiskPath(cf.storage_name)), mediaType: cf.mime };
+    }
+    const metaIn = (req.body?.meta && typeof req.body.meta === 'object') ? req.body.meta : undefined;
+    ebookInFlight++;
+    try {
+      const input = readFileSync(fileDiskPath(src.storage_name));
+      const { doc, out, from } = await convertEbook(input, to, resolve(config.uploadsDir), metaIn, newCover);
+      const base = (doc.meta.title || src.original_name.replace(/\.[^.]+$/, '') || 'book').replace(/[^\p{L}\p{N} _.-]+/gu, '').trim().slice(0, 80) || 'book';
+      const storageName = `${randomUUID()}.${out.ext}`;
+      writeFileSync(fileDiskPath(storageName), out.data);
+      const f = createFile(db, { userId: u.id, kind: 'document', originalName: `${base}.${out.ext}`, mime: out.mime, size: out.data.length, storageName });
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: 'onno-ebook', model: `${from}->${to}`, promptTokens: 0, completionTokens: 0, routingReason: 'tool:ebook-convert', attempts: [] });
+      markToolUsed(db, u.id, 'ebook-convert');
+      return res.status(201).json({ file: publicFile(f), from, to, chapters: doc.chapters.length });
+    } catch (e) {
+      if (e instanceof EbookError) return res.status(400).json({ error: e.code, message: e.message });
+      console.error('[ebook] conversion failed:', e);
+      return res.status(500).json({ error: 'EBOOK_CONVERSION_FAILED' });
+    } finally {
+      ebookInFlight--;
     }
   });
 

@@ -27,6 +27,12 @@ const OFFICE_MIMES = new Set([
   'application/rtf',
 ]);
 
+/* eBook Converter: ebook containers are storable as documents so the
+ * converter can work on them. Their text is NOT extracted here (they
+ * are binary containers; the converter parses them properly). */
+export const EBOOK_EXTS = new Set(['epub', 'mobi', 'azw3']);
+const EBOOK_MIMES = new Set(['application/epub+zip', 'application/x-mobipocket-ebook', 'application/vnd.amazon.ebook', 'application/vnd.amazon.mobi8-ebook']);
+
 export type IntakeKind = 'image' | 'document' | 'audio';
 
 export function detectKind(mime: string, name: string): IntakeKind | null {
@@ -37,6 +43,7 @@ export function detectKind(mime: string, name: string): IntakeKind | null {
   if (m === 'application/pdf' || ext === 'pdf') return 'document';
   if (TEXT_MIMES.has(m) || ['txt', 'md', 'csv', 'json'].includes(ext)) return 'document';
   if (OFFICE_MIMES.has(m) || OFFICE_EXTS.has(ext)) return 'document';
+  if (EBOOK_MIMES.has(m) || EBOOK_EXTS.has(ext)) return 'document';
   return null;
 }
 
@@ -48,6 +55,9 @@ export async function extractText(buffer: Buffer, mime: string, name: string): P
   // "text". Honest null — the file is stored for tools (Office->PDF),
   // not presented as readable text.
   if (OFFICE_EXTS.has(ext) || OFFICE_MIMES.has(m)) return null;
+  // eBook containers: same rule — stored for the eBook Converter,
+  // never decoded as if they were plain text.
+  if (EBOOK_EXTS.has(ext) || EBOOK_MIMES.has(m)) return null;
   try {
     if (isPdf) {
       const { extractText: extractPdfText, getDocumentProxy } = await import('unpdf');

@@ -4135,6 +4135,31 @@ function openToolSheet(id) {
         <div class="chip" id="oFileChip" style="margin:0 0 8px"></div>
         <button class="btn" id="oDl" style="width:100%">⬇ ${t('downloadBtn')} (.pdf)</button>
       </div>`;
+  } else if (tool.engine === 'ebook' && tool.status === 'active') {
+    const fld = 'width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);font-size:14px;outline:none;margin:0 0 8px';
+    body = `
+      <input id="ebFile" type="file" accept=".epub,.txt,.html,.htm,.docx,.mobi,.azw3" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px">
+      <p style="color:var(--muted);font-size:12px;margin:8px 2px" id="ebInfo">EPUB / TXT / HTML / DOCX / MOBI (max 10 MB). AZW3 is not supported.</p>
+      <div id="ebForm" hidden>
+        <p style="color:var(--muted);font-size:12px;margin:4px 2px 8px">${t('ebMetaNote')}</p>
+        <input id="ebTitle" placeholder="${t('ebTitlePh')}" style="${fld}">
+        <input id="ebAuthor" placeholder="${t('ebAuthorPh')}" style="${fld}">
+        <input id="ebLang" placeholder="${t('ebLangPh')}" style="${fld}">
+        <input id="ebPub" placeholder="${t('ebPubPh')}" style="${fld}">
+        <input id="ebDate" placeholder="${t('ebDatePh')}" style="${fld}">
+        <textarea id="ebDesc" rows="2" placeholder="${t('ebDescPh')}" style="${fld}"></textarea>
+        <p style="color:var(--muted);font-size:12px;margin:2px 2px 6px" id="ebCoverNote"></p>
+        <label style="display:block;font-size:13px;color:var(--muted);margin:0 2px 6px">${t('ebCoverLbl')}</label>
+        <input id="ebCover" type="file" accept=".jpg,.jpeg,.png,.webp" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px">
+        <label style="display:block;font-size:13px;color:var(--muted);margin:10px 2px 6px">${t('ebOutLbl')}</label>
+        <select id="ebOut" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);font-size:14px"></select>
+      </div>
+      <button class="btn" id="ebGo" style="width:100%;margin-top:10px">▶ ${t('ebConvertBtn')}</button>
+      <p class="form-msg" id="ebMsg"></p>
+      <div id="ebDone" hidden style="margin-top:10px">
+        <div class="chip" id="ebFileChip" style="margin:0 0 8px"></div>
+        <button class="btn" id="ebDl" style="width:100%">⬇ ${t('downloadBtn')}</button>
+      </div>`;
   } else if (tool.engine === 'url' && tool.status === 'active') {
     body = `
       <input id="uUrl" type="url" placeholder="https://example.com/article" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px;outline:none">
@@ -4291,6 +4316,73 @@ function openToolSheet(id) {
       }
       oBtn.disabled = false;
       oBtn.textContent = '▶ ' + t('runBtn');
+    };
+  }
+  if (tool.engine === 'ebook' && tool.status === 'active') {
+    let ebFileId = null;
+    let ebOutputs = [];
+    const ebFileInput = document.getElementById('ebFile');
+    if (ebFileInput) ebFileInput.onchange = async () => {
+      const msg = document.getElementById('ebMsg');
+      const info = document.getElementById('ebInfo');
+      const file = ebFileInput.files && ebFileInput.files[0];
+      ebFileId = null;
+      document.getElementById('ebForm').hidden = true;
+      if (!file) return;
+      if (msg) formMsg(msg, '⏳ ' + t('toolWorking'));
+      try {
+        const up = await uploadUserFile(file);
+        const { ok, data } = await apiSend('/api/tools/ebook-inspect', 'POST', { fileId: up.id });
+        if (!ok) throw new Error((data && (data.message || data.error)) || 'Inspect failed');
+        ebFileId = up.id;
+        ebOutputs = data.outputs || [];
+        if (info) info.textContent = t('ebDetected', { fmt: String(data.format).toUpperCase(), chapters: data.chapters, images: data.images });
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+        set('ebTitle', data.meta && data.meta.title); set('ebAuthor', data.meta && data.meta.author);
+        set('ebLang', data.meta && data.meta.language); set('ebPub', data.meta && data.meta.publisher);
+        set('ebDate', data.meta && data.meta.date); set('ebDesc', data.meta && data.meta.description);
+        const cn = document.getElementById('ebCoverNote');
+        if (cn) cn.textContent = data.hasCover ? t('ebHasCover') : t('ebNoCover');
+        const sel = document.getElementById('ebOut');
+        if (sel) sel.innerHTML = ebOutputs.map((o) => `<option value="${o}">${o.toUpperCase()}</option>`).join('');
+        document.getElementById('ebForm').hidden = false;
+        if (msg) formMsg(msg, '');
+        if (!ebOutputs.length && msg) formMsg(msg, t('ebUnsupported'));
+      } catch (e) {
+        if (msg) formMsg(msg, (e && e.message) || t('wentWrong'));
+      }
+    };
+    const ebBtn = document.getElementById('ebGo');
+    if (ebBtn) ebBtn.onclick = async () => {
+      const msg = document.getElementById('ebMsg');
+      if (!ebFileId) { if (msg) formMsg(msg, t('pickFileFirst')); return; }
+      const to = (document.getElementById('ebOut') || {}).value;
+      if (!to) { if (msg) formMsg(msg, t('ebUnsupported')); return; }
+      ebBtn.disabled = true;
+      ebBtn.textContent = '⏳ ' + t('toolWorking');
+      try {
+        let coverFileId = null;
+        const coverInput = document.getElementById('ebCover');
+        const coverFile = coverInput && coverInput.files && coverInput.files[0];
+        if (coverFile) { const cup = await uploadUserFile(coverFile); coverFileId = cup.id; }
+        const val = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+        const meta = { title: val('ebTitle'), author: val('ebAuthor'), language: val('ebLang'), publisher: val('ebPub'), date: val('ebDate'), description: val('ebDesc') };
+        const payload = { fileId: ebFileId, to, meta };
+        if (coverFileId) payload.coverFileId = coverFileId;
+        const { ok, data } = await apiSend('/api/tools/ebook-convert', 'POST', payload);
+        if (!ok) throw new Error((data && (data.message || data.error)) || 'Conversion failed');
+        if (msg) formMsg(msg, '✅ ' + t('mediaDone'), true);
+        const done = document.getElementById('ebDone');
+        const chip = document.getElementById('ebFileChip');
+        if (done) done.hidden = false;
+        if (chip) chip.textContent = '📖 ' + data.file.name + ' • ' + Math.max(1, Math.round(data.file.size / 1024)) + ' KB';
+        const dl = document.getElementById('ebDl');
+        if (dl) dl.onclick = () => downloadUserFile(data.file.id, data.file.name);
+      } catch (e) {
+        if (msg) formMsg(msg, (e && e.message) || t('wentWrong'));
+      }
+      ebBtn.disabled = false;
+      ebBtn.textContent = '▶ ' + t('ebConvertBtn');
     };
   }
   if (tool.engine === 'url' && tool.status === 'active') {
