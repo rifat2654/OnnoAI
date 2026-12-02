@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { welcomeText, helpText, aboutText, sectionText } from '../bot.js';
+import { welcomeText, helpText, aboutText, sectionText, catalogText } from '../bot.js';
 
 /* Global button audit (2026-12-02) regression guards.
  * Finding: the bot's section replies + welcome/help texts hardcoded
@@ -29,6 +29,18 @@ describe('bot texts tell the truth about live sections', () => {
   it('the bot section fallthrough offers the Open App button', () => {
     const bot = readFileSync(new URL('../bot.ts', import.meta.url), 'utf8');
     expect(bot).toContain('kb2.webApp');
+  });
+  it('an empty Market/Books catalog says Live-but-empty, never Coming Soon', () => {
+    // Caught in the owner's live button test 2026-12-02 11:11: Market
+    // has 0 published products, so its bot reply called the LIVE
+    // Market "🚧 Coming Soon" — contradicting About/Help/the website.
+    const s = { emoji: '🛒', title: 'Onno Market', tagline: 'Digital products & services' };
+    expect(catalogText(s, 0)).toContain('is live');
+    expect(catalogText(s, 0)).not.toContain('Coming Soon');
+    expect(catalogText(s, 0, 'bn')).toContain('লাইভ');
+    expect(catalogText(s, 0, 'bn')).not.toContain('শীঘ্রই আসছে');
+    expect(catalogText(s, 2)).toContain('2 products available');
+    expect(catalogText(s, 1, 'bn')).toContain('1টি পণ্য');
   });
   it('no orphaned section: callback handlers remain (no keyboard ever emitted them)', () => {
     const bot = readFileSync(new URL('../bot.ts', import.meta.url), 'utf8');

@@ -48,6 +48,22 @@ function langOf(db: Db, telegramId: number | null): BotLang {
   return u && getSettings(db, u.id).language === 'bn' ? 'bn' : 'en';
 }
 
+/* Market/Books reply. The empty-catalog branch previously said
+ * "🚧 Coming Soon" (found live 2026-12-02: Market has 0 published
+ * products, so the bot called the LIVE Market "coming soon" while
+ * About/Help/the website all say it is live). An empty catalog is not
+ * an unbuilt section — mirror the Agents pattern: live, just empty. */
+export function catalogText(s: { emoji: string; title: string; tagline: string }, n: number, lang: BotLang = 'en'): string {
+  if (lang === 'bn') {
+    return n > 0
+      ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n}টি পণ্য পাওয়া যাচ্ছে</b> — Mini App খুলে দেখুন, খুঁজুন ও বিস্তারিত দেখুন।`
+      : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${s.title} লাইভ</b> — এখানে এখনো কোনো পণ্য প্রকাশিত হয়নি। Owner প্রকাশ করলেই Mini App-এ দেখা যাবে।`;
+  }
+  return n > 0
+    ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n} product${n === 1 ? '' : 's'} available</b> — open the Mini App to browse, search and view details.`
+    : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${s.title} is live</b> — no products have been published here yet. New products will appear in the Mini App as soon as the Owner publishes them.`;
+}
+
 export function sectionText(id: string, lang: BotLang = 'en'): string {
   const s = getSection(id)!;
   // Status-aware (button audit fix, 2026-12-02): this text previously
@@ -161,13 +177,7 @@ export function createBot(db: Db): Bot {
     if (id === 'market' || id === 'books') {
       const s = getSection(id)!;
       const n = countPublished(db, id);
-      const text = lang === 'bn'
-        ? (n > 0
-          ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n}টি পণ্য পাওয়া যাচ্ছে</b> — Mini App খুলে দেখুন, খুঁজুন ও বিস্তারিত দেখুন।`
-          : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>শীঘ্রই আসছে</b>\nএখানে এখনো কোনো পণ্য প্রকাশিত হয়নি। Owner প্রকাশ করলেই Mini App-এ দেখা যাবে।`)
-        : (n > 0
-          ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n} product${n === 1 ? '' : 's'} available</b> — open the Mini App to browse, search and view details.`
-          : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>Coming Soon</b>\nNo products have been published here yet. New products will appear in the Mini App as soon as the Owner publishes them.`);
+      const text = catalogText(s, n, lang);
       const kb = new InlineKeyboard();
       if (config.webAppUrl) kb.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
       kb.text('⬅️ Back to Menu', 'menu');
