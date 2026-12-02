@@ -7,6 +7,7 @@
  * No second copy of the data exists anywhere.
  */
 import { readFileSync } from 'node:fs';
+import { searchStatus, searchVerified } from './search.js';
 
 export interface CatalogTool {
   id: string;
@@ -29,15 +30,28 @@ export interface CatalogCat { id: string; icon: string; name: { en: string; bn?:
 let cache: { cats: CatalogCat[]; tools: CatalogTool[] } | null = null;
 
 export function loadToolCatalog(): { cats: CatalogCat[]; tools: CatalogTool[] } {
-  if (cache) return cache;
-  const path = new URL('../public/miniapp/tools.js', import.meta.url);
-  const src = readFileSync(path, 'utf8');
-  const fakeWindow: Record<string, unknown> = {};
-  new Function('window', src)(fakeWindow);
-  const tools = (fakeWindow.ONNO_TOOLS as CatalogTool[]) || [];
-  const cats = (fakeWindow.ONNO_TOOL_CATS as CatalogCat[]) || [];
-  cache = { cats, tools };
-  return cache;
+  if (!cache) {
+    const path = new URL('../public/miniapp/tools.js', import.meta.url);
+    const src = readFileSync(path, 'utf8');
+    const fakeWindow: Record<string, unknown> = {};
+    new Function('window', src)(fakeWindow);
+    const tools = (fakeWindow.ONNO_TOOLS as CatalogTool[]) || [];
+    const cats = (fakeWindow.ONNO_TOOL_CATS as CatalogCat[]) || [];
+    cache = { cats, tools };
+  }
+  // Stage 9D live override: Web Research shows Active on the bot and
+  // website only when a search provider key exists AND at least one
+  // real search has succeeded (search_verified) — never before.
+  const tools = cache.tools.map((t) => {
+    if (t.id !== 'web-research' || t.status === 'active') return t;
+    try {
+      if (searchStatus().configured && searchVerified()) {
+        return { ...t, status: 'active' as const, engine: 'view' as const, view: 'research', blocker: undefined };
+      }
+    } catch { /* search module not initialized in this context */ }
+    return t;
+  });
+  return { cats: cache.cats, tools };
 }
 
 export function getCatalogTool(id: string): CatalogTool | null {

@@ -30,7 +30,7 @@ import { ttsBnStatus, generateBnSpeech, TTS_BN_MAX_CHARS, TTS_BN_SPEAKERS } from
 import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
-import { searchStatus, webSearch } from './search.js';
+import { searchStatus, webSearch, initSearchQuota } from './search.js';
 import { createResearchJob, getResearchJob, listResearchJobs, runResearchJob } from './research.js';
 import { createProject, listProjects, getProject, deleteProject, listCodeFiles, upsertCodeFile, deleteCodeFile, staticCheck, projectContext, parseAssistReply, ASSIST_SYSTEM_PROMPT } from './code.js';
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
@@ -183,6 +183,7 @@ const CHAT_STREAMING_ENABLED = (process.env.CHAT_STREAMING_ENABLED ?? 'true').to
 const CLIENT_MSG_ID_RE = /^[A-Za-z0-9_-]{8,80}$/;
 
 export function createApp(db: Db) {
+  initSearchQuota(db);
   const app = express();
   // Railway is a single proxy hop: req.ip = first X-Forwarded-For entry,
   // which is what the per-IP rate-limit buckets key on (§B2).
@@ -2038,6 +2039,9 @@ export function createApp(db: Db) {
     } catch (e: any) {
       if (e?.code === 'SEARCH_NOT_CONFIGURED') {
         return res.status(501).json({ error: 'Web search is not configured on the server yet.', code: 'SEARCH_NOT_CONFIGURED' });
+      }
+      if (e?.code === 'SEARCH_FREE_QUOTA_EXHAUSTED') {
+        return res.status(429).json({ error: e.message, code: 'SEARCH_FREE_QUOTA_EXHAUSTED' });
       }
       return res.status(502).json({ error: 'The search provider could not answer just now.' });
     }
