@@ -2023,6 +2023,12 @@ async function studioWorkspace(projectId) {
         <div class="field"><input id="spExtUrl" type="url" placeholder="${t('extRecordPh')}"></div>
         <button class="btn" id="spExtBtn" style="width:100%">${t('extRecord')}</button>
       </div>
+      <div class="card" style="margin-top:10px">
+        <h4 style="margin:0 0 6px">${t('assetsTitle')}</h4>
+        <div id="spAssets"></div>
+        <label class="btn" style="display:block;text-align:center;padding:9px;margin-top:8px">${t('assetsUpload')}<input id="spAssetFile" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.svg,.ico,.woff,.woff2,.ttf,.otf,.mp4,.webm" style="display:none"></label>
+        <p class="muted" style="margin:6px 0 0">${t('assetsHint')}</p>
+      </div>
     </div>
     <div class="ws-pane" id="wsPaneEditor">
       <div class="card">
@@ -2032,6 +2038,14 @@ async function studioWorkspace(projectId) {
         <div class="field" style="margin-top:12px"><label>${t('proAiEdit')}</label><input id="spAiEdit" type="text" maxlength="2000" placeholder="${t('proAiEditPh')}"></div>
         <button class="btn" id="spAiEditBtn" style="width:100%">${t('proAiEdit')}</button>
         <p class="muted" style="margin:8px 0 0">${t('proNote')}</p>
+      </div>
+      <div class="card" style="margin-top:10px">
+        <h4 style="margin:0 0 6px">${t('studioChatTitle')}</h4>
+        <div id="spChatMsgs" style="height:260px;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:4px 2px"></div>
+        <div style="display:flex;gap:6px;margin-top:8px">
+          <input id="spChatInput" type="text" maxlength="4000" placeholder="${t('studioChatPh')}" style="flex:1;padding:11px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <button class="btn" id="spChatSend" style="padding:11px 16px">${t('chatSend')}</button>
+        </div>
       </div>
     </div>
     <div class="ws-pane" id="wsPanePreview">
@@ -2146,6 +2160,51 @@ async function studioWorkspace(projectId) {
     smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
     if (res.ok) studioWorkspace(projectId);
   });
+  /* --- Assets (Phase 4) --- */
+  const renderAssets = async () => {
+    const abox = document.getElementById('spAssets');
+    if (!abox) return;
+    const ar = await apiGet('/api/studio/projects/' + projectId + '/assets');
+    const assets = ar.ok ? ar.data.assets : [];
+    abox.innerHTML = assets.length ? assets.map((a) => `<div class="row-card"><span><h3 style="font-size:13px">assets/${esc(a.name)}</h3><p>${Math.max(1, Math.round(a.size / 1024))} KB</p></span><span style="margin:0 0 0 auto"><button class="btn" data-sp-asset-del="${a.id}" style="padding:6px 10px;background:#b91c1c">✕</button></span></div>`).join('') : `<p class="muted">${t('assetsEmpty')}</p>`;
+    abox.querySelectorAll('[data-sp-asset-del]').forEach((b) => b.onclick = async () => { await apiSend('/api/studio/projects/' + projectId + '/assets/' + b.dataset.spAssetDel, 'DELETE', {}); renderAssets(); loadPreview(); });
+  };
+  renderAssets();
+  document.getElementById('spAssetFile').onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    try {
+      const fd = new FormData(); fd.append('file', file);
+      const headers = {}; if (tg) headers['x-init-data'] = tg.initData; if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+      const resp = await fetch('/api/studio/projects/' + projectId + '/assets', { method: 'POST', headers, body: fd });
+      if (!resp.ok) throw new Error('upload failed');
+      renderAssets(); loadPreview();
+    } catch (e) { smsg(t('loadError'), false); }
+  };
+  /* --- Project AI chat (Phase 4) --- */
+  const chatBox = document.getElementById('spChatMsgs');
+  let chatMessages = [];
+  const paintChat = () => {
+    chatBox.innerHTML = chatMessages.map((m) => m.role === 'user'
+      ? `<div style="align-self:flex-end;max-width:88%;background:var(--grad);color:#fff;padding:8px 11px;border-radius:14px;white-space:pre-wrap">${esc(m.content)}</div>`
+      : `<div style="align-self:flex-start;max-width:92%;background:var(--surface);border:1px solid var(--border);padding:8px 11px;border-radius:14px;white-space:pre-wrap">${esc(m.content)}</div>`).join('');
+    chatBox.scrollTop = chatBox.scrollHeight;
+  };
+  (async () => { const cr = await apiGet('/api/studio/projects/' + projectId + '/chat'); if (cr.ok) { chatMessages = cr.data.messages; paintChat(); } })();
+  const sendChat = async () => {
+    const input = document.getElementById('spChatInput');
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    chatMessages.push({ role: 'user', content: text }); paintChat();
+    const btn = document.getElementById('spChatSend'); btn.disabled = true;
+    const res = await apiSend('/api/studio/projects/' + projectId + '/chat', 'POST', { message: text });
+    btn.disabled = false;
+    if (res.ok) { chatMessages.push({ role: 'assistant', content: res.data.reply }); paintChat(); }
+    else smsg(et(res.data.error) || t('loadError'), false);
+  };
+  document.getElementById('spChatSend').onclick = sendChat;
+  document.getElementById('spChatInput').onkeydown = (e) => { if (e.key === 'Enter') sendChat(); };
   /* --- Served preview + console (Phase 2) --- */
   const frame = document.getElementById('studioFrame');
   const consoleLines = document.getElementById('studioConsoleLines');

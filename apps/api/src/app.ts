@@ -61,6 +61,7 @@ import { redeemSsoToken } from './sso.js';
 import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zipStore, unzipFiles, staticChecks, STUDIO_PRO_SYSTEM_PROMPT, parseGeneratedProject, STUDIO_MAX_PROMPT_CHARS, STUDIO_MULTI_STAGE_THRESHOLD, runMultiStageGeneration, studioGenerationErrorMessage, StudioJobCancelledError, duplicateStudioProject } from './studioPro.js';
 import { createStudioJob, getStudioJob, listStudioJobs, updateStudioJob, requestJobCancel, isCancelRequested, logJobEvent, listJobEvents, markInterruptedJobs, toClientJob, newJobId } from './studioJobs.js';
 import { mintPreviewToken, verifyPreviewToken, resolvePreviewFile, injectConsoleBridge } from './preview.js';
+import { listStudioMessages, addStudioMessage, sanitizeAssetName, listStudioAssets, addStudioAsset, getStudioAssetByName, deleteStudioAsset } from './studioChat.js';
 import { publishNative, stopDeployment, listDeployments, recordExternalDeployment, resolveHosted, externalProvidersStatus } from './hosting.js';
 import { listHostingPlans, getHostingPlan, updateHostingPlan, getSubscription, effectivePlan, getWallet, updateWalletSettings, walletApply, walletHistory, usageSummary, createInvoice, listInvoices, validateCoupon } from './billing.js';
 import { paymentsStatus, buildInitParams, createTransaction, handleIpn, markCallback, listTransactions } from './payments.js';
@@ -2183,6 +2184,7 @@ export function createApp(db: Db) {
           files = parsed.files; summary = parsed.summary; missing = [];
         }
         if (isCancelRequested(db, jobId)) throw new StudioJobCancelledError();
+        if (result?.design) logJobEvent(db, jobId, 'design', 'info', 'Design brief created — saved as DESIGN.md in the project.');
         const project = saveStudioProject(db, userId, { name, prompt, kind, html: files.find((f) => f.path === 'index.html')!.content });
         const saved = saveProjectFiles(db, userId, project.id, files, 'generated-multi');
         if (!saved.ok) {
@@ -2287,6 +2289,101 @@ export function createApp(db: Db) {
     logJobEvent(db, job.id, 'queue', 'info', `Retry of job ${old.id}.`);
     runStudioGenerationJob(job.id, u.id);
     return res.status(202).json({ mode: 'multi', jobId: job.id, retryOf: old.id });
+  });
+
+  /* Studio Phase 4 — per-project AI chat. Context is the project's real
+   * state (files, assets, index.html excerpt) + the saved conversation. */
+  app.get('/api/studio/projects/:id/chat', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const messages = listStudioMessages(db, u.id, Number(req.params.id));
+    if (!messages) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ messages });
+  });
+  app.post('/api/studio/projects/:id/chat', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const pid = Number(req.params.id);
+    const project = getStudioProject(db, u.id, pid);
+    if (!project) return res.status(404).json({ error: 'Project not found.' });
+    const message = String(req.body?.message ?? '').trim();
+    if (!message) return res.status(400).json({ error: 'Write a message first.' });
+    if (message.length > 4000) return res.status(400).json({ error: 'Message is too long (max 4000 characters).' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const files = getProjectFiles(db, u.id, pid) ?? [];
+    const assets = listStudioAssets(db, u.id, pid) ?? [];
+    const history = (listStudioMessages(db, u.id, pid, 40) ?? []).slice(-20).map((m) => ({ role: m.role, content: m.content }));
+    addStudioMessage(db, u.id, pid, 'user', message);
+    const indexHtml = (files.find((f) => f.path === 'index.html')?.content ?? '').slice(0, 12_000);
+    const systemPrompt =
+      `You are the AI assistant inside Onno Studio, helping the owner with ONE project: "${project.name}" (kind: ${project.kind}).\n` +
+      `Project files: ${files.map((f) => `${f.path} (${f.content.length} chars)`).join(', ') || '(none)'}.\n` +
+      (assets.length ? `Project assets (usable in pages as assets/<name>): ${assets.map((a) => 'assets/' + a.name).join(', ')}.\n` : '') +
+      `Current index.html (may be truncated):\n${indexHtml}\n\n` +
+      `Answer questions about this project, explain its code, plan improvements and write copy. Be concrete and brief. ` +
+      `You cannot edit files from chat: when the user wants a change applied, describe it clearly and tell them to run it via the AI Edit box (which saves a new version). Never claim you changed files when you did not.`;
+    try {
+      const r = await engineComplete(db, { systemPrompt, history, message });
+      addStudioMessage(db, u.id, pid, 'assistant', r.text);
+      recordDirect(db, { userId: u.id, taskType: 'automation', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'studio_chat' });
+      return res.status(201).json({ reply: r.text, model: r.model });
+    } catch (e) {
+      console.error('[studio] project chat failed', pid, e);
+      return res.status(502).json({ error: studioGenerationErrorMessage(e) });
+    }
+  });
+
+  /* Studio Phase 4 — project assets (uploads on the volume, served to
+   * the preview under assets/<name>; owner-scoped everywhere). */
+  const ASSET_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.ico', '.woff', '.woff2', '.ttf', '.otf', '.mp4', '.webm']);
+  const assetUpload = multer({
+    storage: multer.diskStorage({
+      destination: (req, _file, cb) => {
+        const dir = join(config.uploadsDir, 'studio-assets', String((req as any).studioUserId ?? 0));
+        mkdirSync(dir, { recursive: true });
+        cb(null, dir);
+      },
+      filename: (_req, file, cb) => cb(null, `${Date.now()}-${randomBytes(6).toString('hex')}${extname(file.originalname).toLowerCase()}`),
+    }),
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+      if (ASSET_EXTS.has(extname(file.originalname).toLowerCase())) cb(null, true);
+      else cb(new Error('File type not allowed'));
+    },
+  });
+  app.get('/api/studio/projects/:id/assets', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const assets = listStudioAssets(db, u.id, Number(req.params.id));
+    if (!assets) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ assets });
+  });
+  app.post('/api/studio/projects/:id/assets', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const pid = Number(req.params.id);
+    if (!getStudioProject(db, u.id, pid)) return res.status(404).json({ error: 'Project not found.' });
+    (req as any).studioUserId = u.id;
+    assetUpload.single('file')(req, res, (err: any) => {
+      if (err || !req.file) return res.status(400).json({ error: 'Upload failed — images, fonts or short videos up to 5 MB.' });
+      const name = sanitizeAssetName(String(req.body?.name ?? '') || req.file.originalname);
+      const previous = getStudioAssetByName(db, u.id, pid, name);
+      const asset = addStudioAsset(db, u.id, pid, { name, mime: req.file.mimetype, size: req.file.size, storedName: req.file.filename });
+      if (previous && previous.storedName !== req.file.filename) {
+        const old = join(config.uploadsDir, 'studio-assets', String(u.id), previous.storedName);
+        if (existsSync(old)) unlinkSync(old);
+      }
+      return res.status(201).json({ asset });
+    });
+  });
+  app.delete('/api/studio/projects/:id/assets/:assetId', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const removed = deleteStudioAsset(db, u.id, Number(req.params.id), Number(req.params.assetId));
+    if (!removed) return res.status(404).json({ error: 'Asset not found.' });
+    const fp = join(config.uploadsDir, 'studio-assets', String(u.id), removed.storedName);
+    if (existsSync(fp)) unlinkSync(fp);
+    return res.json({ ok: true });
   });
 
   /* Studio Phase 2 — served draft preview. The token mint is a normal
@@ -2443,6 +2540,17 @@ export function createApp(db: Db) {
     const userId = verifyPreviewToken(String(req.params.token), pid);
     if (!userId) return res.status(404).send('Not found');
     const rel = String((req.params as any)[0] ?? '');
+    if (rel.startsWith('assets/')) {
+      // Phase 4: uploaded project assets, served from the volume.
+      const asset = getStudioAssetByName(db, userId, pid, rel.slice('assets/'.length));
+      if (!asset) return res.status(404).send('Not found');
+      const fp = resolve(join(config.uploadsDir, 'studio-assets', String(userId), asset.storedName)); // sendFile needs an absolute path
+      if (!existsSync(fp)) return res.status(404).send('Not found');
+      res.setHeader('Content-Type', asset.mime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-same-origin');
+      return res.sendFile(fp);
+    }
     const found = resolvePreviewFile(db, userId, pid, rel);
     if (!found) return res.status(404).send('Not found');
     const ext = found.path.split('.').pop()?.toLowerCase() ?? 'html';

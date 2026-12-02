@@ -192,14 +192,49 @@ export const STUDIO_MAX_PROMPT_CHARS = 50_000;
 export const STUDIO_MULTI_STAGE_THRESHOLD = 3_500;
 
 export interface ProjectPlanFile { path: string; purpose: string }
-export interface ProjectPlan { summary: string; files: ProjectPlanFile[]; features: string[] }
+export interface ProjectDesign { palette: string[]; typography: string; layout: string; notes: string }
+export interface ProjectPlan { summary: string; files: ProjectPlanFile[]; features: string[]; design?: ProjectDesign }
+
+/** Render the planner's design brief as a real project file (DESIGN.md)
+ * so the design stage leaves a visible, editable artifact in the tree. */
+export function designToMarkdown(plan: ProjectPlan): string | null {
+  const d = plan.design;
+  if (!d) return null;
+  const lines = [
+    `# Design Brief — ${plan.summary || 'Project'}`,
+    '',
+    '## Color palette',
+    ...(d.palette.length ? d.palette.map((c) => `- ${c}`) : ['- (not specified)']),
+    '',
+    '## Typography',
+    d.typography || '(not specified)',
+    '',
+    '## Layout',
+    d.layout || '(not specified)',
+    '',
+    '## Notes',
+    d.notes || '(none)',
+    '',
+    '## Planned files',
+    ...plan.files.map((f) => `- ${f.path} — ${f.purpose}`),
+    '',
+  ];
+  return lines.join('\n');
+}
+
+export function designSummaryLine(plan: ProjectPlan): string {
+  const d = plan.design;
+  if (!d) return '';
+  return `Design brief: palette ${d.palette.join(', ') || '—'}; typography ${d.typography || '—'}; layout ${d.layout || '—'}${d.notes ? `; notes ${d.notes}` : ''}`;
+}
 
 export const PLANNER_SYSTEM_PROMPT = `You are the planning stage of Onno Studio, an expert website and app builder. Read the user's complete project description and reply with ONLY a JSON object, no markdown fences, in exactly this shape:
-{"summary":"one or two sentences","files":[{"path":"index.html","purpose":"what this file does"}, ...],"features":["feature the user asked for", ...]}
+{"summary":"one or two sentences","files":[{"path":"index.html","purpose":"what this file does"}, ...],"features":["feature the user asked for", ...],"design":{"palette":["#hex or color name", ...],"typography":"fonts and type style","layout":"layout approach","notes":"design notes"}}
 Rules:
 - Always include index.html. Plan every page, stylesheet, script and data file needed to cover ALL of the user's requirements — read the whole description carefully, including details near the end.
 - Keep paths simple and relative (about.html, styles.css, app.js, data.js). At most 12 files.
-- The features list must reflect what the user actually asked for, in their terms.`;
+- The features list must reflect what the user actually asked for, in their terms.
+- The design brief must fit the user's brand, audience and any colors or style they mentioned.`;
 
 export function parseProjectPlan(text: string): ProjectPlan | null {
   const start = text.indexOf('{');
@@ -220,7 +255,18 @@ export function parseProjectPlan(text: string): ProjectPlan | null {
     if (!files.length) return null;
     if (!seen.has('index.html')) files.unshift({ path: 'index.html', purpose: 'Main entry page' });
     const features = Array.isArray(obj.features) ? obj.features.map((x: any) => String(x).slice(0, 160)).filter(Boolean).slice(0, 30) : [];
-    return { summary: String(obj.summary ?? '').slice(0, 400), files, features };
+    let design: ProjectDesign | undefined;
+    if (obj.design && typeof obj.design === 'object') {
+      const palette = Array.isArray(obj.design.palette) ? obj.design.palette.map((x: any) => String(x).slice(0, 60)).filter(Boolean).slice(0, 8) : [];
+      design = {
+        palette,
+        typography: String(obj.design.typography ?? '').slice(0, 300),
+        layout: String(obj.design.layout ?? '').slice(0, 300),
+        notes: String(obj.design.notes ?? '').slice(0, 500),
+      };
+      if (!palette.length && !design.typography && !design.layout && !design.notes) design = undefined;
+    }
+    return { summary: String(obj.summary ?? '').slice(0, 400), files, features, design };
   } catch { return null; }
 }
 
@@ -254,7 +300,7 @@ export function parseFileBatch(text: string): StudioFile[] | null {
 
 export type StudioCompleteFn = (systemPrompt: string, message: string) => Promise<string>;
 export interface MultiStageProgress { stage: 'planning' | 'generating'; plan?: ProjectPlan; doneFiles: string[]; pendingFiles: string[] }
-export interface MultiStageResult { files: StudioFile[]; summary: string; plan: ProjectPlan; missing: string[]; batchesRun: number }
+export interface MultiStageResult { files: StudioFile[]; summary: string; plan: ProjectPlan; missing: string[]; batchesRun: number; design?: string }
 
 /** Map a generation failure to an honest, user-actionable message.
  * The generic string remains ONLY for truly unknown failures; known
@@ -309,7 +355,9 @@ export async function runMultiStageGeneration(
     if (opts.shouldStop?.()) throw new StudioJobCancelledError();
     const doneSoFar = [...byPath.keys()];
     const message =
-      `Project plan: ${plan.summary}\nPlanned features: ${plan.features.join('; ') || '(see description)'}\n\n` +
+      `Project plan: ${plan.summary}\nPlanned features: ${plan.features.join('; ') || '(see description)'}\n` +
+      (designSummaryLine(plan) ? `${designSummaryLine(plan)}\n` : '') +
+      `\n` +
       `The user's COMPLETE original description follows — build to all of it:\n${prompt}${typeLine}\n\n` +
       (doneSoFar.length ? `Already generated (do not repeat these): ${doneSoFar.join(', ')}\n` : '') +
       `Generate ONLY these files now, completely and functionally: ${batch.join(', ')}`;
@@ -327,7 +375,10 @@ export async function runMultiStageGeneration(
     opts.onProgress?.({ stage: 'generating', plan, doneFiles: [...byPath.keys()], pendingFiles: planned.filter((p) => !byPath.has(p)) });
   }
   const missing = planned.filter((p) => !byPath.has(p));
-  return { files: [...byPath.values()], summary: plan.summary, plan, missing, batchesRun };
+  const designMd = designToMarkdown(plan);
+  const files = [...byPath.values()];
+  if (designMd && !byPath.has('DESIGN.md')) files.push({ path: 'DESIGN.md', content: designMd });
+  return { files, summary: plan.summary, plan, missing, batchesRun, design: designMd ?? undefined };
 }
 
 /** Studio Phase 3 — duplicate a project with all its current files.
