@@ -1386,7 +1386,7 @@ function detailView(id) {
   if (!s) return navigate(state.prevView);
   $app.innerHTML = `
     <div class="detail-hero"><span class="tile ${TILE[s.id]}">${ICONS[s.id]}</span>
-      <h1>${esc(s.title)}</h1><span class="badge">${t('comingSoon')}</span>
+      <h1>${esc(s.title)}</h1><span class="badge">${s.status === 'live' ? t('badgeLive') : t('comingSoon')}</span>
       <p>${esc(secL(s).description)}</p></div>
     <div class="section-title"><h2>${t('whatItWillInclude')}</h2></div>
     <ul class="feat">${secL(s).features.map((f) => `<li>${ICONS.check}<span>${esc(f)}</span></li>`).join('')}</ul>
@@ -1509,7 +1509,6 @@ async function researchView() {
 async function codeView() {
   const r = await apiGet('/api/code/projects');
   const projects = r.ok ? r.data.projects : [];
-  const __flash = window.__studioFlash || null; window.__studioFlash = null;
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>💻 ${t('codeTitle')}</h2><span>${projects.length}</span></div>
     <p class="muted" style="margin:0 2px 12px">${t('codeIntro')}</p>
@@ -1829,7 +1828,9 @@ async function studioView() {
   if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView || 'home')); }
   const r = await apiGet('/api/studio/projects');
   if (state.view !== 'studio') return;
-  const projects = r.ok ? r.data.projects : [];
+  if (!r.ok) { $app.innerHTML = ''; return errorView(t('loadError')); }
+  const __flash = window.__studioFlash || null; window.__studioFlash = null;
+  const projects = r.data.projects;
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>🛠️ Onno Studio</h2><span>${projects.length}</span></div>
     ${__flash ? `<p class="form-msg err" style="margin:0 2px 10px">${esc(__flash)}</p>` : ''}

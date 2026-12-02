@@ -156,3 +156,46 @@ describe('Studio creation UI (static contract)', () => {
     for (const v of ['value="website"', 'value="webapp"', 'value="mobile"', 'value="other"']) expect(appJs).toContain(v);
   });
 });
+
+/* Regression: the dead Studio button (2026-12-02). studioView's template
+ * used ${__flash} but the `const __flash` line had been placed inside
+ * codeView() — evaluating the template threw a ReferenceError, the async
+ * view rejected silently, and tapping the Studio card did NOTHING: no
+ * page, no navigation, no error. These contracts pin the fix in place. */
+describe('Studio navigation regression — the button must never die silently', () => {
+  function fnBody(src: string, header: string): string {
+    const start = src.indexOf(header);
+    expect(start, header).toBeGreaterThan(-1);
+    const rest = src.slice(start + header.length);
+    const ends = ['\nasync function ', '\nfunction ']
+      .map((m) => rest.indexOf(m)).filter((i) => i > -1);
+    return header + rest.slice(0, ends.length ? Math.min(...ends) : undefined);
+  }
+  const studio = fnBody(appJs, 'async function studioView()');
+  const code = fnBody(appJs, 'async function codeView()');
+  const detail = fnBody(appJs, 'function detailView(id)');
+
+  it('studioView declares __flash itself, before the template uses it', () => {
+    const decl = studio.indexOf('const __flash = window.__studioFlash');
+    const use = studio.indexOf('${__flash');
+    expect(decl).toBeGreaterThan(-1);
+    expect(use).toBeGreaterThan(decl);
+  });
+  it('codeView no longer carries (or eats) the studio flash', () => {
+    expect(code).not.toContain('__flash');
+    expect(code).not.toContain('__studioFlash');
+  });
+  it('a failed projects request shows a visible error — never a silent dead screen', () => {
+    expect(studio).toContain('if (!r.ok)');
+    expect(studio).toContain("errorView(t('loadError'))");
+    expect(studio).not.toContain('r.ok ? r.data.projects : []');
+  });
+  it('the generic section page shows the REAL status badge, not always Coming Soon', () => {
+    expect(detail).toContain("s.status === 'live' ? t('badgeLive') : t('comingSoon')");
+  });
+  it('both Studio entry points route to studioView', () => {
+    const routes = appJs.split("id === 'studio'").length - 1;
+    expect(routes).toBe(2); // section cards + global search results
+    expect(appJs).toContain('studioView(); }');
+  });
+});
