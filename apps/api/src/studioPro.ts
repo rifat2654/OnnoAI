@@ -20,6 +20,66 @@ export function safePath(p: string): string | null {
   return path;
 }
 
+/* Phase 5 — line diff + edit-change computation for AI Edit proposals.
+ * diffLines uses an LCS over lines; for very large files (line product
+ * above the cap) it falls back to a multiset comparison so counts stay
+ * honest without an O(n·m) blow-up. */
+export function diffLines(before: string, after: string): { added: number; removed: number } {
+  const a = before.split('\n');
+  const b = after.split('\n');
+  if (a.length * b.length > 4_000_000) {
+    const counts = new Map<string, number>();
+    for (const line of a) counts.set(line, (counts.get(line) ?? 0) + 1);
+    let common = 0;
+    for (const line of b) { const c = counts.get(line) ?? 0; if (c > 0) { common++; counts.set(line, c - 1); } }
+    return { added: b.length - common, removed: a.length - common };
+  }
+  const dp: number[] = new Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = 0;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev + 1 : Math.max(dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  const common = dp[b.length];
+  return { added: b.length - common, removed: a.length - common };
+}
+
+export interface EditChange {
+  path: string;
+  kind: 'added' | 'modified' | 'deleted' | 'unchanged';
+  addedLines: number;
+  removedLines: number;
+  before?: string;
+  after?: string;
+  truncated?: boolean;
+}
+
+const CHANGE_CONTENT_CAP = 24_000;
+
+/** Compare the current file set with a proposed one, per file. */
+export function computeEditChanges(current: StudioFile[], proposed: StudioFile[]): EditChange[] {
+  const cur = new Map(current.map((f) => [f.path, f.content]));
+  const prop = new Map(proposed.map((f) => [f.path, f.content]));
+  const out: EditChange[] = [];
+  for (const [path, content] of prop) {
+    if (!cur.has(path)) {
+      out.push({ path, kind: 'added', addedLines: content.split('\n').length, removedLines: 0, after: content.slice(0, CHANGE_CONTENT_CAP), truncated: content.length > CHANGE_CONTENT_CAP });
+    } else if (cur.get(path) !== content) {
+      const d = diffLines(cur.get(path)!, content);
+      out.push({ path, kind: 'modified', addedLines: d.added, removedLines: d.removed, before: cur.get(path)!.slice(0, CHANGE_CONTENT_CAP), after: content.slice(0, CHANGE_CONTENT_CAP), truncated: cur.get(path)!.length > CHANGE_CONTENT_CAP || content.length > CHANGE_CONTENT_CAP });
+    } else {
+      out.push({ path, kind: 'unchanged', addedLines: 0, removedLines: 0 });
+    }
+  }
+  for (const [path, content] of cur) {
+    if (!prop.has(path)) out.push({ path, kind: 'deleted', addedLines: 0, removedLines: content.split('\n').length, before: content.slice(0, CHANGE_CONTENT_CAP), truncated: content.length > CHANGE_CONTENT_CAP });
+  }
+  return out.sort((x, y) => x.path.localeCompare(y.path));
+}
+
 export function getProjectFiles(db: Db, userId: number, projectId: number): StudioFile[] | null {
   const project = getStudioProject(db, userId, projectId);
   if (!project) return null;

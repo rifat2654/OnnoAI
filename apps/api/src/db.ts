@@ -186,6 +186,29 @@ export function migrate(db: Db): void {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(project_id, name)
   );
+  -- Phase 5: unsaved editor drafts (autosaved while typing; cleared when
+  -- the file is really saved) and AI Edit proposals (a proposed file set
+  -- is stored, shown as a diff, and applied ONLY on explicit confirm —
+  -- deletions are listed and need their own confirmation).
+  CREATE TABLE IF NOT EXISTS studio_editor_drafts (
+    project_id INTEGER NOT NULL REFERENCES studio_projects(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    path TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (project_id, user_id, path)
+  );
+  CREATE TABLE IF NOT EXISTS studio_edit_proposals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES studio_projects(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    instruction TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    files_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'applied', 'rejected')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    resolved_at TEXT
+  );
   CREATE TABLE IF NOT EXISTS deployments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),

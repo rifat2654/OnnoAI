@@ -62,6 +62,8 @@ import { getProjectFiles, saveProjectFiles, listVersions, rollbackToVersion, zip
 import { createStudioJob, getStudioJob, listStudioJobs, updateStudioJob, requestJobCancel, isCancelRequested, logJobEvent, listJobEvents, markInterruptedJobs, toClientJob, newJobId } from './studioJobs.js';
 import { mintPreviewToken, verifyPreviewToken, resolvePreviewFile, injectConsoleBridge } from './preview.js';
 import { listStudioMessages, addStudioMessage, sanitizeAssetName, listStudioAssets, addStudioAsset, getStudioAssetByName, deleteStudioAsset } from './studioChat.js';
+import { getDrafts, putDraft, deleteDraft, clearDraftsForPaths, createProposal, getProposal, resolveProposal } from './studioEdit.js';
+import { computeEditChanges } from './studioPro.js';
 import { publishNative, stopDeployment, listDeployments, recordExternalDeployment, resolveHosted, externalProvidersStatus } from './hosting.js';
 import { listHostingPlans, getHostingPlan, updateHostingPlan, getSubscription, effectivePlan, getWallet, updateWalletSettings, walletApply, walletHistory, usageSummary, createInvoice, listInvoices, validateCoupon } from './billing.js';
 import { paymentsStatus, buildInitParams, createTransaction, handleIpn, markCallback, listTransactions } from './payments.js';
@@ -2432,7 +2434,36 @@ export function createApp(db: Db) {
     const files = Array.isArray(req.body?.files) ? req.body.files : [];
     const r = saveProjectFiles(db, u.id, Number(req.params.id), files, String(req.body?.label ?? 'edit'));
     if (!r.ok) return res.status(r.error === 'Project not found.' ? 404 : 400).json({ error: r.error });
+    clearDraftsForPaths(db, u.id, Number(req.params.id), files.map((f: any) => String(f?.path ?? '')).filter(Boolean)); // a real save supersedes its drafts
     return res.json({ ok: true, versionId: r.versionId });
+  });
+  /* Phase 5 — editor draft autosave: typing never touches the real
+   * files; drafts are offered for restore when the workspace reopens. */
+  app.get('/api/studio/projects/:id/drafts', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const drafts = getDrafts(db, u.id, Number(req.params.id));
+    if (!drafts) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ drafts });
+  });
+  app.put('/api/studio/projects/:id/draft', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const path = String(req.body?.path ?? '');
+    const content = String(req.body?.content ?? '');
+    if (!path || content.length > 220_000) return res.status(400).json({ error: 'Invalid draft.' });
+    const files = getProjectFiles(db, u.id, Number(req.params.id));
+    if (!files) return res.status(404).json({ error: 'Project not found.' });
+    const saved = files.find((f) => f.path === path);
+    if (!saved) return res.status(400).json({ error: 'Drafts are only kept for existing files.' });
+    putDraft(db, u.id, Number(req.params.id), path, content, saved.content);
+    return res.json({ ok: true });
+  });
+  app.delete('/api/studio/projects/:id/draft', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!deleteDraft(db, u.id, Number(req.params.id), String(req.body?.path ?? ''))) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ ok: true });
   });
   app.post('/api/studio/projects/:id/ai-edit', async (req, res) => {
     const u = anyUser(req);
@@ -2453,6 +2484,60 @@ export function createApp(db: Db) {
       if (!saved.ok) return res.status(400).json({ error: saved.error });
       return res.json({ ok: true, versionId: saved.versionId, summary: parsed.summary, files: parsed.files.map((f) => f.path) });
     } catch { return res.status(502).json({ error: 'AI edit failed just now. Your current version is unchanged.' }); }
+  });
+  /* Phase 5 — AI Edit v2: propose → diff → explicit apply. The AI call
+   * happens at PROPOSE time and only stores a proposal; the project's
+   * files change at APPLY, and a proposal that would delete files is
+   * refused until the client confirms the deletions explicitly. */
+  app.post('/api/studio/projects/:id/ai-edit/propose', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const instruction = String(req.body?.instruction ?? '').trim();
+    if (!instruction) return res.status(400).json({ error: 'Describe the change you want.' });
+    if (instruction.length > 10_000) return res.status(400).json({ error: `Your instruction is ${instruction.length} characters — the limit is 10000. Please shorten it a little; nothing was cut or changed.` });
+    if (!chatRateOk(req, res, u.id)) return;
+    const files = getProjectFiles(db, u.id, Number(req.params.id));
+    if (!files) return res.status(404).json({ error: 'Project not found.' });
+    const dump = files.map((f) => `=== ${f.path} ===\n${f.content}`).join('\n\n').slice(0, 120_000);
+    try {
+      const r = await engineComplete(db, { systemPrompt: STUDIO_PRO_SYSTEM_PROMPT, history: [], message: `Here is the current project:\n\n${dump}\n\nApply this change and return the COMPLETE updated project as the same JSON shape: ${instruction}` });
+      const parsed = parseGeneratedProject(r.text);
+      if (!parsed) return res.status(422).json({ error: 'The AI did not return a complete updated project. Your current version is unchanged — please try again.' });
+      recordDirect(db, { userId: u.id, taskType: 'automation', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'studio_ai_edit_propose' });
+      const proposalId = createProposal(db, u.id, Number(req.params.id), instruction, parsed.summary, parsed.files);
+      const changes = computeEditChanges(files, parsed.files);
+      return res.status(201).json({ proposalId, summary: parsed.summary, changes, deletions: changes.filter((c) => c.kind === 'deleted').map((c) => c.path) });
+    } catch (e) { return res.status(502).json({ error: studioGenerationErrorMessage(e) }); }
+  });
+  app.post('/api/studio/projects/:id/ai-edit/apply', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const pid = Number(req.params.id);
+    const proposal = getProposal(db, u.id, pid, Number(req.body?.proposalId));
+    if (!proposal) return res.status(404).json({ error: 'Proposal not found.' });
+    if (proposal.status !== 'pending') return res.status(409).json({ error: 'This proposal was already ' + proposal.status + '.' });
+    const current = getProjectFiles(db, u.id, pid);
+    if (!current) return res.status(404).json({ error: 'Project not found.' });
+    // Deletions are recomputed against the CURRENT files at apply time.
+    const deletions = computeEditChanges(current, proposal.files).filter((c) => c.kind === 'deleted').map((c) => c.path);
+    if (deletions.length && req.body?.confirmDeletions !== true) {
+      return res.status(400).json({ error: 'DELETIONS_NOT_CONFIRMED', deletions });
+    }
+    const saved = saveProjectFiles(db, u.id, pid, proposal.files, 'ai-edit');
+    if (!saved.ok) return res.status(400).json({ error: saved.error });
+    resolveProposal(db, u.id, pid, proposal.id, 'applied');
+    clearDraftsForPaths(db, u.id, pid, proposal.files.map((f) => f.path));
+    return res.json({ ok: true, versionId: saved.versionId });
+  });
+  app.post('/api/studio/projects/:id/ai-edit/reject', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const pid = Number(req.params.id);
+    const proposal = getProposal(db, u.id, pid, Number(req.body?.proposalId));
+    if (!proposal) return res.status(404).json({ error: 'Proposal not found.' });
+    if (proposal.status !== 'pending') return res.status(409).json({ error: 'This proposal was already ' + proposal.status + '.' });
+    resolveProposal(db, u.id, pid, proposal.id, 'rejected');
+    return res.json({ ok: true });
   });
   app.post('/api/studio/projects/:id/rollback', (req, res) => {
     const u = anyUser(req);

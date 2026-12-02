@@ -72,6 +72,16 @@ export const CONSOLE_BRIDGE = `<script>(function(){function send(level,text){try
 var c=window.console||{};['log','info','warn','error'].forEach(function(m){var orig=(c[m]||function(){}).bind(c);c[m]=function(){try{send(m,Array.prototype.map.call(arguments,function(a){try{return typeof a==='object'?JSON.stringify(a):String(a)}catch(e){return String(a)}}).join(' '))}catch(e){}return orig.apply(null,arguments)}});
 window.addEventListener('error',function(e){send('error',(e.message||'Error')+(e.filename?' @ '+e.filename+':'+e.lineno:''))});
 window.addEventListener('unhandledrejection',function(e){send('error','Unhandled promise rejection: '+String((e.reason&&e.reason.message)||e.reason))});
+/* Phase 5 — Visual Select: the parent workspace can switch selection on;
+ * hovering outlines elements and a click reports a DESCRIPTOR (tag, id,
+ * classes, text, ancestor path, outerHTML snippet) back to the parent.
+ * The mapping from a clicked element to source code is heuristic — the
+ * AI locates the element in the project files from this descriptor. */
+var selMode=false,lastHl=null;
+function describeEl(el){var path=[];var n=el;for(var i=0;i<4&&n&&n.tagName;i++){var s=n.tagName.toLowerCase();if(n.id)s+='#'+n.id;else if(typeof n.className==='string'&&n.className.trim())s+='.'+n.className.trim().split(/\\s+/).slice(0,2).join('.');path.unshift(s);n=n.parentElement}return{tag:el.tagName?el.tagName.toLowerCase():'',id:el.id||'',classes:typeof el.className==='string'?el.className:'',text:(el.textContent||'').trim().replace(/\\s+/g,' ').slice(0,120),path:path.join(' > '),html:(el.outerHTML||'').slice(0,400)}}
+window.addEventListener('message',function(e){if(e.data&&typeof e.data.__onnoSelectMode!=='undefined'){selMode=!!e.data.__onnoSelectMode;if(!selMode&&lastHl){lastHl.style.outline='';lastHl=null}if(document.body)document.body.style.cursor=selMode?'crosshair':''}});
+document.addEventListener('mouseover',function(e){if(!selMode)return;if(lastHl&&lastHl!==e.target)lastHl.style.outline='';lastHl=e.target;try{lastHl.style.outline='2px solid #7c6cff'}catch(err){}},true);
+document.addEventListener('click',function(e){if(!selMode)return;e.preventDefault();e.stopPropagation();try{parent.postMessage({__onnoSelect:1,element:describeEl(e.target)},'*')}catch(err){}},true);
 })();</script>`;
 
 export function injectConsoleBridge(html: string): string {

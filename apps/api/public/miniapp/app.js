@@ -2033,10 +2033,12 @@ async function studioWorkspace(projectId) {
     <div class="ws-pane" id="wsPaneEditor">
       <div class="card">
         <h4 style="margin:0 0 6px" id="wsCurrentFile">index.html</h4>
+        <div id="spDraftBar"></div>
         <textarea id="spEditor" rows="16" style="width:100%;padding:10px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border);font-family:monospace;font-size:12px"></textarea>
         <button class="btn" id="spSaveFile" style="width:100%;margin-top:6px">${t('proSaveFile')}</button>
         <div class="field" style="margin-top:12px"><label>${t('proAiEdit')}</label><input id="spAiEdit" type="text" maxlength="2000" placeholder="${t('proAiEditPh')}"></div>
-        <button class="btn" id="spAiEditBtn" style="width:100%">${t('proAiEdit')}</button>
+        <button class="btn" id="spAiEditBtn" style="width:100%">${t('proposeBtn')}</button>
+        <div id="spProposal"></div>
         <p class="muted" style="margin:8px 0 0">${t('proNote')}</p>
       </div>
       <div class="card" style="margin-top:10px">
@@ -2055,10 +2057,12 @@ async function studioWorkspace(projectId) {
           <button class="btn" data-sp-width="768px" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewTablet')}</button>
           <button class="btn" data-sp-width="390px" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewMobile')}</button>
           <button class="btn" id="spPreviewReload" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewReload')}</button>
+          <button class="btn" id="spSelectBtn" style="padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('selectBtn')}</button>
         </div>
         <div id="studioFrameWrap" style="margin:0 auto;max-width:100%;width:100%">
           <iframe id="studioFrame" style="width:100%;height:420px;border:1px solid var(--border);border-radius:12px;background:#fff" sandbox="allow-scripts allow-forms allow-popups allow-same-origin"></iframe>
         </div>
+        <div id="spSelected" style="margin-top:10px"></div>
         <div style="display:flex;align-items:center;gap:8px;margin:10px 0 4px">
           <h4 style="margin:0">${t('previewConsole')}</h4>
           <button class="btn" id="spConsoleClear" style="padding:4px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('previewClear')}</button>
@@ -2085,28 +2089,125 @@ async function studioWorkspace(projectId) {
     ).join('');
     document.querySelectorAll('[data-sp-file]').forEach((b) => b.onclick = () => {
       const cur = files.find((f) => f.path === currentPath);
-      if (cur) cur.content = document.getElementById('spEditor').value;
+      if (cur) cur.content = editorGet();
       currentPath = b.dataset.spFile;
-      document.getElementById('spEditor').value = (files.find((f) => f.path === currentPath) || {}).content || '';
+      editorSet((files.find((f) => f.path === currentPath) || {}).content || '');
       document.getElementById('wsCurrentFile').textContent = currentPath;
       renderTree();
     });
   };
-  document.getElementById('spEditor').value = (files.find((f) => f.path === 'index.html') || {}).content || '';
+  /* --- Code editor (Phase 5): vendored CodeMirror (self-hosted, no
+   * CDN) with line numbers + syntax colours; plain textarea fallback if
+   * the library failed to load. All content flows via editorGet/Set. --- */
+  const editorEl = document.getElementById('spEditor');
+  let cm = null;
+  const modeFor = (p) => (p.endsWith('.css') ? 'css' : (p.endsWith('.js') || p.endsWith('.json')) ? 'javascript' : 'htmlmixed');
+  if (window.CodeMirror) {
+    cm = window.CodeMirror.fromTextArea(editorEl, { lineNumbers: true, lineWrapping: true, matchBrackets: true, mode: modeFor(currentPath) });
+    cm.setSize(null, 340);
+  }
+  const editorGet = () => (cm ? cm.getValue() : editorEl.value);
+  const editorSet = (v) => { if (cm) { cm.setValue(v); cm.setOption('mode', modeFor(currentPath)); setTimeout(() => cm.refresh(), 30); } else editorEl.value = v; };
+  editorSet((files.find((f) => f.path === 'index.html') || {}).content || '');
   renderTree();
-  const collectFiles = () => { const cur = files.find((f) => f.path === currentPath); if (cur) cur.content = document.getElementById('spEditor').value; return files; };
+  const collectFiles = () => { const cur = files.find((f) => f.path === currentPath); if (cur) cur.content = editorGet(); return files; };
   document.getElementById('spSaveFile').onclick = async () => {
     const res = await apiSend('/api/studio/projects/' + projectId + '/files', 'PUT', { files: collectFiles(), label: 'edit' });
     smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
     if (res.ok) studioWorkspace(projectId);
   };
+  /* --- Draft autosave (Phase 5): typing autosaves a draft server-side;
+   * reopening the workspace offers restore. A draft is never a save. --- */
+  let draftTimer = null;
+  const queueDraft = () => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => { apiSend('/api/studio/projects/' + projectId + '/draft', 'PUT', { path: currentPath, content: editorGet() }); }, 1200);
+  };
+  if (cm) cm.on('change', queueDraft); else editorEl.addEventListener('input', queueDraft);
+  (async () => {
+    const dr = await apiGet('/api/studio/projects/' + projectId + '/drafts');
+    if (!dr.ok || !dr.data.drafts.length) return;
+    const bar = document.getElementById('spDraftBar');
+    const renderDraftBar = () => {
+      const pending = dr.data.drafts.filter((d) => { const f = files.find((x) => x.path === d.path); return f && f.content !== d.content; });
+      bar.innerHTML = pending.map((d) => `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 6px;padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:var(--surface)"><span style="flex:1;font-size:12.5px">📝 ${t('draftFound')} <b>${esc(d.path)}</b></span><button class="btn" data-draft-restore="${esc(d.path)}" style="padding:5px 10px">${t('draftRestore')}</button><button class="btn" data-draft-discard="${esc(d.path)}" style="padding:5px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('draftDiscard')}</button></div>`).join('');
+      bar.querySelectorAll('[data-draft-restore]').forEach((b) => b.onclick = () => {
+        const d = dr.data.drafts.find((x) => x.path === b.dataset.draftRestore);
+        const f = files.find((x) => x.path === d.path);
+        if (f) { f.content = d.content; if (currentPath === d.path) editorSet(d.content); }
+        dr.data.drafts = dr.data.drafts.filter((x) => x.path !== d.path);
+        renderDraftBar();
+      });
+      bar.querySelectorAll('[data-draft-discard]').forEach((b) => b.onclick = async () => {
+        await apiSend('/api/studio/projects/' + projectId + '/draft', 'DELETE', { path: b.dataset.draftDiscard });
+        dr.data.drafts = dr.data.drafts.filter((x) => x.path !== b.dataset.draftDiscard);
+        renderDraftBar();
+      });
+    };
+    renderDraftBar();
+  })();
+  /* --- AI Edit v2 (Phase 5): propose → per-file diff → explicit apply.
+   * A proposal that deletes files needs its own confirmation tick. --- */
+  const diffHtml = (before, after) => {
+    const a = String(before ?? '').split('\n'); const b = String(after ?? '').split('\n');
+    if (a.length * b.length > 1_000_000) return '<p class="muted">(diff too large to show)</p>';
+    const m = a.length, n = b.length;
+    const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    const out = []; let i = 0, j = 0;
+    while (i < m && j < n) { if (a[i] === b[j]) { out.push([' ', a[i]]); i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) { out.push(['-', a[i]]); i++; } else { out.push(['+', b[j]]); j++; } }
+    while (i < m) { out.push(['-', a[i]]); i++; }
+    while (j < n) { out.push(['+', b[j]]); j++; }
+    const keep = new Set();
+    out.forEach((l, idx) => { if (l[0] !== ' ') for (let k = Math.max(0, idx - 2); k <= Math.min(out.length - 1, idx + 2); k++) keep.add(k); });
+    let html = '', skipped = false;
+    out.forEach((l, idx) => {
+      if (!keep.has(idx)) { if (!skipped) { html += '<div style="opacity:.5">···</div>'; skipped = true; } return; }
+      skipped = false;
+      const color = l[0] === '+' ? 'color:#4ade80' : l[0] === '-' ? 'color:#f87171' : 'opacity:.75';
+      html += `<div style="${color};white-space:pre-wrap;word-break:break-word">${l[0]} ${esc(l[1])}</div>`;
+    });
+    return `<div style="font-family:monospace;font-size:11px;line-height:1.5;max-height:260px;overflow:auto;padding:8px;border:1px solid var(--border);border-radius:10px;background:var(--surface)">${html}</div>`;
+  };
+  const proposalBox = document.getElementById('spProposal');
+  const showProposal = (data) => {
+    const changes = (data.changes || []).filter((c) => c.kind !== 'unchanged');
+    const dels = data.deletions || [];
+    proposalBox.innerHTML = `<div style="margin-top:10px;padding:10px;border:1px solid var(--border-strong);border-radius:12px">
+      <h4 style="margin:0 0 4px">${t('proposalTitle')}</h4>
+      ${data.summary ? `<p style="margin:0 0 8px">${esc(data.summary)}</p>` : ''}
+      ${changes.length ? changes.map((c) => `<details style="margin:0 0 6px"><summary style="cursor:pointer;font-size:13px">${c.kind === 'added' ? '🟢' : c.kind === 'deleted' ? '🔴' : '🟡'} <b>${esc(c.path)}</b> <span class="muted">+${c.addedLines} / −${c.removedLines}${c.truncated ? ' · partial' : ''}</span></summary>${c.kind === 'added' ? diffHtml('', c.after) : c.kind === 'deleted' ? diffHtml(c.before, '') : diffHtml(c.before, c.after)}</details>`).join('') : `<p class="muted">${t('noChanges')}</p>`}
+      ${dels.length ? `<div style="margin:8px 0;padding:8px 10px;border:1px solid #b91c1c;border-radius:10px"><b>${t('delWarn')}</b><br>${dels.map((p) => '🗑 ' + esc(p)).join('<br>')}<label style="display:flex;gap:6px;align-items:center;margin-top:8px;font-size:13px"><input type="checkbox" id="spDelConfirm"> ${t('delConfirm')}</label></div>` : ''}
+      <div style="display:flex;gap:6px;margin-top:8px">
+        <button class="btn" id="spApplyProposal" style="flex:1">${t('applyBtn')}</button>
+        <button class="btn" id="spRejectProposal" style="background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('discardBtn')}</button>
+      </div></div>`;
+    document.getElementById('spApplyProposal').onclick = async () => {
+      const confirmDeletions = dels.length ? document.getElementById('spDelConfirm').checked : false;
+      if (dels.length && !confirmDeletions) { smsg(t('delWarn'), false); return; }
+      const res = await apiSend('/api/studio/projects/' + projectId + '/ai-edit/apply', 'POST', { proposalId: data.proposalId, confirmDeletions });
+      if (res.ok) { smsg(t('savedMsg'), true); studioWorkspace(projectId); }
+      else smsg(et(res.data.error) || t('loadError'), false);
+    };
+    document.getElementById('spRejectProposal').onclick = async () => {
+      await apiSend('/api/studio/projects/' + projectId + '/ai-edit/reject', 'POST', { proposalId: data.proposalId });
+      proposalBox.innerHTML = '';
+    };
+  };
+  const proposeEdit = async (instruction) => {
+    const tabBtn = $app.querySelector('[data-ws-tab="editor"]');
+    if (tabBtn) tabBtn.click();
+    smsg(t('thinking'), true);
+    const res = await apiSend('/api/studio/projects/' + projectId + '/ai-edit/propose', 'POST', { instruction });
+    if (!res.ok) { smsg(et(res.data.error) || t('loadError'), false); return; }
+    smsg('', true);
+    showProposal(res.data);
+    proposalBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
   document.getElementById('spAiEditBtn').onclick = async () => {
     const instruction = document.getElementById('spAiEdit').value.trim();
     if (!instruction) return;
-    smsg(t('thinking'), true);
-    const res = await apiSend('/api/studio/projects/' + projectId + '/ai-edit', 'POST', { instruction });
-    smsg(res.ok ? (res.data.summary || t('savedMsg')) : (et(res.data.error) || t('loadError')), res.ok);
-    if (res.ok) studioWorkspace(projectId);
+    proposeEdit(instruction);
   };
   /* --- Settings: rename / duplicate / delete --- */
   document.getElementById('wsRename').onclick = async () => {
@@ -2221,7 +2322,9 @@ async function studioWorkspace(projectId) {
   window.__onnoConsoleHandler = (e) => {
     if (e.origin !== location.origin) return;
     const d = e.data;
-    if (!d || d.__onnoConsole !== 1 || !document.getElementById('studioFrame')) return;
+    if (!d || !document.getElementById('studioFrame')) return;
+    if (d.__onnoSelect === 1 && d.element) { renderSelected(d.element); return; }
+    if (d.__onnoConsole !== 1) return;
     addConsoleLine(d.level, d.text);
   };
   window.addEventListener('message', window.__onnoConsoleHandler);
@@ -2233,6 +2336,33 @@ async function studioWorkspace(projectId) {
   };
   loadPreview();
   document.getElementById('spPreviewReload').onclick = () => loadPreview();
+  /* --- Visual Select (Phase 5): toggle selection in the preview, click
+   * an element, describe the change — the AI locates the element in the
+   * source from the descriptor (heuristic mapping, stated honestly). --- */
+  let selectOn = false;
+  const selBtn = document.getElementById('spSelectBtn');
+  selBtn.onclick = () => {
+    selectOn = !selectOn;
+    selBtn.style.background = selectOn ? '' : 'var(--surface)';
+    selBtn.style.color = selectOn ? '' : 'var(--text)';
+    selBtn.style.border = selectOn ? '' : '1px solid var(--border)';
+    if (frame.contentWindow) frame.contentWindow.postMessage({ __onnoSelectMode: selectOn }, '*');
+    if (!selectOn) document.getElementById('spSelected').innerHTML = '';
+  };
+  const renderSelected = (el) => {
+    const box = document.getElementById('spSelected');
+    box.innerHTML = `<div style="padding:10px;border:1px solid var(--border-strong);border-radius:12px">
+      <h4 style="margin:0 0 4px">🎯 ${esc(el.path || el.tag)}</h4>
+      ${el.text ? `<p class="muted" style="margin:0 0 8px">“${esc(el.text)}”</p>` : ''}
+      <div style="display:flex;gap:6px"><input id="spSelInstruction" type="text" maxlength="1000" placeholder="${t('selPh')}" style="flex:1;padding:10px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+      <button class="btn" id="spSelPropose" style="padding:10px 14px">${t('selPropose')}</button></div></div>`;
+    document.getElementById('spSelPropose').onclick = () => {
+      const ins = document.getElementById('spSelInstruction').value.trim();
+      if (!ins) return;
+      const target = `Change ONLY this element in the page: ${el.path}${el.text ? ` (its current text starts with: "${String(el.text).slice(0, 80)}")` : ''}. The element's current HTML begins: ${String(el.html || '').slice(0, 300)}`;
+      proposeEdit(target + '\nRequested change: ' + ins + '\nKeep every other element, file and behaviour unchanged.');
+    };
+  };
   $app.querySelectorAll('[data-sp-width]').forEach((b) => b.onclick = () => {
     document.getElementById('studioFrameWrap').style.width = b.dataset.spWidth;
     $app.querySelectorAll('[data-sp-width]').forEach((x) => { x.style.background = 'var(--surface)'; x.style.color = 'var(--text)'; x.style.border = '1px solid var(--border)'; });
