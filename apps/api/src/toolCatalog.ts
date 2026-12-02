@@ -8,12 +8,13 @@
  */
 import { readFileSync } from 'node:fs';
 import { searchStatus, searchVerified } from './search.js';
+import { officeStatus } from './office.js';
 
 export interface CatalogTool {
   id: string;
   icon: string;
   cat: string;
-  engine: 'chat' | 'ai' | 'view' | 'canvas' | 'ffmpeg' | 'pdf' | 'pending';
+  engine: 'chat' | 'ai' | 'view' | 'canvas' | 'ffmpeg' | 'pdf' | 'pending' | 'data' | 'pptx' | 'url' | 'onnx' | 'tts' | 'podcast' | 'react' | 'font' | 'archive' | 'office';
   status: 'active' | 'pending';
   preset?: string;
   needsFile?: 'image' | 'audio' | 'document' | 'any';
@@ -43,12 +44,25 @@ export function loadToolCatalog(): { cats: CatalogCat[]; tools: CatalogTool[] } 
   // website only when a search provider key exists AND at least one
   // real search has succeeded (search_verified) — never before.
   const tools = cache.tools.map((t) => {
-    if (t.id !== 'web-research' || t.status === 'active') return t;
-    try {
-      if (searchStatus().configured && searchVerified()) {
-        return { ...t, status: 'active' as const, engine: 'view' as const, view: 'research', blocker: undefined };
-      }
-    } catch { /* search module not initialized in this context */ }
+    if (t.id === 'web-research' && t.status !== 'active') {
+      try {
+        if (searchStatus().configured && searchVerified()) {
+          return { ...t, status: 'active' as const, engine: 'view' as const, view: 'research', blocker: undefined };
+        }
+      } catch { /* search module not initialized in this context */ }
+      return t;
+    }
+    // Stage 9E live override: Office -> PDF shows Active on the bot
+    // and website only when the LibreOffice converter is actually
+    // detected on this server — never before.
+    if (t.id === 'pdf-office' && t.status !== 'active') {
+      try {
+        if (officeStatus().ready) {
+          return { ...t, status: 'active' as const, engine: 'office' as const, blocker: undefined };
+        }
+      } catch { /* office module not initialized in this context */ }
+      return t;
+    }
     return t;
   });
   return { cats: cache.cats, tools };

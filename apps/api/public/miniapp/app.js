@@ -3110,12 +3110,15 @@ function mediaControlsHtml(tool) {
     case 'poster': return row(t('sizeLbl'), sel('mSize2', '<option value="square">Square 1:1</option><option value="portrait">Portrait A4</option><option value="story">Story 9:16</option>')) + row(t('layoutLbl'), sel('mLayout', '<option value="center">Center</option><option value="bottom">Bottom</option><option value="top">Top</option>')) + row(t('textLbl'), '<input id="mTitle" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">') + row('', '<input id="mSub" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">') + row(t('effectLbl'), sel('mAccent', '<option value="sky">Sky</option><option value="amber">Amber</option><option value="green">Green</option><option value="rose">Rose</option><option value="violet">Violet</option>'));
     case 'thumbnail-creator': return row(t('textLbl'), '<input id="mTitle" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">') + row(t('layoutLbl'), sel('mLayout', '<option value="bottom">Bottom</option><option value="center">Center</option>')) + row(t('effectLbl'), sel('mAccent', '<option value="amber">Amber</option><option value="sky">Sky</option><option value="rose">Rose</option><option value="green">Green</option><option value="violet">Violet</option>'));
     case 'pdf-protect': return row(t('modeLbl'), sel('mMode', '<option value="protect">🔐 Protect</option><option value="unlock">🔓 Unlock</option>')) + row(t('passwordPh'), '<input id="mPassword" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
+    case 'font-convert': return row(t('formatLbl'), sel('mFontTarget', '<option value="woff2">WOFF2 (smallest, web)</option><option value="otf">OTF</option><option value="ttf">TTF</option>'));
     case 'csv-analyzer': return row(t('askDataLbl'), '<input id="mQuestion" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
     case 'chart-gen': return row(t('chartTypeLbl'), sel('mChartType', '<option value="bar">📊 Bar</option><option value="line">📈 Line</option><option value="pie">🥧 Pie</option>')) + row(t('textLbl'), '<input id="mChartTitle" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
     default: return '';
   }
 }
 function mediaAccept(tool) {
+  if (tool.id === 'font-convert') return '.ttf,.otf,.woff,.woff2';
+  if (tool.id === 'rar-extract') return '.rar,.zip,.7z,.tar,.gz,.tgz,.bz2,.xz';
   if (tool.id === 'csv-analyzer') return '.csv,text/csv,text/plain';
   if (tool.id === 'zip-extract') return '.zip,application/zip';
   if (tool.id === 'zip-create' || tool.id === 'file-metadata') return '*/*';
@@ -3623,6 +3626,98 @@ async function runOnnxTool(tool, files) {
   return { blob, mime: 'image/png', name: 'onno-upscaled.png' };
 }
 
+/* Stage 9E: Font Converter — opentype.js (MIT) + wawoff2 (MIT,
+ * Google's woff2 compiled to WASM, embedded in the vendored files).
+ * Conversion matrix (honest): WOFF2 <-> sfnt via wawoff2; any input
+ * -> OTF via opentype re-serialization; TTF output only from TTF or
+ * WOFF2 inputs (CFF-outline fonts cannot become TrueType glyf). */
+function loadOpentype() { return loadVendorScript('./vendor/fonts/opentype.min.js', 'opentype'); }
+
+function loadWoff2(kind) {
+  const key = '__woff2_' + kind;
+  if (!window[key]) {
+    window[key] = (async () => {
+      const src = kind === 'compress' ? './vendor/fonts/woff2-compress.js' : './vendor/fonts/woff2-decompress.js';
+      const code = await (await fetch(src)).text();
+      const module = { exports: {} };
+      new Function('module', 'exports', code)(module, module.exports);
+      const em = module.exports;
+      await new Promise((resolve, reject) => {
+        const to = setTimeout(() => (em.calledRun ? resolve() : reject(new Error('woff2 engine load timeout'))), 20000);
+        if (em.calledRun) { clearTimeout(to); resolve(); }
+        else em.onRuntimeInitialized = () => { clearTimeout(to); resolve(); };
+      });
+      return em;
+    })();
+  }
+  return window[key];
+}
+
+async function runFontTool(tool, files) {
+  const target = (document.getElementById('mFontTarget') || {}).value || 'woff2';
+  const f = files[0];
+  const buf = new Uint8Array(await f.arrayBuffer());
+  const base = f.name.replace(/\.[^.]+$/, '');
+  const magic = String.fromCharCode(buf[0], buf[1], buf[2], buf[3]);
+  const done = (bytes, ext, mime) => ({ blob: new Blob([bytes], { type: mime }), mime, name: base + '.' + ext });
+  let sfnt = buf;
+  if (magic === 'wOF2') {
+    const em = await loadWoff2('decompress');
+    const out = em.decompress(buf);
+    if (out === false) throw new Error('This WOFF2 file could not be decoded.');
+    sfnt = out;
+    if (target === 'ttf') return done(sfnt, 'ttf', 'font/ttf');
+  } else if (magic === 'wOFF') {
+    const ot = await loadOpentype();
+    sfnt = new Uint8Array(ot.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)).toArrayBuffer());
+    if (target === 'otf') return done(sfnt, 'otf', 'font/otf');
+  }
+  if (target === 'woff2') {
+    const em = await loadWoff2('compress');
+    const out = em.compress(sfnt);
+    if (out === false) throw new Error('WOFF2 conversion failed for this font.');
+    return done(out, 'woff2', 'font/woff2');
+  }
+  if (target === 'otf') {
+    const ot = await loadOpentype();
+    return done(new Uint8Array(ot.parse(sfnt.buffer.slice(sfnt.byteOffset, sfnt.byteOffset + sfnt.byteLength)).toArrayBuffer()), 'otf', 'font/otf');
+  }
+  // target ttf
+  const isTrueType = magic === '\x00\x01\x00\x00' || magic === 'true';
+  if (isTrueType) return done(buf, 'ttf', 'font/ttf');
+  throw new Error('This font uses CFF outlines — it cannot become a TrueType (TTF) file. Choose OTF or WOFF2 instead.');
+}
+
+/* Stage 9E: RAR / archive extraction — libarchive.js (wrapper MIT,
+ * libarchive core BSD-2) in a Web Worker, 100% on-device. The same
+ * vendored library build is proven against a real RAR5 archive in
+ * the test suite (Node build of the identical package). */
+async function loadLibarchive() {
+  if (!window.__libarchiveP) {
+    window.__libarchiveP = (async () => {
+      const mod = await import('./vendor/libarchive/libarchive.js');
+      mod.Archive.init({ workerUrl: './vendor/libarchive/worker-bundle.js' });
+      return mod.Archive;
+    })();
+  }
+  return window.__libarchiveP;
+}
+
+async function runArchiveTool(tool, files) {
+  const Archive = await loadLibarchive();
+  const archive = await Archive.open(files[0]);
+  const list = await archive.getFilesArray();
+  const out = [];
+  for (const e of list) {
+    const name = (e.file && e.file.name) || '';
+    if (!name || name.endsWith('/')) continue;
+    const extracted = await e.file.extract();
+    out.push({ name: name.split('/').pop(), blob: extracted });
+  }
+  if (!out.length) throw new Error('No files found inside this archive.');
+  return { entries: out };
+}
+
 async function runDataTool(tool, files) {
   const D = window.ONNO_DATA;
   if (tool.op === 'csv') {
@@ -3768,6 +3863,11 @@ function wireMediaTool(tool) {
       } else if (tool.engine === 'onnx') {
         result = await runOnnxTool(tool, files);
         if (result.name) outName = result.name;
+      } else if (tool.engine === 'font') {
+        result = await runFontTool(tool, files);
+        if (result.name) outName = result.name;
+      } else if (tool.engine === 'archive') {
+        result = await runArchiveTool(tool, files);
       } else {
         if (pw) pw.hidden = false;
         if (cancelBtn) cancelBtn.hidden = false;
@@ -4001,7 +4101,7 @@ function openToolSheet(id) {
           <button class="btn" id="toolDownload" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('downloadBtn')}</button>
         </div>
       </div>`;
-  } else if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf' || tool.engine === 'data' || tool.engine === 'onnx') && tool.status === 'active') {
+  } else if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf' || tool.engine === 'data' || tool.engine === 'onnx' || tool.engine === 'font' || tool.engine === 'archive') && tool.status === 'active') {
     body = mediaToolBody(tool);
   } else if (tool.engine === 'pptx' && tool.status === 'active') {
     body = `
@@ -4013,6 +4113,16 @@ function openToolSheet(id) {
       <div id="pOut" hidden style="margin-top:10px">
         <div class="chip" id="pFileChip" style="margin:0 0 8px"></div>
         <button class="btn" id="pDl" style="width:100%">⬇ ${t('downloadBtn')} (.pptx)</button>
+      </div>`;
+  } else if (tool.engine === 'office' && tool.status === 'active') {
+    body = `
+      <input id="oFile" type="file" accept=".docx,.xlsx,.pptx,.odt,.ods,.odp,.rtf,.doc,.xls,.ppt,.csv" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px">
+      <p style="color:var(--muted);font-size:12px;margin:8px 2px">Word / Excel / PowerPoint / OpenDocument → PDF (max 10 MB). PDF → Office is not supported.</p>
+      <button class="btn" id="oGo" style="width:100%">▶ ${t('runBtn')}</button>
+      <p class="form-msg" id="oMsg"></p>
+      <div id="oOut" hidden style="margin-top:10px">
+        <div class="chip" id="oFileChip" style="margin:0 0 8px"></div>
+        <button class="btn" id="oDl" style="width:100%">⬇ ${t('downloadBtn')} (.pdf)</button>
       </div>`;
   } else if (tool.engine === 'url' && tool.status === 'active') {
     body = `
@@ -4087,7 +4197,7 @@ function openToolSheet(id) {
   ov.addEventListener('click', (e) => { if (e.target === ov) closeToolSheet(); });
   document.getElementById('toolClose').onclick = () => closeToolSheet();
   document.getElementById('toolFav').onclick = (e) => { const on = toolToggleFav(id); e.currentTarget.textContent = on ? '⭐' : '☆'; haptic('select'); };
-  if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf' || tool.engine === 'data' || tool.engine === 'onnx') && tool.status === 'active') wireMediaTool(tool);
+  if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf' || tool.engine === 'data' || tool.engine === 'onnx' || tool.engine === 'font' || tool.engine === 'archive') && tool.status === 'active') wireMediaTool(tool);
   if (tool.engine === 'pptx' && tool.status === 'active') {
     const genBtn = document.getElementById('pGen');
     if (genBtn) genBtn.onclick = async () => {
@@ -4107,6 +4217,33 @@ function openToolSheet(id) {
       if (chip) chip.textContent = '📽️ ' + data.file.name + ' • ' + data.slideCount + ' slides • ' + Math.max(1, Math.round(data.file.size / 1024)) + ' KB';
       const dl = document.getElementById('pDl');
       if (dl) dl.onclick = () => downloadUserFile(data.file.id, data.file.name);
+    };
+  }
+  if (tool.engine === 'office' && tool.status === 'active') {
+    const oBtn = document.getElementById('oGo');
+    if (oBtn) oBtn.onclick = async () => {
+      const msg = document.getElementById('oMsg');
+      const input = document.getElementById('oFile');
+      const file = input && input.files && input.files[0];
+      if (!file) { if (msg) formMsg(msg, t('pickFileFirst')); return; }
+      oBtn.disabled = true;
+      oBtn.textContent = '⏳ ' + t('toolWorking');
+      try {
+        const up = await uploadUserFile(file);
+        const { ok, data } = await apiSend('/api/tools/office-convert', 'POST', { fileId: up.id });
+        if (!ok) throw new Error((data && data.error) || 'Conversion failed');
+        if (msg) formMsg(msg, '✅ ' + t('mediaDone'), true);
+        const out = document.getElementById('oOut');
+        const chip = document.getElementById('oFileChip');
+        if (out) out.hidden = false;
+        if (chip) chip.textContent = '📄 ' + data.file.name + ' • ' + Math.max(1, Math.round(data.file.size / 1024)) + ' KB';
+        const dl = document.getElementById('oDl');
+        if (dl) dl.onclick = () => downloadUserFile(data.file.id, data.file.name);
+      } catch (e) {
+        if (msg) formMsg(msg, (e && e.message) || t('wentWrong'));
+      }
+      oBtn.disabled = false;
+      oBtn.textContent = '▶ ' + t('runBtn');
     };
   }
   if (tool.engine === 'url' && tool.status === 'active') {

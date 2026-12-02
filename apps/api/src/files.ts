@@ -12,6 +12,21 @@ const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif
 const AUDIO_MIMES = new Set(['audio/ogg', 'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/webm', 'audio/mp4']);
 const TEXT_MIMES = new Set(['text/plain', 'text/markdown', 'text/csv', 'application/json', 'text/html']);
 
+/* Stage 9E: office documents are storable (kind 'document') so the
+ * Office -> PDF tool can work on them. Their text is NOT extracted
+ * (binary formats) — extractText returns null for them, honestly. */
+export const OFFICE_EXTS = new Set(['docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'doc', 'xls', 'ppt']);
+const OFFICE_MIMES = new Set([
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.presentation',
+  'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint',
+  'application/rtf',
+]);
+
 export type IntakeKind = 'image' | 'document' | 'audio';
 
 export function detectKind(mime: string, name: string): IntakeKind | null {
@@ -21,12 +36,18 @@ export function detectKind(mime: string, name: string): IntakeKind | null {
   if (AUDIO_MIMES.has(m) || ['ogg', 'mp3', 'wav', 'webm', 'm4a'].includes(ext)) return 'audio';
   if (m === 'application/pdf' || ext === 'pdf') return 'document';
   if (TEXT_MIMES.has(m) || ['txt', 'md', 'csv', 'json'].includes(ext)) return 'document';
+  if (OFFICE_MIMES.has(m) || OFFICE_EXTS.has(ext)) return 'document';
   return null;
 }
 
 export async function extractText(buffer: Buffer, mime: string, name: string): Promise<string | null> {
   const m = (mime || '').toLowerCase();
   const isPdf = m === 'application/pdf' || name.toLowerCase().endsWith('.pdf');
+  const ext = name.toLowerCase().split('.').pop() ?? '';
+  // Office binaries: decoding them as UTF-8 would fabricate garbage
+  // "text". Honest null — the file is stored for tools (Office->PDF),
+  // not presented as readable text.
+  if (OFFICE_EXTS.has(ext) || OFFICE_MIMES.has(m)) return null;
   try {
     if (isPdf) {
       const { extractText: extractPdfText, getDocumentProxy } = await import('unpdf');

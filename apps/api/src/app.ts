@@ -27,6 +27,7 @@ import { createFile, getFile, listFiles, deleteFileRecord, getConfigValue, setCo
 import { loadToolCatalog, getCatalogTool, toolIdForPreset } from './toolCatalog.js';
 import { fetchPublicPage } from './urlAnalyze.js';
 import { ttsBnStatus, generateBnSpeech, TTS_BN_MAX_CHARS, TTS_BN_SPEAKERS } from './ttsBn.js';
+import { officeStatus, convertOfficeToPdf, OFFICE_INPUT_EXTS, OFFICE_MAX_BYTES } from './office.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
@@ -1279,7 +1280,7 @@ export function createApp(db: Db) {
       if (err) return res.status(400).json({ error: 'Upload failed (max 10 MB).' });
       if (!req.file) return res.status(400).json({ error: 'No file was uploaded.' });
       const kind = detectKind(req.file.mimetype, req.file.originalname);
-      if (!kind) return res.status(400).json({ error: 'Unsupported file type. Images (JPG/PNG/WebP/GIF), PDF/text documents and audio are supported.' });
+      if (!kind) return res.status(400).json({ error: 'Unsupported file type. Images (JPG/PNG/WebP/GIF), PDF/text/office documents and audio are supported.' });
       if (kind === 'image' && req.file.size > 5 * 1024 * 1024) {
         return res.status(400).json({ error: 'Images can be at most 5 MB.' });
       }
@@ -1820,6 +1821,42 @@ export function createApp(db: Db) {
     } catch (e) {
       console.error('[tts-bn] generate failed:', e);
       return res.status(500).json({ error: 'TTS_FAILED' });
+    }
+  });
+
+  /* Stage 9E: Office -> PDF conversion (LibreOffice headless,
+   * MPL-2.0) — server-side because the converter is a native
+   * binary. Status is public and honest: until the production
+   * image's converter is detected, conversions refuse with 503
+   * instead of pretending. PDF -> Office is NOT offered (proven
+   * impossible with LibreOffice: PDF imports into Draw, which has
+   * no Office export filter). */
+  app.get('/api/tools/office/status', (_req, res) => res.json(officeStatus()));
+  app.post('/api/tools/office-convert', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const fileId = parseInt(String(req.body?.fileId ?? ''), 10);
+    if (!fileId) return res.status(400).json({ error: 'An uploaded office file is required.' });
+    const src = getFile(db, u.id, fileId);
+    if (!src) return res.status(404).json({ error: 'File not found.' });
+    const ext = (src.original_name.split('.').pop() || '').toLowerCase();
+    if (!OFFICE_INPUT_EXTS.has(ext)) return res.status(400).json({ error: 'Only Word, Excel, PowerPoint and OpenDocument files can be converted to PDF.' });
+    if (src.size > OFFICE_MAX_BYTES) return res.status(400).json({ error: 'File is too large for conversion (max 10 MB).' });
+    if (officeStatus().state !== 'ready') return res.status(503).json({ error: 'OFFICE_NOT_AVAILABLE', ...officeStatus() });
+    if (!quotaGate(res, u.id)) return;
+    try {
+      const input = readFileSync(fileDiskPath(src.storage_name));
+      const pdf = await convertOfficeToPdf(input, ext, resolve(config.uploadsDir));
+      const storageName = `${randomUUID()}.pdf`;
+      writeFileSync(fileDiskPath(storageName), pdf);
+      const f = createFile(db, { userId: u.id, kind: 'document', originalName: src.original_name.replace(/\.[^.]+$/, '') + '.pdf', mime: 'application/pdf', size: pdf.length, storageName });
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: 'libreoffice', model: 'headless', promptTokens: 0, completionTokens: 0, routingReason: 'tool:pdf-office', attempts: [] });
+      markToolUsed(db, u.id, 'pdf-office');
+      return res.status(201).json({ file: publicFile(f) });
+    } catch (e) {
+      console.error('[office] conversion failed:', e);
+      return res.status(500).json({ error: 'OFFICE_CONVERSION_FAILED' });
     }
   });
 

@@ -42,8 +42,8 @@ describe('Mini App chat voice input', () => {
     expect(css).toContain('onnoRecPulse');
   });
   it('asset versions are bumped so Telegram fetches the new files', () => {
-    expect(indexHtml).toContain('app.js?v=35');
-    expect(indexHtml).toContain('i18n.js?v=32');
+    expect(indexHtml).toContain('app.js?v=36');
+    expect(indexHtml).toContain('i18n.js?v=33');
     expect(indexHtml).toContain('styles.css?v=8');
   });
 });

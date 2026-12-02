@@ -5,6 +5,7 @@ import { createBot } from './bot.js';
 import { setFlowNotifier, runDueWorkflows, runDueReminders } from './flow.js';
 import { verifySmtp } from './mailer.js';
 import { ensureTtsBn } from './ttsBn.js';
+import { detectOffice } from './office.js';
 
 assertProductionSafety();
 const db = openDb(config.databasePath);
@@ -14,6 +15,9 @@ void verifySmtp();
 /* Bengali TTS assets download once into the data volume; the module
  * reports 'unavailable' honestly if anything fails. Never blocks boot. */
 void ensureTtsBn(config.uploadsDir);
+/* Stage 9E: probe for the LibreOffice converter (present only in the
+ * Docker image). The office endpoints report honestly until ready. */
+void detectOffice();
 
 if (config.botToken) {
   const bot = createBot(db);
