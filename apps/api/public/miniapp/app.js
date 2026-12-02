@@ -3098,10 +3098,13 @@ function mediaControlsHtml(tool) {
     case 'audio-fx': return row(t('effectLbl'), sel('mEffect', '<option value="fadein">Fade in</option><option value="bass">Bass boost</option><option value="treble">Treble boost</option><option value="reverse">Reverse</option><option value="normalize">Normalize loudness</option><option value="denoise">Noise reduction</option>'));
     case 'pdf-rotate': return row(t('angleLbl'), sel('mAngle', '<option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>'));
     case 'pdf-extract': return row(t('pagesLbl'), '<input id="mPages" type="text" placeholder="1-3,5" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
+    case 'csv-analyzer': return row(t('askDataLbl'), '<input id="mQuestion" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
+    case 'chart-gen': return row(t('chartTypeLbl'), sel('mChartType', '<option value="bar">📊 Bar</option><option value="line">📈 Line</option><option value="pie">🥧 Pie</option>')) + row(t('textLbl'), '<input id="mChartTitle" type="text" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
     default: return '';
   }
 }
 function mediaAccept(tool) {
+  if (tool.id === 'csv-analyzer') return '.csv,text/csv,text/plain';
   if (tool.id === 'zip-extract') return '.zip,application/zip';
   if (tool.id === 'zip-create' || tool.id === 'file-metadata') return '*/*';
   if (tool.cat === 'pdf') return '.pdf,application/pdf';
@@ -3110,6 +3113,22 @@ function mediaAccept(tool) {
 function mediaToolBody(tool) {
   const accept = mediaAccept(tool);
   const multi = tool.op === 'merge' || tool.op === 'aMerge' || tool.id === 'img-collage' || tool.id === 'pdf-merge' || tool.id === 'zip-create' || tool.id === 'img2pdf';
+  if (tool.id === 'chart-gen') {
+    return `
+    <textarea id="mChartData" rows="6" placeholder="${t('chartDataPh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px;outline:none;margin-bottom:8px"></textarea>
+    ${mediaControlsHtml(tool)}
+    <button class="btn" id="mRun" style="width:100%;margin-top:4px">▶ ${t('procBtn')}</button>
+    <p class="form-msg" id="mMsg"></p>
+    <div id="mOut" hidden>
+      <div class="section-title" style="margin:12px 2px 8px"><h2 style="font-size:14px">${t('toolResult')}</h2><span id="mOutMeta" style="color:var(--muted);font-size:12px"></span></div>
+      <div id="mPreview" style="display:flex;justify-content:center;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:10px"></div>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn" id="mDl" style="flex:1">⬇ ${t('downloadBtn')}</button>
+        <button class="btn" id="mSave" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">💾 ${t('mediaSaveBtn')}</button>
+      </div>
+      <p style="color:var(--muted);font-size:12px;margin:8px 2px 0" id="mSaveNote"></p>
+    </div>`;
+  }
   return `
     <button class="btn" id="mPick" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-bottom:8px">📎 ${t('chooseFile')}</button>
     <input id="mFile" type="file" accept="${accept}" ${multi ? 'multiple' : ''} hidden>
@@ -3419,6 +3438,104 @@ async function runPdfTool(tool, files) {
   }
   throw new Error('unsupported pdf op');
 }
+/* ================= Stage 7: data tools (CSV + charts) ================= */
+async function runDataTool(tool, files) {
+  const D = window.ONNO_DATA;
+  if (tool.op === 'csv') {
+    const text = await files[0].text();
+    const rows = D.parseCsv(text);
+    if (!rows.length) throw new Error('No rows found in that file.');
+    const stats = D.columnStats(rows);
+    const statsText = D.statsToText(stats, rows.slice(0, 7));
+    const q = ((document.getElementById('mQuestion') || {}).value || '').trim() || 'Give the key insights from this dataset.';
+    const { ok, data } = await apiSend('/api/chat/tools/run', 'POST', { toolId: 'data', input: q + '\n\nDataset summary (computed exactly from the file):\n' + statsText });
+    if (!ok) throw new Error(data.error || 'AI analysis failed');
+    return { text: statsText + '\n\n--- AI Analysis ---\n' + (data.text || '') };
+  }
+  if (tool.op === 'chart') {
+    const raw = (document.getElementById('mChartData') || {}).value || '';
+    const data = D.parseChartData(raw);
+    if (data.length < 2) throw new Error('Add at least two "Label, value" lines.');
+    const type = (document.getElementById('mChartType') || {}).value || 'bar';
+    const title = ((document.getElementById('mChartTitle') || {}).value || '').slice(0, 80);
+    const cv = document.createElement('canvas');
+    cv.width = 1000; cv.height = 620;
+    const cx = cv.getContext('2d');
+    const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    cx.fillStyle = dark ? '#111827' : '#ffffff';
+    cx.fillRect(0, 0, cv.width, cv.height);
+    const ink = dark ? '#F9FAFB' : '#111827';
+    const muted = dark ? '#9CA3AF' : '#6B7280';
+    const palette = ['#0EA5E9', '#F59E0B', '#10B981', '#EF4444', '#8B5CF6', '#EC4899', '#14B8A6', '#F97316'];
+    if (title) { cx.fillStyle = ink; cx.font = '700 30px sans-serif'; cx.textAlign = 'center'; cx.fillText(title, 500, 48); }
+    const top = title ? 84 : 40, bottom = 540, left = 90, right = 970;
+    const max = Math.max.apply(null, data.map((d) => d.value)) || 1;
+    const min = Math.min(0, Math.min.apply(null, data.map((d) => d.value)));
+    if (type === 'pie') {
+      const total = data.reduce((s, d) => s + Math.max(0, d.value), 0) || 1;
+      let ang = -Math.PI / 2;
+      const cxp = 380, cyp = 320, r = 200;
+      data.forEach((d, i) => {
+        const slice = (Math.max(0, d.value) / total) * Math.PI * 2;
+        cx.beginPath(); cx.moveTo(cxp, cyp); cx.arc(cxp, cyp, r, ang, ang + slice); cx.closePath();
+        cx.fillStyle = palette[i % palette.length]; cx.fill();
+        ang += slice;
+      });
+      cx.fillStyle = ink; cx.font = '16px sans-serif'; cx.textAlign = 'left';
+      data.forEach((d, i) => {
+        const y = 150 + i * 34;
+        cx.fillStyle = palette[i % palette.length]; cx.fillRect(640, y - 13, 16, 16);
+        cx.fillStyle = ink;
+        cx.fillText(d.label + ' — ' + d.value + ' (' + Math.round((Math.max(0, d.value) / total) * 100) + '%)', 666, y);
+      });
+    } else {
+      cx.strokeStyle = muted; cx.lineWidth = 1;
+      cx.beginPath(); cx.moveTo(left, top); cx.lineTo(left, bottom); cx.lineTo(right, bottom); cx.stroke();
+      cx.fillStyle = muted; cx.font = '14px sans-serif'; cx.textAlign = 'right';
+      for (let g = 0; g <= 4; g++) {
+        const v = min + ((max - min) * g) / 4;
+        const y = bottom - ((v - min) / (max - min || 1)) * (bottom - top);
+        cx.fillText(String(Math.round(v * 100) / 100), left - 8, y + 5);
+        cx.strokeStyle = dark ? '#1F2937' : '#E5E7EB';
+        cx.beginPath(); cx.moveTo(left, y); cx.lineTo(right, y); cx.stroke();
+      }
+      const step = (right - left) / data.length;
+      if (type === 'bar') {
+        data.forEach((d, i) => {
+          const h = ((d.value - min) / (max - min || 1)) * (bottom - top);
+          cx.fillStyle = palette[i % palette.length];
+          cx.fillRect(left + step * i + step * 0.18, bottom - h, step * 0.64, h);
+          cx.fillStyle = ink; cx.font = '15px sans-serif'; cx.textAlign = 'center';
+          cx.fillText(String(d.value), left + step * i + step / 2, bottom - h - 8);
+          cx.fillStyle = muted;
+          cx.fillText(d.label.slice(0, 12), left + step * i + step / 2, bottom + 22);
+        });
+      } else {
+        cx.strokeStyle = palette[0]; cx.lineWidth = 3;
+        cx.beginPath();
+        data.forEach((d, i) => {
+          const x = left + step * i + step / 2;
+          const y = bottom - ((d.value - min) / (max - min || 1)) * (bottom - top);
+          if (i === 0) cx.moveTo(x, y); else cx.lineTo(x, y);
+        });
+        cx.stroke();
+        data.forEach((d, i) => {
+          const x = left + step * i + step / 2;
+          const y = bottom - ((d.value - min) / (max - min || 1)) * (bottom - top);
+          cx.beginPath(); cx.arc(x, y, 5, 0, Math.PI * 2); cx.fillStyle = palette[0]; cx.fill();
+          cx.fillStyle = ink; cx.font = '15px sans-serif'; cx.textAlign = 'center';
+          cx.fillText(String(d.value), x, y - 12);
+          cx.fillStyle = muted;
+          cx.fillText(d.label.slice(0, 12), x, bottom + 22);
+        });
+      }
+    }
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+    if (!blob) throw new Error('chart render failed');
+    return { blob, mime: 'image/png', name: 'onno-chart.png' };
+  }
+  throw new Error('unsupported data op');
+}
 function wireMediaTool(tool) {
   let files = [];
   let outBlob = null, outName = 'output.bin', outMime = '';
@@ -3447,7 +3564,7 @@ function wireMediaTool(tool) {
     const pw = document.getElementById('mProgWrap'); if (pw) pw.hidden = true;
   };
   if (runBtn) runBtn.onclick = async () => {
-    if (!files.length) { if (msg) formMsg(msg, t('chooseFile')); return; }
+    if (!files.length && tool.id !== 'chart-gen') { if (msg) formMsg(msg, t('chooseFile')); return; }
     runBtn.disabled = true;
     runBtn.textContent = '⏳ ' + (tool.engine === 'ffmpeg' ? t('mediaLoad') : t('toolWorking'));
     if (msg) msg.textContent = '';
@@ -3460,6 +3577,9 @@ function wireMediaTool(tool) {
         outName = 'onno-' + tool.id + '.' + (result.mime.split('/')[1] || 'png').replace('jpeg', 'jpg');
       } else if (tool.engine === 'pdf') {
         result = await runPdfTool(tool, files);
+        if (result.name) outName = result.name;
+      } else if (tool.engine === 'data') {
+        result = await runDataTool(tool, files);
         if (result.name) outName = result.name;
       } else {
         if (pw) pw.hidden = false;
@@ -3589,8 +3709,33 @@ function openToolSheet(id) {
           <button class="btn" id="toolDownload" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('downloadBtn')}</button>
         </div>
       </div>`;
-  } else if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf') && tool.status === 'active') {
+  } else if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf' || tool.engine === 'data') && tool.status === 'active') {
     body = mediaToolBody(tool);
+  } else if (tool.engine === 'pptx' && tool.status === 'active') {
+    body = `
+      <input id="pTopic" type="text" placeholder="${t('topicPh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px;outline:none">
+      <label style="display:flex;align-items:center;gap:8px;margin:10px 0;font-size:13px;color:var(--muted)"><span style="flex:none;width:86px">${t('sizeLbl')}</span>
+        <select id="pSlides" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px"><option value="4">4</option><option value="6" selected>6</option><option value="8">8</option><option value="10">10</option><option value="12">12</option></select></label>
+      <button class="btn" id="pGen" style="width:100%">▶ ${t('genBtn')}</button>
+      <p class="form-msg" id="pMsg"></p>
+      <div id="pOut" hidden style="margin-top:10px">
+        <div class="chip" id="pFileChip" style="margin:0 0 8px"></div>
+        <button class="btn" id="pDl" style="width:100%">⬇ ${t('downloadBtn')} (.pptx)</button>
+      </div>`;
+  } else if (tool.engine === 'url' && tool.status === 'active') {
+    body = `
+      <input id="uUrl" type="url" placeholder="https://example.com/article" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px;outline:none">
+      <button class="btn" id="uGo" style="width:100%;margin-top:8px">▶ ${t('analyzeBtn')}</button>
+      <p class="form-msg" id="uMsg"></p>
+      <div id="uOut" hidden>
+        <div class="section-title" style="margin:12px 2px 8px"><h2 style="font-size:14px" id="uTitle"></h2></div>
+        <p style="color:var(--muted);font-size:12px;margin:0 0 8px" id="uMeta"></p>
+        <div class="tool-result" id="uSummary"></div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn" id="uCopy" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">📋 ${t('copyBtn')}</button>
+          <button class="btn" id="uDl" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('downloadBtn')}</button>
+        </div>
+      </div>`;
   } else {
     body = `<div class="state" style="padding:14px"><h3>⏳ ${t('toolPending')}</h3><p>${esc(toolBlocker(tool))}</p></div>`;
   }
@@ -3610,7 +3755,62 @@ function openToolSheet(id) {
   ov.addEventListener('click', (e) => { if (e.target === ov) closeToolSheet(); });
   document.getElementById('toolClose').onclick = () => closeToolSheet();
   document.getElementById('toolFav').onclick = (e) => { const on = toolToggleFav(id); e.currentTarget.textContent = on ? '⭐' : '☆'; haptic('select'); };
-  if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf') && tool.status === 'active') wireMediaTool(tool);
+  if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf' || tool.engine === 'data') && tool.status === 'active') wireMediaTool(tool);
+  if (tool.engine === 'pptx' && tool.status === 'active') {
+    const genBtn = document.getElementById('pGen');
+    if (genBtn) genBtn.onclick = async () => {
+      const topic = (document.getElementById('pTopic').value || '').trim();
+      const msg = document.getElementById('pMsg');
+      if (!topic) { if (msg) formMsg(msg, t('topicPh')); return; }
+      genBtn.disabled = true;
+      genBtn.textContent = '⏳ ' + t('toolWorking');
+      const { ok, data } = await apiSend('/api/presentations/generate', 'POST', { topic, slides: Number(document.getElementById('pSlides').value) || 6 });
+      genBtn.disabled = false;
+      genBtn.textContent = '▶ ' + t('genBtn');
+      if (!ok) { if (msg) formMsg(msg, et(data.error) || data.error || t('wentWrong')); return; }
+      if (msg) formMsg(msg, '✅ ' + t('mediaDone'), true);
+      const out = document.getElementById('pOut');
+      const chip = document.getElementById('pFileChip');
+      if (out) out.hidden = false;
+      if (chip) chip.textContent = '📽️ ' + data.file.name + ' • ' + data.slideCount + ' slides • ' + Math.max(1, Math.round(data.file.size / 1024)) + ' KB';
+      const dl = document.getElementById('pDl');
+      if (dl) dl.onclick = () => downloadUserFile(data.file.id, data.file.name);
+    };
+  }
+  if (tool.engine === 'url' && tool.status === 'active') {
+    const goBtn = document.getElementById('uGo');
+    if (goBtn) goBtn.onclick = async () => {
+      const url = (document.getElementById('uUrl').value || '').trim();
+      const msg = document.getElementById('uMsg');
+      if (!url) { if (msg) formMsg(msg, 'https://…'); return; }
+      goBtn.disabled = true;
+      goBtn.textContent = '⏳ ' + t('toolWorking');
+      const { ok, data } = await apiSend('/api/tools/url-analyze', 'POST', { url });
+      goBtn.disabled = false;
+      goBtn.textContent = '▶ ' + t('analyzeBtn');
+      if (!ok) { if (msg) formMsg(msg, et(data.error) || data.error || t('wentWrong')); return; }
+      if (msg) msg.textContent = '';
+      const out = document.getElementById('uOut');
+      if (out) out.hidden = false;
+      const titleEl = document.getElementById('uTitle');
+      if (titleEl) titleEl.textContent = data.title || data.finalUrl;
+      const metaEl = document.getElementById('uMeta');
+      if (metaEl) metaEl.textContent = data.finalUrl + ' • ' + data.wordCount + ' words';
+      const sumEl = document.getElementById('uSummary');
+      if (sumEl) sumEl.textContent = data.summary || '';
+      const copyBtn = document.getElementById('uCopy');
+      if (copyBtn) copyBtn.onclick = async () => { try { await navigator.clipboard.writeText(data.summary || ''); copyBtn.textContent = '✓ ' + t('copiedMsg'); setTimeout(() => { copyBtn.textContent = '📋 ' + t('copyBtn'); }, 1600); } catch {} };
+      const dlBtn = document.getElementById('uDl');
+      if (dlBtn) dlBtn.onclick = () => {
+        const blob = new Blob([(data.title || '') + '\n' + data.finalUrl + '\n\n' + (data.summary || '')], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'url-analysis.txt';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      };
+    };
+  }
   const openBtn = document.getElementById('toolOpen');
   if (openBtn) openBtn.onclick = () => {
     closeToolSheet();

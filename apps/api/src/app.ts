@@ -25,6 +25,7 @@ import {
 import { aiConfigured, geminiKeyCount, discoverModels, getGeminiKeys, generateImage, GeminiError, type Attempt, type ChatAttachment } from './chatProvider.js';
 import { createFile, getFile, listFiles, deleteFileRecord, getConfigValue, setConfigValue, getToolPrefs, setToolFavorite, markToolUsed } from './db.js';
 import { loadToolCatalog, getCatalogTool, toolIdForPreset } from './toolCatalog.js';
+import { fetchPublicPage } from './urlAnalyze.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
@@ -1695,6 +1696,102 @@ export function createApp(db: Db) {
         needsFile: t.needsFile ?? null, name: t.name, desc: t.desc, blocker: t.blocker ?? null,
       })),
     });
+  });
+
+  /* ---- Stage 7: URL Analyzer + Presentation Generator ---- */
+  app.post('/api/tools/url-analyze', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const rawUrl = String(req.body?.url ?? '').trim();
+    if (!rawUrl) return res.status(400).json({ error: 'A URL is required.' });
+    if (!quotaGate(res, u.id)) return;
+    let page: Awaited<ReturnType<typeof fetchPublicPage>>;
+    try {
+      page = await fetchPublicPage(rawUrl);
+    } catch (e: any) {
+      return res.status(400).json({ error: String(e?.message || 'Could not fetch that page.').slice(0, 200) });
+    }
+    const started = Date.now();
+    try {
+      const r = await engineComplete(db, {
+        systemPrompt: 'You are a web page analyst. Summarize the page the user gives you: what it is, who it is for, the main points (grounded ONLY in the provided text), and anything notable (offers, calls to action, credibility signals). Never invent content that is not in the text.',
+        history: [], message: `URL: ${page.finalUrl}\nTitle: ${page.extract.title}\nDescription: ${page.extract.description}\nHeadings: ${page.extract.headings.join(' | ')}\n\nPage text:\n${page.extract.text}`,
+        attachments: [],
+      });
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'tool:url-analyze', attempts: (r.attempts ?? []).map((a) => ({ model: a.model, httpStatus: typeof a.status === 'number' ? a.status : null, latencyMs: a.latencyMs })) });
+      markToolUsed(db, u.id, 'url-analyzer');
+      return res.json({ finalUrl: page.finalUrl, title: page.extract.title, description: page.extract.description, headings: page.extract.headings, wordCount: page.extract.wordCount, summary: r.text, model: r.model });
+    } catch (e: any) {
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'error', routingReason: 'tool_error:url-analyze' });
+      return res.status(502).json({ error: 'The AI could not summarize that page right now. Please try again.', code: e?.kind ?? 'provider_error' });
+    }
+  });
+
+  app.post('/api/presentations/generate', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const topic = String(req.body?.topic ?? '').trim().slice(0, 300);
+    if (!topic) return res.status(400).json({ error: 'A presentation topic is required.' });
+    const slideCount = Math.min(12, Math.max(3, Number(req.body?.slides) || 6));
+    if (!quotaGate(res, u.id)) return;
+    const started = Date.now();
+    let outline: { title: string; subtitle?: string; slides: Array<{ title: string; bullets: string[] }> };
+    try {
+      const r = await engineComplete(db, {
+        systemPrompt: 'You are a presentation designer. Reply with ONLY a JSON object (no markdown fences, no commentary) of the form {"title": string, "subtitle": string, "slides": [{"title": string, "bullets": [string, ...]}]}. Each slide has 3-5 short bullets grounded in the topic; never invent statistics or fake claims — keep bullets general and truthful.',
+        history: [], message: `Topic: ${topic}\nNumber of content slides: ${slideCount}`,
+        attachments: [],
+      });
+      const raw = r.text.replace(/```json|```/g, '').trim();
+      const parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+      if (!parsed || typeof parsed.title !== 'string' || !Array.isArray(parsed.slides)) throw new Error('bad outline');
+      outline = {
+        title: parsed.title.slice(0, 120),
+        subtitle: typeof parsed.subtitle === 'string' ? parsed.subtitle.slice(0, 200) : '',
+        slides: parsed.slides.slice(0, 12).map((s: any) => ({
+          title: String(s?.title ?? 'Slide').slice(0, 120),
+          bullets: (Array.isArray(s?.bullets) ? s.bullets : []).slice(0, 6).map((b: any) => String(b).slice(0, 220)),
+        })).filter((s: { bullets: string[] }) => s.bullets.length),
+      };
+      if (!outline.slides.length) throw new Error('empty outline');
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'tool:presentation', attempts: (r.attempts ?? []).map((a) => ({ model: a.model, httpStatus: typeof a.status === 'number' ? a.status : null, latencyMs: a.latencyMs })) });
+    } catch {
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'error', routingReason: 'tool_error:presentation' });
+      return res.status(502).json({ error: 'The presentation outline could not be generated right now. Please try again.' });
+    }
+    try {
+      const PptxGenJS = (await import('pptxgenjs')).default as any;
+      const pptx = new PptxGenJS();
+      pptx.defineLayout({ name: 'ONNO_WIDE', width: 13.33, height: 7.5 });
+      pptx.layout = 'ONNO_WIDE';
+      const titleSlide = pptx.addSlide();
+      titleSlide.background = { color: '0B1220' };
+      titleSlide.addText(outline.title, { x: 0.7, y: 2.4, w: 11.9, fontSize: 40, bold: true, color: 'FFFFFF' });
+      if (outline.subtitle) titleSlide.addText(outline.subtitle, { x: 0.7, y: 4.1, w: 11.9, fontSize: 18, color: '7DD3FC' });
+      titleSlide.addText('Made with Onno AI', { x: 0.7, y: 6.7, w: 11.9, fontSize: 12, color: '94A3B8' });
+      for (const s of outline.slides) {
+        const slide = pptx.addSlide();
+        slide.background = { color: 'FFFFFF' };
+        slide.addText(s.title, { x: 0.7, y: 0.45, w: 11.9, fontSize: 28, bold: true, color: '0B1220' });
+        slide.addShape('rect', { x: 0.7, y: 1.25, w: 1.6, h: 0.06, fill: { color: '0EA5E9' } });
+        slide.addText(s.bullets.map((b) => ({ text: b, options: { bullet: true, breakLine: true } })), { x: 0.7, y: 1.6, w: 11.9, h: 5.4, fontSize: 18, color: '1F2937', lineSpacingMultiple: 1.35 });
+      }
+      const buffer = (await pptx.write({ outputType: 'nodebuffer' })) as Buffer;
+      const storageName = `${randomUUID()}.pptx`;
+      writeFileSync(fileDiskPath(storageName), buffer);
+      const safeName = (outline.title.replace(/[^\p{L}\p{N} -]+/gu, '').trim().slice(0, 60) || 'presentation') + '.pptx';
+      const f = createFile(db, {
+        userId: u.id, kind: 'generated', originalName: safeName,
+        mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        size: buffer.length, storageName,
+      });
+      markToolUsed(db, u.id, 'presentation');
+      return res.status(201).json({ file: publicFile(f), title: outline.title, slideCount: outline.slides.length + 1 });
+    } catch {
+      return res.status(500).json({ error: 'The presentation file could not be built.' });
+    }
   });
 
   /* Synced favorites + recents for the signed-in account. */

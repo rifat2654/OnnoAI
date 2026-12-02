@@ -1,6 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import { readFileSync } from 'node:fs';
+
+/* Stage 7 URL Analyzer: DNS is stubbed so SSRF decisions are tested
+ * deterministically — "internal" hosts resolve to a private address,
+ * everything else to a public one. */
+vi.mock('node:dns/promises', () => ({
+  lookup: async (host: string) => (host.includes('internal')
+    ? [{ address: '192.168.1.5', family: 4 }]
+    : [{ address: '93.184.216.34', family: 4 }]),
+}));
 
 process.env.ALLOW_DEV_AUTH = 'true';
 process.env.ADMIN_SECRET = ['test', 'admin', 'secret'].join('-');
@@ -37,9 +46,12 @@ beforeAll(async () => {
   const { setChatProvider } = await import('../chatProvider.js');
   setChatProvider({
     name: 'gemini', isConfigured: () => true,
-    complete: async (req: any) => (String(req.systemPrompt || '').includes('Transcribe the attached audio exactly')
-      ? 'আসসালামু আলাইকুম, এটি একটি পরীক্ষা।'
-      : 'TOOL RESULT'),
+    complete: async (req: any) => {
+      const sp = String(req.systemPrompt || '');
+      if (sp.includes('Transcribe the attached audio exactly')) return 'আসসালামু আলাইকুম, এটি একটি পরীক্ষা।';
+      if (sp.includes('presentation designer')) return JSON.stringify({ title: 'Test Deck', subtitle: 'A subtitle', slides: [{ title: 'Intro', bullets: ['One', 'Two', 'Three'] }, { title: 'Deep Dive', bullets: ['A', 'B'] }] });
+      return 'TOOL RESULT';
+    },
   } as any);
   authA = await bearerFor(995101, 'ws-a@example.com');
   authB = await bearerFor(995102, 'ws-b@example.com');
@@ -307,6 +319,113 @@ describe('Stage 6: PDF & file tools (real pdf-lib + ZIP, vendored builds)', () =
   });
 });
 
+describe('Stage 7: productivity tools (data, charts, pptx, URL)', () => {
+  it('dataops: CSV parsing, column stats and chart data parsing are exact', () => {
+    const src = readFileSync(new URL('../../public/miniapp/dataops.js', import.meta.url), 'utf8');
+    const dwin: any = {};
+    new Function('window', src)(dwin);
+    const D = dwin.ONNO_DATA;
+    const rows = D.parseCsv('name,score\n"Rahim, Jr.",90\nKarim,70\nSelina,80\n');
+    expect(rows.length).toBe(4);
+    expect(rows[1][0]).toBe('Rahim, Jr.');
+    const stats = D.columnStats(rows);
+    expect(stats.rowCount).toBe(3);
+    const score = stats.columns.find((c: any) => c.name === 'score');
+    expect(score.type).toBe('number');
+    expect(score.min).toBe(70);
+    expect(score.max).toBe(90);
+    expect(score.mean).toBe(80);
+    expect(D.statsToText(stats, rows.slice(0, 2))).toContain('mean 80');
+    expect(D.parseChartData('Dhaka, 120\nKhulna: 80\nBad line\nSylhet 60')).toEqual([
+      { label: 'Dhaka', value: 120 }, { label: 'Khulna', value: 80 }, { label: 'Sylhet', value: 60 },
+    ]);
+  });
+
+  it('URL analyzer refuses private/local targets (SSRF guard)', async () => {
+    const anon = await request(app).post('/api/tools/url-analyze').send({ url: 'https://example.com/' });
+    expect(anon.status).toBe(401);
+    for (const bad of ['http://127.0.0.1/admin', 'http://192.168.0.5/', 'https://internal.example.com/', 'http://localhost:3000/', 'ftp://example.com/file', 'not a url']) {
+      const r = await request(app).post('/api/tools/url-analyze').set(authA).send({ url: bad });
+      expect(r.status, bad).toBe(400);
+    }
+  });
+
+  it('URL analyzer fetches a public page (stubbed network) and summarizes it', async () => {
+    const html = '<html><head><title>Onno Test Page</title><meta name="description" content="A page about testing."></head><body><h1>Hello</h1><p>Some body text for the analyzer to read and count carefully.</p><script>var x = "ignored";</script></body></html>';
+    vi.stubGlobal('fetch', async () => ({
+      status: 200, ok: true,
+      headers: { get: (h: string) => (h.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null) },
+      arrayBuffer: async () => new TextEncoder().encode(html).buffer,
+    }));
+    try {
+      const r = await request(app).post('/api/tools/url-analyze').set(authA).send({ url: 'https://example.com/article' });
+      expect(r.status).toBe(200);
+      expect(r.body.title).toBe('Onno Test Page');
+      expect(r.body.description).toBe('A page about testing.');
+      expect(r.body.headings).toContain('Hello');
+      expect(r.body.summary).toBe('TOOL RESULT');
+      expect(r.body.wordCount).toBeGreaterThan(5);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('extractPage strips scripts and reads metadata', async () => {
+    const { extractPage, isPrivateIp } = await import('../urlAnalyze.js');
+    const ex = extractPage('<title>T &amp; Co</title><h2>Head</h2><p>one two three</p><style>.x{}</style>');
+    expect(ex.title).toBe('T & Co');
+    expect(ex.headings).toEqual(['Head']);
+    expect(ex.text).not.toContain('.x{}');
+    expect(isPrivateIp('10.0.0.8')).toBe(true);
+    expect(isPrivateIp('172.16.5.4')).toBe(true);
+    expect(isPrivateIp('172.32.5.4')).toBe(false);
+    expect(isPrivateIp('8.8.8.8')).toBe(false);
+    expect(isPrivateIp('::1')).toBe(true);
+  });
+
+  it('presentation generator returns a real .pptx saved to My Files', async () => {
+    const r = await request(app).post('/api/presentations/generate').set(authA).send({ topic: 'Solar energy basics', slides: 2 });
+    expect(r.status).toBe(201);
+    expect(r.body.file.name).toMatch(/\.pptx$/);
+    expect(r.body.slideCount).toBe(3); // title + 2 content slides from the fake outline
+    const dl = await request(app).get('/api/files/' + r.body.file.id).set(authA).buffer(true).parse((res, cb) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => cb(null, Buffer.concat(chunks)));
+    });
+    expect(dl.status).toBe(200);
+    const bytes = new Uint8Array(dl.body as Buffer);
+    expect(bytes[0]).toBe(0x50); // PK zip signature — a real Office file
+    const pdfSrc = readFileSync(new URL('../../public/miniapp/pdfops.js', import.meta.url), 'utf8');
+    const pwin: any = {};
+    new Function('window', pdfSrc)(pwin);
+    const names = pwin.ONNO_PDF.readZipEntries(bytes).map((e: any) => e.name);
+    expect(names.some((n: string) => n.includes('ppt/slides/slide'))).toBe(true);
+    const foreign = await request(app).get('/api/files/' + r.body.file.id).set(authB);
+    expect(foreign.status).toBe(404);
+    const noTopic = await request(app).post('/api/presentations/generate').set(authA).send({ topic: '' });
+    expect(noTopic.status).toBe(400);
+  });
+
+  it('the four Stage 7 tools are active with their engines wired', () => {
+    const src = readFileSync(new URL('../../public/miniapp/tools.js', import.meta.url), 'utf8');
+    const fakeWindow: any = {};
+    new Function('window', src)(fakeWindow);
+    const tools: any[] = fakeWindow.ONNO_TOOLS;
+    const want: Record<string, string> = { 'csv-analyzer': 'data', 'chart-gen': 'data', presentation: 'pptx', 'url-analyzer': 'url' };
+    for (const [id, engine] of Object.entries(want)) {
+      const tool = tools.find((x) => x.id === id);
+      expect(tool, id).toBeTruthy();
+      expect(tool.status, id).toBe('active');
+      expect(tool.engine, id).toBe(engine);
+    }
+    const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+    expect(appJs).toContain('runDataTool');
+    expect(appJs).toContain('/api/presentations/generate');
+    expect(appJs).toContain('/api/tools/url-analyze');
+    const presets = readFileSync(new URL('../toolPresets.ts', import.meta.url), 'utf8');
+    expect(presets).toContain('data: P(');
+  });
+});
+
 describe('Stage 3 ecosystem unification', () => {
   it('GET /api/tool-catalog serves the same registry the Mini App ships', async () => {
     const r = await request(app).get('/api/tool-catalog');
@@ -397,6 +516,6 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=31');
+    expect(html).toContain('app.js?v=32');
   });
 });
