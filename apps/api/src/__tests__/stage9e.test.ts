@@ -153,10 +153,13 @@ describe('Stage 9E: registry state', () => {
     expect(f.desc.en).toContain('WOFF is input-only');
   });
 
-  it('rar-ebook-font was split: rar-extract active (proven), ebook-convert pending with a precise blocker', () => {
+  it('rar-ebook-font was split: rar-extract active (proven), ebook-convert ACTIVE after its production proof (2026-12-02)', () => {
     expect(byId('rar-ebook-font')).toBeUndefined();
-    expect(byId('ebook-convert').status).toBe('pending');
-    expect(byId('ebook-convert').blocker.en).toContain('verified in production');
+    // ebook-convert stayed Pending through Stage 9E (Calibre blocker),
+    // was rebuilt natively, and flipped Active only after real
+    // production conversions passed (see ebook.test.ts + E2E report).
+    expect(byId('ebook-convert').status).toBe('active');
+    expect(byId('ebook-convert').engine).toBe('ebook');
     const rar = byId('rar-extract');
     expect(rar.status).toBe('active');
     expect(rar.engine).toBe('archive');
