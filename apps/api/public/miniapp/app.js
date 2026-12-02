@@ -233,6 +233,39 @@ function authShell(inner) {
 }
 function registerView(note) {
   state.view = 'register';
+  if (!state.user && !(tg && tg.initData)) {
+    /* Web (no Telegram): email registration inside /app — the flow
+     * the landing page already offered. Until now /app only said
+     * "accounts are created inside Telegram", so a website user who
+     * landed here could log in but never sign up (browser check
+     * 2026-12-02). Same endpoints, same verification step. */
+    authShell(`
+      <h1>${t('createYourAccount')}</h1>
+      <p class="sub">${t('webRegisterSub')}</p>
+      ${note ? `<p class="form-msg err">${esc(note)}</p>` : ''}
+      <div class="field"><label for="rName">${t('nameLabel')}</label><input id="rName" type="text" autocomplete="name"></div>
+      <div class="field"><label for="rEmail">${t('emailLabel')}</label><input id="rEmail" type="email" autocomplete="email" placeholder="you@gmail.com"></div>
+      <div class="field"><label for="rPw">${t('passwordLabel')}</label><input id="rPw" type="password" autocomplete="new-password" placeholder="••••••••"></div>
+      <div class="field"><label for="rPw2">${t('confirmPassword')}</label><input id="rPw2" type="password" autocomplete="new-password" placeholder="••••••••"></div>
+      <p class="form-msg" id="rMsg"></p>
+      <button class="btn" id="rBtn" style="width:100%">${t('createAccount')}</button>
+      <div class="link-row"><span style="color:var(--muted)">${t('alreadyRegistered')}</span><button class="link-btn" id="goLogin">${t('logIn')}</button></div>`);
+    document.getElementById('goLogin').onclick = () => loginView();
+    document.getElementById('rBtn').onclick = async () => {
+      const name = document.getElementById('rName').value.trim();
+      const email = document.getElementById('rEmail').value.trim();
+      const pw = document.getElementById('rPw').value, pw2 = document.getElementById('rPw2').value;
+      const msg = document.getElementById('rMsg');
+      if (pw !== pw2) return formMsg(msg, t('passwordsMismatch'));
+      const { ok, data } = await apiPost('/api/auth/register', { webSignup: true, name, email, password: pw });
+      if (!ok) return formMsg(msg, et(data.error) || t('registrationFailed'));
+      state.account = data.account;
+      verifyView(email, data.emailSent
+        ? (data.resent ? t('welcomeBackCode') : t('accountCreatedCode'))
+        : t('accountCreatedSetup') + SETUP_NOTICE(), true);
+    };
+    return;
+  }
   if (!state.user) {
     authShell(`<h1>${t('createYourAccount')}</h1><p class="sub">${t('registerGateText')}</p>
       <p class="form-msg err">${t('openFromBotFirst')}</p>
@@ -264,7 +297,7 @@ function registerView(note) {
   };
 }
 const SETUP_NOTICE = () => t('setupNotice');
-function verifyView(email, note) {
+function verifyView(email, note, webMode) {
   state.view = 'verify';
   // No explicit note (e.g. returning unverified user): only warn when email is truly off.
   if (note === undefined) note = state.config && !state.config.emailConfigured ? SETUP_NOTICE() : '';
@@ -275,9 +308,10 @@ function verifyView(email, note) {
     <div class="field"><label for="vCode">${t('verificationCode')}</label><input id="vCode" class="code-input" inputmode="numeric" maxlength="6" placeholder="••••••"></div>
     <p class="form-msg" id="vMsg"></p>
     <button class="btn" id="vBtn" style="width:100%">${t('verifyBtn')}</button>
-    <div class="link-row"><button class="link-btn" id="vBack">← ${t('back')}</button><button class="link-btn" id="vResend">${t('resendCode')}</button></div>`);
+    <div class="link-row"><button class="link-btn" id="vBack">← ${t('back')}</button>${webMode ? '' : `<button class="link-btn" id="vResend">${t('resendCode')}</button>`}</div>`);
   document.getElementById('vBack').onclick = () => registerView();
-  document.getElementById('vResend').onclick = async () => {
+  const vResendBtn = document.getElementById('vResend');
+  if (vResendBtn) vResendBtn.onclick = async () => {
     const msg = document.getElementById('vMsg');
     formMsg(msg, t('sendingCode'));
     const { ok, data } = await apiPost('/api/auth/resend', { initData: tg ? tg.initData : '' });
@@ -938,6 +972,60 @@ async function agentDetail(id) {
   window.scrollTo({ top: 0 });
 }
 function chatBase() { return state.chatMode === 'onno' ? '/api/chat' : '/api/agents/' + state.chatAgent.id; }
+
+/* Composer hub helpers. Redesign v2 wired the ＋ button, the hero
+ * web chip and the KB context chip to these three functions but
+ * never defined them — every tap threw a ReferenceError and the
+ * whole hub (Web Search included) was dead on every surface. The
+ * browser reproduction of 2026-12-02 caught it; the definitions
+ * below restore the exact v43 toggle semantics. */
+async function toggleWebSearch() {
+  if (state.chatWeb) { state.chatWeb = false; chatView(); return; }
+  const r = await apiGet('/api/search/status');
+  if (r.ok && r.data && r.data.configured) { state.chatWeb = true; chatView(); }
+  else {
+    const msg = document.getElementById('chatMsg');
+    if (msg) formMsg(msg, t('wsNotConfigured'));
+  }
+}
+async function toggleKb() {
+  state.chatKb = !state.chatKb;
+  try { await apiSend('/api/me/settings', 'PUT', { kbChatEnabled: state.chatKb }); } catch {}
+  if (state.view === 'chat') chatView();
+}
+function openPlusSheet() {
+  document.getElementById('sheetTitle').textContent = t('plusTitle');
+  document.getElementById('sheetClose').textContent = t('cancelBtn');
+  const body = document.getElementById('sheetBody');
+  const toolsCount = (window.ONNO_TOOLS || []).length;
+  const item = (id, icon, label, badge, on) => `
+    <button class="hub-item" data-plus="${id}">
+      <span class="hub-icon">${icon}</span>
+      <span class="hub-label">${esc(label)}</span>
+      ${badge ? `<span class="hub-badge${on ? ' on' : ''}">${esc(badge)}</span>` : ''}
+    </button>`;
+  body.innerHTML = `<div class="hub-grid">
+    ${item('attach', '📎', t('attachBtn'), '')}
+    ${item('tools', '🧰', t('toolsTitle'), String(toolsCount))}
+    ${item('web', '🌐', t('wsToggle'), state.chatWeb ? t('turnOff') : t('turnOn'), state.chatWeb)}
+    ${item('kb', '📚', t('kbTitle'), state.chatKb ? t('turnOff') : t('turnOn'), state.chatKb)}
+    ${item('prompts', '📌', t('savedPrompts'), '')}
+    ${item('image', '🎨', t('genImageTitle'), '')}
+    ${item('settings', '⚙️', t('chatSettings'), '')}
+  </div>`;
+  sheetOverlay.hidden = false;
+  body.querySelectorAll('[data-plus]').forEach((b) => b.addEventListener('click', async () => {
+    const id = b.getAttribute('data-plus');
+    haptic('select');
+    if (id === 'attach') { closeSheet(); const fi = document.getElementById('chatFileInput'); if (fi) fi.click(); }
+    else if (id === 'tools') { closeSheet(); openToolsCatalog('all', 'all'); }
+    else if (id === 'web') { closeSheet(); await toggleWebSearch(); }
+    else if (id === 'kb') { await toggleKb(); openPlusSheet(); }
+    else if (id === 'prompts') { openPromptsSheet(); }
+    else if (id === 'image') { openImageGenSheet(); }
+    else if (id === 'settings') { openChatSettings(); }
+  }));
+}
 function newClientMsgId() { return 'cm-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12); }
 
 /* ---------- Onno Chat (Phase 1 general AI) ---------- */
@@ -1220,7 +1308,7 @@ function chatView() {
   $app.innerHTML = `
     <div class="chat-layout">
     <div class="chat-wrap">
-      <div class="chat-head" style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
+      <div class="chat-head" style="display:flex;align-items:center;gap:12px;margin:10px 0 4px">
         ${state.chatMode === 'onno' ? `<button class="chip" id="drawerBtn" style="cursor:pointer" title="${t('workspaceTitle')}">☰</button>` : ''}
         <span class="agent-icon" style="width:42px;height:42px;font-size:22px;border-radius:12px">${esc(a.icon)}</span>
         <div style="flex:1;min-width:0"><h2 style="margin:0;font-size:16.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12px">${esc(a.category)}</p></div>

@@ -39,9 +39,21 @@ describe('Mini App chat composer (post-cleanup)', () => {
   it('the transcribe endpoint still exists for bot voice messages', () => {
     expect(appTs).toContain('/api/chat/transcribe');
   });
+  it('every composer-hub handler the wiring calls is actually defined', () => {
+    // Regression guard for the dead-+ bug (browser check 2026-12-02):
+    // redesign v2 wired openPlusSheet / toggleWebSearch / toggleKb
+    // but never defined them — every tap threw and Web Search was
+    // unreachable. A string-presence check cannot catch that (the
+    // CALL sites contain the names), so assert the DEFINITIONS.
+    expect(appJs).toContain('function openPlusSheet(');
+    expect(appJs).toContain('async function toggleWebSearch(');
+    expect(appJs).toContain('async function toggleKb(');
+    expect(appJs).toContain("apiGet('/api/search/status')");
+    expect(appJs).toContain('webSignup: true');
+  });
   it('asset versions are bumped so Telegram fetches the new files', () => {
-    expect(indexHtml).toContain('app.js?v=44');
-    expect(indexHtml).toContain('i18n.js?v=40');
-    expect(indexHtml).toContain('styles.css?v=12');
+    expect(indexHtml).toContain('app.js?v=45');
+    expect(indexHtml).toContain('i18n.js?v=41');
+    expect(indexHtml).toContain('styles.css?v=13');
   });
 });

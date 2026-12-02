@@ -417,3 +417,14 @@ body.kb-open .bottom-nav{display:none}
 .plus-tile .plus-ic{font-size:19px}
 .side-toggle{display:none}
 @media (min-width:1100px){.side-toggle{display:inline-flex}}
+
+/* Composer hub sheet (+ menu) + chat hardening (browser check 2026-12-02) */
+.hub-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.hub-item{display:flex;align-items:center;gap:10px;background:var(--surface2);border:1px solid var(--border);border-radius:16px;padding:14px 12px;color:var(--text);cursor:pointer;text-align:left;font-size:14px}
+.hub-item:active{background:var(--surface)}
+.hub-icon{font-size:20px;flex:none}
+.hub-label{flex:1;min-width:0}
+.hub-badge{flex:none;font-size:11px;padding:3px 8px;border-radius:999px;background:var(--surface);border:1px solid var(--border);color:var(--muted)}
+.hub-badge.on{background:var(--accent);color:#fff;border-color:transparent}
+.chat-bar{box-sizing:border-box;max-width:100%}
+.chat-dock{min-width:0}
