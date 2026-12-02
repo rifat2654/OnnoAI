@@ -387,3 +387,22 @@ h3.md-h{font-size:16px}h4.md-h{font-size:15px}h5.md-h,h6.md-h,h7.md-h,h8.md-h{fo
 .msg-actions{gap:4px;margin-top:6px}
 .msg-actions button{padding:3px 9px;font-size:13px;opacity:.8;border-radius:10px}
 body.kb-open .bottom-nav{display:none}
+
+/* Chat redesign v2 (owner directive 2026-12-02: cleaner than
+ * ChatGPT/Gemini/Claude — and more capable): one pill, a + hub,
+ * live context chips, a quiet model line, and a hero empty state. */
+.chat-bar .send-circle{width:40px;height:40px;padding:0;border-radius:50%;font-size:17px;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,var(--accent),#7c5cff);color:#fff;box-shadow:0 4px 14px rgba(90,110,255,.35)}
+.model-line{text-align:center;margin-top:7px}
+.model-line button{background:none;border:none;color:var(--muted);font-size:12.5px;cursor:pointer;padding:2px 8px;max-width:80vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctx-chips{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.ctx-chips .ctx-on{background:rgba(90,110,255,.16);border-color:var(--accent)}
+.chat-hero{text-align:center;padding:52px 18px 30px}
+.chat-hero .hero-ring{width:76px;height:76px;margin:0 auto 14px;border-radius:24px;display:flex;align-items:center;justify-content:center;font-size:36px;background:var(--surface2);border:1px solid var(--accent);box-shadow:0 0 0 6px rgba(90,110,255,.12),0 10px 30px rgba(90,110,255,.22)}
+.chat-hero h3{margin:0 0 6px;font-size:19px}
+.chat-hero p{margin:0 auto 16px;color:var(--muted);font-size:13.5px;max-width:420px}
+.hero-chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.plus-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.plus-tile{display:flex;align-items:center;gap:10px;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:13px 12px;color:var(--text);font-size:13.5px;cursor:pointer;text-align:left}
+.plus-tile .plus-ic{font-size:19px}
+.side-toggle{display:none}
+@media (min-width:1100px){.side-toggle{display:inline-flex}}

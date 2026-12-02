@@ -26,11 +26,11 @@ describe('Mini App chat composer (post-cleanup)', () => {
     expect(appJs).toContain('id="chatInput"');
     expect(appJs).toContain('id="chatSend"');
   });
-  it('Onno-only tools live in a labeled row above the composer', () => {
-    expect(appJs).toContain('chat-tools-row');
-    expect(appJs).toContain('id="webToggle"');
-    expect(appJs).toContain('id="promptsBtn"');
-    expect(appJs).toContain('id="chatSettingsBtn"');
+  it('Onno-only tools live in the + hub sheet (redesign v2)', () => {
+    expect(appJs).toContain('openPlusSheet');
+    expect(appJs).toContain('id="plusBtn"');
+    expect(appJs).toContain('ctx-chips');
+    expect(appJs).toContain('class="model-line"');
   });
   it('the keyboard hides the bottom nav (visualViewport)', () => {
     expect(appJs).toContain('visualViewport');
@@ -40,8 +40,8 @@ describe('Mini App chat composer (post-cleanup)', () => {
     expect(appTs).toContain('/api/chat/transcribe');
   });
   it('asset versions are bumped so Telegram fetches the new files', () => {
-    expect(indexHtml).toContain('app.js?v=43');
-    expect(indexHtml).toContain('i18n.js?v=39');
-    expect(indexHtml).toContain('styles.css?v=10');
+    expect(indexHtml).toContain('app.js?v=44');
+    expect(indexHtml).toContain('i18n.js?v=40');
+    expect(indexHtml).toContain('styles.css?v=11');
   });
 });

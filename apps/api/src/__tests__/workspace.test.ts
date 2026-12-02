@@ -515,10 +515,10 @@ describe('client tool registry honesty invariants', () => {
     // '/api/chat/transcribe' left this list on 2026-12-02: the owner
     // removed the in-app mic (keyboard voice typing wins); the
     // endpoint itself remains server-side for bot voice messages.
-    for (const needle of ['openToolSheet', 'drawerHtml', 'openToolsCatalog', 'chat-tools-row', 'pendingInput', 'matchToolForText', '/api/chat/tools/run']) {
+    for (const needle of ['openToolSheet', 'drawerHtml', 'openToolsCatalog', 'openPlusSheet', 'pendingInput', 'matchToolForText', '/api/chat/tools/run']) {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=43');
+    expect(html).toContain('app.js?v=44');
   });
 });

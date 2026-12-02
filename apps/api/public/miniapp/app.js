@@ -1221,22 +1221,36 @@ function chatView() {
     <div class="chat-layout">
     <div class="chat-wrap">
       <div class="chat-head" style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
-        ${state.chatMode === 'onno' ? `<button class="chip" id="drawerBtn" style="cursor:pointer" title="${t('workspaceTitle')}">☰</button><button class="chip" id="toolsBtn" style="cursor:pointer" title="${t('toolsTitle')}">🧰</button>` : ''}
-        <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
-        <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
-        ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer;white-space:nowrap;max-width:44vw;overflow:hidden;text-overflow:ellipsis">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button><button class="chip" id="kbChip" style="cursor:pointer" title="${t('kbTitle')}">📚 ${state.chatKb ? t('onWord') : t('offWord')}</button><button class="chip" id="genImgBtn" style="cursor:pointer" title="${t('genImageTitle')}">🎨</button><button class="chip" id="sideToggle" style="cursor:pointer" title="${t('panelBtn')}">🗂</button>` : ''}
+        ${state.chatMode === 'onno' ? `<button class="chip" id="drawerBtn" style="cursor:pointer" title="${t('workspaceTitle')}">☰</button>` : ''}
+        <span class="agent-icon" style="width:42px;height:42px;font-size:22px;border-radius:12px">${esc(a.icon)}</span>
+        <div style="flex:1;min-width:0"><h2 style="margin:0;font-size:16.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12px">${esc(a.category)}</p></div>
+        ${state.chatMode === 'onno' ? `<button class="chip side-toggle" id="sideToggle" style="cursor:pointer" title="${t('panelBtn')}">🗂</button>` : ''}
       </div>
       <div class="chat-scroll" id="chatScroll">
         ${msgs.length
           ? `<div class="chat-list">${msgs.map((m) => `<div class="bubble ${m.role === 'user' ? 'me' : 'them'}"${m.streaming ? ' id="streamBubble"' : ''}>${bubbleHtml(m)}</div>`).join('')}</div>`
-          : emptyState(t('chatEmptyTitle'), t('chatEmptyText'))}
+          : `<div class="chat-hero">
+              <div class="hero-ring">${esc(a.icon)}</div>
+              <h3>${t('chatEmptyTitle')}</h3>
+              <p>${t('chatEmptyText')}</p>
+              ${state.chatMode === 'onno' ? `<div class="hero-chips">
+                <button class="chip" data-sugg="write" style="cursor:pointer">✍️ ${t('suggWrite')}</button>
+                <button class="chip" data-sugg="explain" style="cursor:pointer">💡 ${t('suggExplain')}</button>
+                <button class="chip" data-sugg="web" style="cursor:pointer">🌐 ${t('suggWeb')}</button>
+                <button class="chip" data-sugg="build" style="cursor:pointer">🛠️ ${t('suggBuild')}</button>
+              </div>` : ''}
+            </div>`}
       </div>
       <div class="chat-dock">
         ${state.aiConfigured
           ? `${state.chatMode === 'onno' ? `<div id="routeHint" class="route-hint" hidden></div>` : ''}
-             ${state.chatFile ? `<div class="chip" style="margin:0 0 8px">${state.chatFile.kind === 'image' ? '🖼️' : state.chatFile.kind === 'audio' ? '🎙️' : '📄'} ${esc(state.chatFile.name)} <button id="attachClear" style="background:none;border:none;color:inherit;cursor:pointer;font-size:15px">✕</button></div>` : ''}
-             ${state.chatMode === 'onno' ? `<div class="chat-tools-row"><button class="chip" id="webToggle" style="cursor:pointer;${state.chatWeb ? 'background:var(--accent);color:#fff' : ''}">🌐 ${t('wsToggle')}</button><button class="chip" id="promptsBtn" style="cursor:pointer">📌 ${t('savedPrompts')}</button><button class="chip" id="chatSettingsBtn" style="cursor:pointer">⚙️ ${t('chatSettings')}</button></div>` : ''}
-             <div class="chat-bar"><button class="btn cbtn" id="attachBtn" title="${t('attachBtn')}">📎</button><input id="chatFileInput" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,audio/*" hidden><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off">${state.chatStreaming ? `<button class="btn csend" id="chatStop" style="background:#b91c1c">${t('stopGenerating')}</button>` : `<button class="btn csend" id="chatSend">${t('sendBtn')}</button>`}</div>
+             ${(state.chatFile || (state.chatMode === 'onno' && (state.chatWeb || state.chatKb))) ? `<div class="ctx-chips">
+               ${state.chatFile ? `<span class="chip ctx-on">${state.chatFile.kind === 'image' ? '🖼️' : state.chatFile.kind === 'audio' ? '🎙️' : '📄'} ${esc(state.chatFile.name)} <button id="attachClear" style="background:none;border:none;color:inherit;cursor:pointer;font-size:14px">✕</button></span>` : ''}
+               ${state.chatMode === 'onno' && state.chatWeb ? `<span class="chip ctx-on">🌐 ${t('wsToggle')} <button id="ctxWebOff" style="background:none;border:none;color:inherit;cursor:pointer;font-size:14px">✕</button></span>` : ''}
+               ${state.chatMode === 'onno' && state.chatKb ? `<span class="chip ctx-on">📚 ${t('kbTitle')} <button id="ctxKbOff" style="background:none;border:none;color:inherit;cursor:pointer;font-size:14px">✕</button></span>` : ''}
+             </div>` : ''}
+             <div class="chat-bar">${state.chatMode === 'onno' ? `<button class="btn cbtn" id="plusBtn" title="${t('plusTitle')}">＋</button>` : `<button class="btn cbtn" id="attachBtn" title="${t('attachBtn')}">📎</button>`}<input id="chatFileInput" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,audio/*" hidden><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off">${state.chatStreaming ? `<button class="btn csend send-circle" id="chatStop" style="background:#b91c1c" title="${t('stopGenerating')}">■</button>` : `<button class="btn csend send-circle" id="chatSend" title="${t('sendBtn')}">↑</button>`}</div>
+             ${state.chatMode === 'onno' ? `<div class="model-line"><button id="modelChip" title="${t('modelLabel')}">⚡ ${esc(state.chatModelName || '…')} <span style="opacity:.6">▾</span></button></div>` : ''}
              <p class="form-msg" id="chatMsg"></p>`
           : `<div class="state" style="padding:16px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}
       </div>
@@ -1290,20 +1304,9 @@ function chatView() {
   if (stopBtn) stopBtn.onclick = () => { if (state.chatAbort) state.chatAbort.abort(); };
   const chip = document.getElementById('modelChip');
   if (chip) chip.onclick = () => { haptic('select'); openModelSheet(); };
-  const genBtn = document.getElementById('genImgBtn');
-  if (genBtn) genBtn.onclick = () => { haptic('select'); openImageGenSheet(); };
-  const kbChip = document.getElementById('kbChip');
-  if (kbChip) kbChip.onclick = async () => {
-    haptic('select');
-    state.chatKb = !state.chatKb;
-    await apiSend('/api/me/settings', 'PUT', { kbChatEnabled: state.chatKb });
-    chatView();
-  };
   /* Universal Workspace: drawer + tool catalog entries (Onno mode). */
   const drawerBtn = document.getElementById('drawerBtn');
   if (drawerBtn) drawerBtn.onclick = () => { haptic('select'); openChatDrawer(); };
-  const toolsBtn = document.getElementById('toolsBtn');
-  if (toolsBtn) toolsBtn.onclick = () => { haptic('select'); openToolsCatalog(); };
   if (state.chatMode === 'onno' && state.chatDrawer) wireDrawer();
   const attachBtn = document.getElementById('attachBtn');
   const fileInput = document.getElementById('chatFileInput');
@@ -1414,22 +1417,25 @@ function chatView() {
       b.appendChild(row);
     });
   }
-  /* Composer extras: Web Search toggle (honest about configuration),
-   * saved prompts, conversation settings. */
-  const webToggle = document.getElementById('webToggle');
-  if (webToggle) webToggle.onclick = async () => {
-    if (state.chatWeb) { state.chatWeb = false; chatView(); return; }
-    const r = await apiGet('/api/search/status');
-    if (r.ok && r.data && r.data.configured) { state.chatWeb = true; chatView(); }
-    else {
-      const msg = document.getElementById('chatMsg');
-      if (msg) formMsg(msg, t('wsNotConfigured'));
+  /* Composer hub wiring: + sheet, context-chip removals, hero
+   * suggestion chips. The toggles themselves live in top-level
+   * helpers (toggleWebSearch / toggleKb) shared with the + sheet. */
+  const plusBtn = document.getElementById('plusBtn');
+  if (plusBtn) plusBtn.onclick = () => { haptic('select'); openPlusSheet(); };
+  const ctxWebOff = document.getElementById('ctxWebOff');
+  if (ctxWebOff) ctxWebOff.onclick = () => { state.chatWeb = false; chatView(); };
+  const ctxKbOff = document.getElementById('ctxKbOff');
+  if (ctxKbOff) ctxKbOff.onclick = () => toggleKb();
+  document.querySelectorAll('[data-sugg]').forEach((b) => b.addEventListener('click', () => {
+    const kind = b.getAttribute('data-sugg');
+    const inp = document.getElementById('chatInput');
+    if (kind === 'web') { toggleWebSearch(); return; }
+    if (kind === 'build') { openToolSheet('builder'); return; }
+    if (inp) {
+      inp.value = kind === 'write' ? t('suggWriteText') : t('suggExplainText');
+      inp.focus();
     }
-  };
-  const promptsBtn = document.getElementById('promptsBtn');
-  if (promptsBtn) promptsBtn.onclick = () => openPromptsSheet();
-  const settingsBtn = document.getElementById('chatSettingsBtn');
-  if (settingsBtn) settingsBtn.onclick = () => openChatSettings();
+  }));
   const input = document.getElementById('chatInput');
   if (input) {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
