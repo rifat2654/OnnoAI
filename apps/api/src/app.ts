@@ -16,6 +16,7 @@ import {
   createUserAgent, countAgentsByOwner, setAgentPublication, listPendingSubmissions, MAX_USER_AGENTS, type AgentInput, type User, countUserActivity, settingsAreDefault,
   addAgentMessage, listAgentMessages, countAgentMessages, clearAgentMessages,
   createConversation, getConversation, listConversations, ensureActiveConversation, listConversationMessages, deleteConversation,
+  renameConversation, setConversationPinned,
   setAiModelEnabled, setAiDefaultModel,
   getSystemAgent, isSystemAgent, setConversationModel,
   setProviderVerified, setProviderError, writeAudit, listAudit,
@@ -37,8 +38,9 @@ import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
-  getAiLimits, setAiLimits, recordDirect, getUsageRow, type AttemptRecord,
+  getAiLimits, setAiLimits, recordDirect, getUsageRow, countQuotaUsed, type AttemptRecord,
 } from './usage.js';
+import { getToolPreset } from './toolPresets.js';
 import { routeRequest } from './ai/router.js';
 import { getCreditBalance, grantCredits, listCreditLedger, getCreditsTotals, creditsPricePer1k } from './credits.js';
 import { checkLimit } from './rateLimit.js';
@@ -1588,6 +1590,8 @@ export function createApp(db: Db) {
     preview: c.preview ? c.preview.slice(0, 80) : null,
     active: c.id === activeId,
     model: c.model ?? null,
+    title: c.title ?? null,
+    pinned: !!c.pinned,
   });
 
   app.get('/api/chat/conversations', (req, res) => {
@@ -1600,6 +1604,80 @@ export function createApp(db: Db) {
       activeConversationId: activeId,
       aiConfigured: engineConfigured(),
     });
+  });
+
+  /* ============ Universal Workspace (Stage 2): transcribe + tools ============ */
+
+  /** Daily-quota gate shared by the non-conversation AI endpoints
+   *  (transcribe, tool runs): same cap as chat, honestly reported. */
+  const quotaGate = (res: express.Response, userId: number): boolean => {
+    const limits = getAiLimits(db);
+    if (limits.dailyCap > 0 && countQuotaUsed(db, userId) >= limits.dailyCap) {
+      res.status(429).json({ error: "You've reached today's message limit. It resets at midnight (Dhaka time).", code: 'QUOTA' });
+      return false;
+    }
+    return true;
+  };
+
+  /** Voice → text for the composer (spec §7): the recorded clip is
+   *  transcribed by the same engine path the bot voice flow uses; the
+   *  text returns to the client, which places it in the composer for
+   *  editing before anything is sent. Usage-accounted, quota-gated. */
+  app.post('/api/chat/transcribe', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const f = getFile(db, u.id, Number(req.body?.fileId));
+    if (!f || f.kind !== 'audio') return res.status(400).json({ error: 'An audio file is required for transcription.' });
+    if (!quotaGate(res, u.id)) return;
+    const path = fileDiskPath(f.storage_name);
+    if (!existsSync(path)) return res.status(404).json({ error: 'File is missing from storage.' });
+    try {
+      const r = await engineComplete(db, {
+        systemPrompt: 'Transcribe the attached audio exactly, in its original language. Output ONLY the transcript text.',
+        history: [], message: 'Transcribe this audio.',
+        attachments: [{ kind: 'audio', mime: f.mime, dataBase64: readFileSync(path).toString('base64') }],
+      });
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'chat_transcribe', attempts: (r.attempts ?? []).map((a) => ({ model: a.model, httpStatus: typeof a.status === 'number' ? a.status : null, latencyMs: a.latencyMs })) });
+      const text = r.text.trim();
+      if (!text) return res.status(502).json({ error: 'No speech could be recognized in that audio.' });
+      return res.json({ text });
+    } catch (e) {
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'error', routingReason: 'chat_transcribe_error' });
+      return res.status(502).json({ error: 'Transcription failed just now. Please try again.' });
+    }
+  });
+
+  /** Run one catalog AI tool (preset system prompt from toolPresets.ts)
+   *  with optional file attachment through the Phase 3 pipeline.
+   *  Usage-accounted + quota-gated exactly like chat. */
+  app.post('/api/chat/tools/run', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const toolId = String(req.body?.toolId ?? '');
+    const preset = getToolPreset(toolId);
+    if (!preset) return res.status(404).json({ error: 'Unknown tool.' });
+    const input = String(req.body?.input ?? '').trim().slice(0, 8000);
+    const fileId = Number(req.body?.fileId) || null;
+    let attached: ReturnType<typeof resolveChatAttachment> = null;
+    if (fileId) {
+      attached = resolveChatAttachment(u.id, fileId, input || preset.filePrompt);
+      if (!attached) return res.status(400).json({ error: 'That file could not be used with this tool.' });
+    }
+    if (!input && !attached) return res.status(400).json({ error: 'Describe what you want the tool to do, or attach a file.' });
+    if (!quotaGate(res, u.id)) return;
+    try {
+      const r = await engineComplete(db, {
+        systemPrompt: preset.system + languageRule(db, u.id),
+        history: [], message: attached?.modelMessage ?? input, attachments: attached?.attachments,
+      });
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'tool:' + toolId, attempts: (r.attempts ?? []).map((a) => ({ model: a.model, httpStatus: typeof a.status === 'number' ? a.status : null, latencyMs: a.latencyMs })) });
+      return res.json({ text: r.text, model: r.model });
+    } catch (e) {
+      recordDirect(db, { userId: u.id, taskType: 'chat', status: 'error', routingReason: 'tool_error:' + toolId });
+      return res.status(502).json({ error: 'The tool could not finish just now. Please try again.' });
+    }
   });
 
   /* ================= Phase 6: Team, analytics, evals ================= */
@@ -3039,7 +3117,7 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
     const agent = getSystemAgent(db);
     ensureActiveConversation(db, u.id, agent.id); // backfill legacy history first
     const c = createConversation(db, u.id, agent.id);
-    return res.status(201).json({ conversation: { id: c.id, createdAt: c.created_at, updatedAt: c.updated_at, messageCount: 0, preview: null, model: null } });
+    return res.status(201).json({ conversation: { id: c.id, createdAt: c.created_at, updatedAt: c.updated_at, messageCount: 0, preview: null, model: null, title: null, pinned: false } });
   });
 
   app.get('/api/chat/conversations/:cid/messages', (req, res) => {
@@ -3061,6 +3139,27 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
       return res.status(404).json({ error: 'Conversation not found' });
     }
     return res.json({ ok: true });
+  });
+
+  /* Universal Workspace: rename a conversation (empty title clears). */
+  app.put('/api/chat/conversations/:cid/rename', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const agent = getSystemAgent(db);
+    const raw = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
+    const updated = renameConversation(db, u.id, agent.id, Number(req.params.cid), raw || null);
+    if (!updated) return res.status(404).json({ error: 'Conversation not found' });
+    return res.json({ conversation: chatConvShape(updated, -1) });
+  });
+
+  /* Universal Workspace: pin/unpin a conversation (pinned sorts first). */
+  app.put('/api/chat/conversations/:cid/pin', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const agent = getSystemAgent(db);
+    const updated = setConversationPinned(db, u.id, agent.id, Number(req.params.cid), !!req.body?.pinned);
+    if (!updated) return res.status(404).json({ error: 'Conversation not found' });
+    return res.json({ conversation: chatConvShape(updated, -1) });
   });
 
   app.put('/api/chat/conversations/:cid/model', async (req, res) => {

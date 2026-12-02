@@ -597,6 +597,13 @@ export function migrate(db: Db): void {
   if (!ccols.some((c) => c.name === 'model')) {
     db.exec('ALTER TABLE agent_conversations ADD COLUMN model TEXT');
   }
+  // Universal Workspace (Stage 2): user-given conversation title + pin.
+  if (!ccols.some((c) => c.name === 'title')) {
+    db.exec('ALTER TABLE agent_conversations ADD COLUMN title TEXT');
+  }
+  if (!ccols.some((c) => c.name === 'pinned')) {
+    db.exec('ALTER TABLE agent_conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0');
+  }
   // user_settings.response_language: independent AI response language
   // ('auto' = mirror the user's message language; 'bn' / 'en' force one).
   const scols = db.prepare('PRAGMA table_info(user_settings)').all() as unknown as Array<{ name: string }>;
@@ -1294,13 +1301,25 @@ export function clearAgentMessages(db: Db, userId: number, agentId: number): voi
  * never be read, written or deleted across users or agents. */
 export interface AgentConversation {
   id: number; user_id: number; agent_id: number; created_at: string; updated_at: string;
-  model?: string | null;
+  model?: string | null; title?: string | null; pinned?: number;
   message_count?: number; preview?: string | null;
 }
 /** The user's per-conversation model choice (Phase 1 model picker). */
 export function setConversationModel(db: Db, userId: number, agentId: number, conversationId: number, model: string | null): AgentConversation | null {
   db.prepare('UPDATE agent_conversations SET model = ? WHERE id = ? AND user_id = ? AND agent_id = ?')
     .run(model, conversationId, userId, agentId);
+  return getConversation(db, userId, agentId, conversationId);
+}
+/** Universal Workspace: rename a conversation (title null clears it). */
+export function renameConversation(db: Db, userId: number, agentId: number, conversationId: number, title: string | null): AgentConversation | null {
+  db.prepare('UPDATE agent_conversations SET title = ? WHERE id = ? AND user_id = ? AND agent_id = ?')
+    .run(title, conversationId, userId, agentId);
+  return getConversation(db, userId, agentId, conversationId);
+}
+/** Universal Workspace: pin/unpin a conversation (pinned sorts first). */
+export function setConversationPinned(db: Db, userId: number, agentId: number, conversationId: number, pinned: boolean): AgentConversation | null {
+  db.prepare('UPDATE agent_conversations SET pinned = ? WHERE id = ? AND user_id = ? AND agent_id = ?')
+    .run(pinned ? 1 : 0, conversationId, userId, agentId);
   return getConversation(db, userId, agentId, conversationId);
 }
 export function createConversation(db: Db, userId: number, agentId: number): AgentConversation {
@@ -1318,7 +1337,7 @@ export function listConversations(db: Db, userId: number, agentId: number): Agen
       (SELECT m.content FROM agent_messages m WHERE m.conversation_id = c.id AND m.role = 'user' AND m.kind = 'chat' ORDER BY m.id ASC LIMIT 1) AS preview
     FROM agent_conversations c
     WHERE c.user_id = ? AND c.agent_id = ?
-    ORDER BY c.id DESC`).all(userId, agentId) as unknown as AgentConversation[];
+    ORDER BY c.pinned DESC, c.id DESC`).all(userId, agentId) as unknown as AgentConversation[];
 }
 /** The conversation new messages go to: the latest one for (user, agent).
  *  Lazily creates it and backfills pre-session messages (conversation_id

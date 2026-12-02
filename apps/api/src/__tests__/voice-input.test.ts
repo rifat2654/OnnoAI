@@ -26,10 +26,14 @@ describe('Mini App chat voice input', () => {
     expect(appJs).toContain("t('voiceNotSupported')");
     expect(appJs).toContain("t('voiceMicDenied')");
   });
-  it('the clip uploads through the shared /api/files path and auto-sends', () => {
+  it('the clip uploads via /api/files, then transcribes into the composer (spec §7)', () => {
     expect(appJs).toContain('uploadChatFile');
     expect(appJs).toContain("'voice.' + ext");
-    expect(appJs).toContain('if (ok) send();');
+    // Universal Workspace Stage 2 replaced auto-send with the owner's
+    // §7 workflow: transcribe → text in composer → edit → Send.
+    expect(appJs).toContain('/api/chat/transcribe');
+    expect(appJs).toContain('state.pendingInput = tr.data.text');
+    expect(appJs).toContain("t('transcribeFailed')");
   });
   it('the composer is one rounded prompt box (AI Studio style)', () => {
     expect(css).toContain('border-radius:26px');
@@ -38,8 +42,8 @@ describe('Mini App chat voice input', () => {
     expect(css).toContain('onnoRecPulse');
   });
   it('asset versions are bumped so Telegram fetches the new files', () => {
-    expect(indexHtml).toContain('app.js?v=27');
-    expect(indexHtml).toContain('i18n.js?v=25');
-    expect(indexHtml).toContain('styles.css?v=7');
+    expect(indexHtml).toContain('app.js?v=28');
+    expect(indexHtml).toContain('i18n.js?v=26');
+    expect(indexHtml).toContain('styles.css?v=8');
   });
 });

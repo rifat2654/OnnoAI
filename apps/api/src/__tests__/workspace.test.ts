@@ -1,0 +1,167 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
+import { readFileSync } from 'node:fs';
+
+process.env.ALLOW_DEV_AUTH = 'true';
+process.env.ADMIN_SECRET = ['test', 'admin', 'secret'].join('-');
+
+/* Universal Workspace Stage 2: conversation rename/pin, the composer
+ * transcription endpoint (spec §7), the AI tool-run endpoint, and the
+ * client tool registry's honesty invariants (an "active" tool must
+ * have a real engine + preset; a pending tool must name its blocker). */
+let app: any;
+let authA: Record<string, string>;
+let authB: Record<string, string>;
+
+async function bearerFor(id: number, email: string) {
+  const dev = { id, username: 'u' + id, first_name: 'U' + id };
+  const reg = await request(app).post('/api/auth/register').send({ devUser: dev, email, password: 'password-123' });
+  expect(reg.status).toBe(201);
+  await request(app).post('/api/auth/verify-email').send({ email, code: reg.body.devCode });
+  const login = await request(app).post('/api/auth/login').send({ email, password: 'password-123' });
+  expect(login.status).toBe(200);
+  return { Authorization: `Bearer ${login.body.token}` };
+}
+
+beforeAll(async () => {
+  const { openDb } = await import('../db.js');
+  const db = openDb(':memory:');
+  const mod = await import('../app.js');
+  app = mod.createApp(db);
+  const { setChatProvider } = await import('../chatProvider.js');
+  setChatProvider({
+    name: 'gemini', isConfigured: () => true,
+    complete: async (req: any) => (String(req.systemPrompt || '').includes('Transcribe the attached audio exactly')
+      ? 'আসসালামু আলাইকুম, এটি একটি পরীক্ষা।'
+      : 'TOOL RESULT'),
+  } as any);
+  authA = await bearerFor(995101, 'ws-a@example.com');
+  authB = await bearerFor(995102, 'ws-b@example.com');
+});
+afterAll(async () => {
+  const { geminiProvider, setChatProvider } = await import('../chatProvider.js');
+  setChatProvider(geminiProvider);
+});
+
+describe('conversation rename + pin', () => {
+  it('renames, lists the title, and clears on empty', async () => {
+    const c = await request(app).post('/api/chat/conversations').set(authA).send({});
+    expect(c.status).toBe(201);
+    const cid = c.body.conversation.id;
+    const r = await request(app).put(`/api/chat/conversations/${cid}/rename`).set(authA).send({ title: '  My Plan  ' });
+    expect(r.status).toBe(200);
+    expect(r.body.conversation.title).toBe('My Plan');
+    const list = await request(app).get('/api/chat/conversations').set(authA);
+    expect(list.body.conversations.find((x: any) => x.id === cid).title).toBe('My Plan');
+    const cleared = await request(app).put(`/api/chat/conversations/${cid}/rename`).set(authA).send({ title: '' });
+    expect(cleared.body.conversation.title).toBeNull();
+  });
+  it('another user cannot rename or pin my conversation (404)', async () => {
+    const c = await request(app).post('/api/chat/conversations').set(authA).send({});
+    const cid = c.body.conversation.id;
+    const r1 = await request(app).put(`/api/chat/conversations/${cid}/rename`).set(authB).send({ title: 'Hacked' });
+    expect(r1.status).toBe(404);
+    const r2 = await request(app).put(`/api/chat/conversations/${cid}/pin`).set(authB).send({ pinned: true });
+    expect(r2.status).toBe(404);
+  });
+  it('pinned conversations sort first', async () => {
+    const c1 = await request(app).post('/api/chat/conversations').set(authA).send({});
+    const c2 = await request(app).post('/api/chat/conversations').set(authA).send({});
+    const pin = await request(app).put(`/api/chat/conversations/${c1.body.conversation.id}/pin`).set(authA).send({ pinned: true });
+    expect(pin.status).toBe(200);
+    expect(pin.body.conversation.pinned).toBe(true);
+    const list = await request(app).get('/api/chat/conversations').set(authA);
+    expect(list.body.conversations[0].id).toBe(c1.body.conversation.id);
+    expect(list.body.conversations[0].pinned).toBe(true);
+    void c2;
+  });
+  it('unauthenticated rename is 401', async () => {
+    const r = await request(app).put('/api/chat/conversations/1/rename').send({ title: 'x' });
+    expect(r.status).toBe(401);
+  });
+});
+
+describe('POST /api/chat/transcribe (spec §7 voice flow)', () => {
+  it('transcribes my uploaded audio and rejects non-audio + foreign files', async () => {
+    const up = await request(app).post('/api/files').set(authA)
+      .attach('file', Buffer.from('fake-voice-bytes'), 'voice.webm');
+    expect(up.status).toBe(201);
+    expect(up.body.file.kind).toBe('audio');
+    const ok = await request(app).post('/api/chat/transcribe').set(authA).send({ fileId: up.body.file.id });
+    expect(ok.status).toBe(200);
+    expect(ok.body.text).toContain('আসসালামু আলাইকুম');
+    const foreign = await request(app).post('/api/chat/transcribe').set(authB).send({ fileId: up.body.file.id });
+    expect(foreign.status).toBe(400);
+    const img = await request(app).post('/api/files').set(authA)
+      .attach('file', Buffer.from([0x89, 0x50, 0x4e, 0x47]), 'x.png');
+    const notAudio = await request(app).post('/api/chat/transcribe').set(authA).send({ fileId: img.body.file.id });
+    expect(notAudio.status).toBe(400);
+    const anon = await request(app).post('/api/chat/transcribe').send({ fileId: up.body.file.id });
+    expect(anon.status).toBe(401);
+  });
+});
+
+describe('POST /api/chat/tools/run', () => {
+  it('runs a preset tool and 404s unknown tools', async () => {
+    const ok = await request(app).post('/api/chat/tools/run').set(authA).send({ toolId: 'email', input: 'Ask my boss for a day off' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.text).toBe('TOOL RESULT');
+    const bad = await request(app).post('/api/chat/tools/run').set(authA).send({ toolId: 'nope', input: 'x' });
+    expect(bad.status).toBe(404);
+    const empty = await request(app).post('/api/chat/tools/run').set(authA).send({ toolId: 'email', input: '' });
+    expect(empty.status).toBe(400);
+    const anon = await request(app).post('/api/chat/tools/run').send({ toolId: 'email', input: 'x' });
+    expect(anon.status).toBe(401);
+  });
+  it('runs a file-only tool via the preset filePrompt', async () => {
+    const up = await request(app).post('/api/files').set(authA)
+      .attach('file', Buffer.from('Hello document world. This is a test document.'), 'doc.txt');
+    expect(up.status).toBe(201);
+    const ok = await request(app).post('/api/chat/tools/run').set(authA).send({ toolId: 'summarizer', fileId: up.body.file.id });
+    expect(ok.status).toBe(200);
+    expect(ok.body.text).toBe('TOOL RESULT');
+  });
+});
+
+describe('client tool registry honesty invariants', () => {
+  const src = readFileSync(new URL('../../public/miniapp/tools.js', import.meta.url), 'utf8');
+  const fakeWindow: any = {};
+  new Function('window', src)(fakeWindow);
+  const tools: any[] = fakeWindow.ONNO_TOOLS;
+  const cats: any[] = fakeWindow.ONNO_TOOL_CATS;
+
+  it('has unique ids, valid categories and bilingual names/descriptions', () => {
+    expect(tools.length).toBeGreaterThan(80);
+    const ids = new Set(tools.map((x) => x.id));
+    expect(ids.size).toBe(tools.length);
+    const catIds = new Set(cats.map((c) => c.id));
+    for (const tool of tools) {
+      expect(catIds.has(tool.cat), tool.id).toBe(true);
+      expect(tool.name.en.length, tool.id).toBeGreaterThan(0);
+      expect(tool.name.bn.length, tool.id).toBeGreaterThan(0);
+      expect(tool.desc.en.length, tool.id).toBeGreaterThan(0);
+    }
+  });
+  it('every active AI tool has a real server preset; every pending tool names its blocker', async () => {
+    const { TOOL_PRESETS } = await import('../toolPresets.js');
+    for (const tool of tools) {
+      if (tool.engine === 'ai') {
+        expect(TOOL_PRESETS[tool.preset], tool.id).toBeTruthy();
+        expect(tool.status, tool.id).toBe('active');
+      }
+      if (tool.status === 'pending') {
+        expect(tool.blocker && tool.blocker.en.length > 10, tool.id).toBe(true);
+      }
+      if (tool.engine === 'pending') expect(tool.status, tool.id).toBe('pending');
+    }
+  });
+  it('the workspace UI is wired in app.js + index.html', () => {
+    const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+    const html = readFileSync(new URL('../../public/miniapp/index.html', import.meta.url), 'utf8');
+    for (const needle of ['openToolSheet', 'drawerHtml', 'openToolsCatalog', '/api/chat/transcribe', 'pendingInput', 'matchToolForText', '/api/chat/tools/run']) {
+      expect(appJs, needle).toContain(needle);
+    }
+    expect(html).toContain('tools.js?v=1');
+    expect(html).toContain('app.js?v=28');
+  });
+});

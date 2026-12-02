@@ -944,6 +944,7 @@ function chatView() {
   $app.innerHTML = `
     <div class="chat-wrap">
       <div class="chat-head" style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
+        ${state.chatMode === 'onno' ? `<button class="chip" id="drawerBtn" style="cursor:pointer" title="${t('workspaceTitle')}">☰</button><button class="chip" id="toolsBtn" style="cursor:pointer" title="${t('toolsTitle')}">🧰</button>` : ''}
         <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
         <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
         ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button><button class="chip" id="kbChip" style="cursor:pointer" title="${t('kbTitle')}">📚 ${state.chatKb ? t('onWord') : t('offWord')}</button><button class="chip" id="genImgBtn" style="cursor:pointer" title="${t('genImageTitle')}">🎨</button>` : ''}
@@ -955,13 +956,15 @@ function chatView() {
       </div>
       <div class="chat-dock">
         ${state.aiConfigured
-          ? `${state.chatFile ? `<div class="chip" style="margin:0 0 8px">${state.chatFile.kind === 'image' ? '🖼️' : state.chatFile.kind === 'audio' ? '🎙️' : '📄'} ${esc(state.chatFile.name)} <button id="attachClear" style="background:none;border:none;color:inherit;cursor:pointer;font-size:15px">✕</button></div>` : ''}
+          ? `${state.chatMode === 'onno' ? `<div id="routeHint" class="route-hint" hidden></div>` : ''}
+             ${state.chatFile ? `<div class="chip" style="margin:0 0 8px">${state.chatFile.kind === 'image' ? '🖼️' : state.chatFile.kind === 'audio' ? '🎙️' : '📄'} ${esc(state.chatFile.name)} <button id="attachClear" style="background:none;border:none;color:inherit;cursor:pointer;font-size:15px">✕</button></div>` : ''}
              <div class="chat-bar"><button class="btn cbtn" id="attachBtn" title="${t('attachBtn')}">📎</button><input id="chatFileInput" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,audio/*" hidden><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off"><span id="voiceTimer" class="voice-timer" hidden></span><button class="btn cbtn" id="voiceCancel" title="✕" hidden>✕</button><button class="btn cbtn" id="voiceBtn" title="${t('voiceBtn')}">🎤</button>${state.chatStreaming ? `<button class="btn csend" id="chatStop" style="background:#b91c1c">${t('stopGenerating')}</button>` : `<button class="btn csend" id="chatSend">${t('sendBtn')}</button>`}</div>
              <p class="form-msg" id="voiceHint" style="margin:6px 2px 0" hidden>${t('voiceRecording')}</p>
              <p class="form-msg" id="chatMsg"></p>`
           : `<div class="state" style="padding:16px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}
       </div>
-    </div>`;
+    </div>
+    ${state.chatMode === 'onno' && state.chatDrawer ? drawerHtml() : ''}`;
   state.chatNearBottom = true;
   scrollChatBottom();
   const scEl = document.getElementById('chatScroll');
@@ -1017,6 +1020,12 @@ function chatView() {
     await apiSend('/api/me/settings', 'PUT', { kbChatEnabled: state.chatKb });
     chatView();
   };
+  /* Universal Workspace: drawer + tool catalog entries (Onno mode). */
+  const drawerBtn = document.getElementById('drawerBtn');
+  if (drawerBtn) drawerBtn.onclick = () => { haptic('select'); openChatDrawer(); };
+  const toolsBtn = document.getElementById('toolsBtn');
+  if (toolsBtn) toolsBtn.onclick = () => { haptic('select'); openToolsCatalog(); };
+  if (state.chatMode === 'onno' && state.chatDrawer) wireDrawer();
   const attachBtn = document.getElementById('attachBtn');
   const fileInput = document.getElementById('chatFileInput');
   // One upload path for picked files AND voice recordings: POST
@@ -1108,7 +1117,24 @@ function chatView() {
       const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
       const file = new File([new Blob(rec.chunks, { type })], 'voice.' + ext, { type });
       const ok = await uploadChatFile(file);
-      if (ok) send(); else chatView();
+      if (!ok) { chatView(); return; }
+      /* Spec §7 voice workflow: transcribe FIRST — the text lands in
+       * the composer for review/editing, and the user presses Send.
+       * If transcription fails, the clip stays attached so the user
+       * can still send the voice message itself (honest fallback). */
+      const fid = state.chatFile && state.chatFile.id;
+      if (fid) {
+        const tr = await apiSend('/api/chat/transcribe', 'POST', { fileId: fid });
+        if (tr.ok && tr.data && tr.data.text) {
+          state.chatFile = null;
+          state.pendingInput = tr.data.text;
+          state.chatNotice = { text: t('transcribedHint') };
+          chatView();
+          return;
+        }
+        state.chatNotice = { text: t('transcribeFailed'), kind: 'err' };
+      }
+      chatView();
     };
     mr.start(250);
     setRecUi(true);
@@ -1126,10 +1152,65 @@ function chatView() {
   const attachClear = document.getElementById('attachClear');
   if (attachClear) attachClear.onclick = () => { state.chatFile = null; chatView(); };
   hydrateFileImages();
+  /* Assistant message actions: Copy everywhere, Regenerate on the
+   * latest reply (spec §7). Bound post-render against state.chatMessages
+   * (bubbles map 1:1 to messages). */
+  {
+    const bubbles = document.querySelectorAll('#chatScroll .bubble');
+    let lastAssistant = -1;
+    msgs.forEach((m, i) => { if (m.role === 'assistant' && !m.thinking && !m.streaming) lastAssistant = i; });
+    bubbles.forEach((b, i) => {
+      const m = msgs[i];
+      if (!m || m.role !== 'assistant' || m.thinking || m.streaming) return;
+      const row = document.createElement('div');
+      row.className = 'msg-actions';
+      const copyBtn = document.createElement('button');
+      copyBtn.textContent = '📋 ' + t('copyBtn');
+      copyBtn.onclick = async () => {
+        try { await navigator.clipboard.writeText(m.content || ''); copyBtn.textContent = '✓ ' + t('copiedMsg'); setTimeout(() => { copyBtn.textContent = '📋 ' + t('copyBtn'); }, 1600); } catch {}
+      };
+      row.appendChild(copyBtn);
+      if (i === lastAssistant && !state.chatStreaming) {
+        const regenBtn = document.createElement('button');
+        regenBtn.textContent = '↻ ' + t('regenerateBtn');
+        regenBtn.onclick = () => {
+          const lastUser = [...msgs].reverse().find((x) => x.role === 'user');
+          if (!lastUser) return;
+          const inp = document.getElementById('chatInput');
+          if (inp) { inp.value = lastUser.content || ''; state.chatFile = null; send(); }
+        };
+        row.appendChild(regenBtn);
+      }
+      b.appendChild(row);
+    });
+  }
   const input = document.getElementById('chatInput');
   if (input) {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
     input.addEventListener('focus', () => setTimeout(scrollChatBottom, 80));
+    /* Voice transcription lands here (spec §7): text is placed in the
+     * composer for review/editing — nothing is auto-sent. */
+    if (state.pendingInput) {
+      input.value = state.pendingInput;
+      state.pendingInput = null;
+      setTimeout(() => { try { input.focus(); } catch {} }, 60);
+    }
+    /* Smart routing hint (Onno mode): suggest a matching tool while
+     * typing; purely advisory, sending normally always works. */
+    if (state.chatMode === 'onno') {
+      input.addEventListener('input', () => {
+        clearTimeout(state._routeT);
+        state._routeT = setTimeout(() => {
+          const hint = document.getElementById('routeHint');
+          if (!hint) return;
+          const tool = matchToolForText(input.value);
+          if (!tool || tool.engine === 'chat') { hint.hidden = true; hint.innerHTML = ''; return; }
+          hint.hidden = false;
+          hint.innerHTML = `💡 ${t('routeHintWord')}: <b>${esc(tool.icon + ' ' + toolName(tool))}</b> — ${t('openBtn')} ›`;
+          hint.onclick = () => { haptic('select'); openToolSheet(tool.id); };
+        }, 300);
+      });
+    }
   }
 }
 
@@ -2840,6 +2921,403 @@ async function openHistorySheet(a) {
     }
     chatView();
   }));
+}
+
+/* ================= Universal Workspace (Stage 2) =================
+ * Tool catalog (tools.js registry), tool workspaces, the chat drawer
+ * (history + projects + files + categories) and smart routing hints.
+ * A tool is only ever shown Active when it genuinely works — pending
+ * tools display their exact blocker (registry data, never faked). */
+const toolFavIds = () => { try { return JSON.parse(localStorage.getItem('onno-tools-fav') || '[]'); } catch { return []; } };
+const toolRecentIds = () => { try { return JSON.parse(localStorage.getItem('onno-tools-recent') || '[]'); } catch { return []; } };
+function toolMarkRecent(id) {
+  try {
+    const r = [id, ...toolRecentIds().filter((x) => x !== id)].slice(0, 12);
+    localStorage.setItem('onno-tools-recent', JSON.stringify(r));
+  } catch {}
+}
+function toolToggleFav(id) {
+  const f = toolFavIds();
+  const next = f.includes(id) ? f.filter((x) => x !== id) : [id, ...f];
+  try { localStorage.setItem('onno-tools-fav', JSON.stringify(next)); } catch {}
+  return next.includes(id);
+}
+const findTool = (id) => (window.ONNO_TOOLS || []).find((x) => x.id === id) || null;
+const toolName = (tool) => (tool.name && (tool.name[LANG] || tool.name.en)) || tool.id;
+const toolDesc = (tool) => (tool.desc && (tool.desc[LANG] || tool.desc.en)) || '';
+const toolBlocker = (tool) => (tool.blocker && (tool.blocker[LANG] || tool.blocker.en)) || '';
+const toolCatName = (catId) => { const c = (window.ONNO_TOOL_CATS || []).find((x) => x.id === catId); return c ? (c.name[LANG] || c.name.en) : catId; };
+
+function toolCardHtml(tool) {
+  const fav = toolFavIds().includes(tool.id);
+  return `<button class="tool-card" data-tool="${tool.id}">
+    <span class="tool-ic">${tool.icon}</span>
+    <span class="tool-tx"><h4>${esc(toolName(tool))}${fav ? ' ⭐' : ''}</h4><p>${esc(toolDesc(tool))}</p>
+    <span class="tool-badge ${tool.status === 'active' ? 'ok' : 'pend'}">${tool.status === 'active' ? t('toolActive') : t('toolPending')}</span></span>
+  </button>`;
+}
+function bindToolCards(root) {
+  root.querySelectorAll('[data-tool]').forEach((el) => el.addEventListener('click', () => { haptic('select'); openToolSheet(el.dataset.tool); }));
+}
+
+function openToolsCatalog(cat, filter) {
+  state.toolCat = cat || 'all';
+  state.toolFilter = filter || 'all';
+  state.toolQuery = state.toolQuery || '';
+  toolsView();
+}
+function toolsView() {
+  state.view = 'tools';
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('is-active', false));
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => openOnnoChat()); }
+  const tools = window.ONNO_TOOLS || [];
+  const q = (state.toolQuery || '').trim().toLowerCase();
+  const f = state.toolFilter || 'all';
+  const cat = state.toolCat || 'all';
+  const favs = toolFavIds(); const recents = toolRecentIds();
+  const matchQ = (tool) => !q || (toolName(tool) + ' ' + toolDesc(tool) + ' ' + tool.name.en + ' ' + (tool.name.bn || '')).toLowerCase().includes(q);
+  const matchF = (tool) => f === 'all' ? true : f === 'popular' ? !!tool.pop : f === 'recent' ? recents.includes(tool.id) : f === 'favorites' ? favs.includes(tool.id) : f === 'active' ? tool.status === 'active' : f === 'pending' ? tool.status === 'pending' : true;
+  const filtered = tools.filter((tool) => matchQ(tool) && matchF(tool) && (cat === 'all' || tool.cat === cat));
+  const browsing = !q && f === 'all' && cat === 'all';
+  const section = (title, list) => list.length ? `<div class="section-title"><h2>${esc(title)}</h2><span>${list.length}</span></div><div class="tool-grid">${list.map(toolCardHtml).join('')}</div>` : '';
+  const filterChips = [['all', t('allWord')], ['popular', t('popularWord')], ['recent', t('recentWord')], ['favorites', t('favoritesWord')], ['active', t('toolActive')], ['pending', t('toolPending')]]
+    .map(([id, label]) => `<button class="chip ${f === id ? 'is-on' : ''}" data-tfilter="${id}">${esc(label)}</button>`).join('');
+  const catChips = [`<button class="chip ${cat === 'all' ? 'is-on' : ''}" data-tcat="all">${esc(t('allWord'))}</button>`,
+    ...(window.ONNO_TOOL_CATS || []).map((c) => `<button class="chip ${cat === c.id ? 'is-on' : ''}" data-tcat="${c.id}">${c.icon} ${esc(c.name[LANG] || c.name.en)}</button>`)].join('');
+  $app.innerHTML = `
+    <div class="chat-head" style="display:flex;align-items:center;gap:10px;margin:6px 0 4px">
+      <button class="chip" id="toolsBack" style="cursor:pointer">←</button>
+      <div style="flex:1"><h2 style="margin:0;font-size:17px">🧰 ${t('toolsTitle')}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${tools.filter((x) => x.status === 'active').length} ${t('toolActive')} • ${tools.length} ${t('toolsTitle')}</p></div>
+    </div>
+    <input id="toolSearch" type="text" placeholder="${t('searchToolsPh')}" value="${esc(state.toolQuery || '')}" autocomplete="off"
+      style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px 13px;color:var(--text);font-size:14px;outline:none;margin:8px 0">
+    <div class="chip-row">${filterChips}</div>
+    <div class="chip-row">${catChips}</div>
+    ${browsing
+      ? section('⭐ ' + t('popularWord'), tools.filter((x) => x.pop))
+        + section('🕘 ' + t('recentWord'), recents.map(findTool).filter(Boolean))
+        + section('⭐ ' + t('favoritesWord'), favs.map(findTool).filter(Boolean))
+        + (window.ONNO_TOOL_CATS || []).map((c) => section(c.icon + ' ' + (c.name[LANG] || c.name.en), tools.filter((x) => x.cat === c.id))).join('')
+      : (filtered.length ? `<div class="tool-grid" style="margin-top:10px">${filtered.map(toolCardHtml).join('')}</div>` : emptyState('🧰', t('noToolsFound')))}`;
+  bindToolCards($app);
+  const back = document.getElementById('toolsBack');
+  if (back) back.onclick = () => { haptic('select'); openOnnoChat(); };
+  const search = document.getElementById('toolSearch');
+  if (search) {
+    search.addEventListener('input', () => {
+      state.toolQuery = search.value;
+      clearTimeout(state._toolSearchT);
+      state._toolSearchT = setTimeout(() => { toolsView(); const s2 = document.getElementById('toolSearch'); if (s2) { s2.focus(); s2.setSelectionRange(s2.value.length, s2.value.length); } }, 220);
+    });
+    if (state._toolSearchFocus) { search.focus(); state._toolSearchFocus = false; }
+  }
+  $app.querySelectorAll('[data-tfilter]').forEach((b) => b.addEventListener('click', () => { state.toolFilter = b.dataset.tfilter; state._toolSearchFocus = false; toolsView(); }));
+  $app.querySelectorAll('[data-tcat]').forEach((b) => b.addEventListener('click', () => { state.toolCat = b.dataset.tcat; toolsView(); }));
+}
+
+/* Upload helper for tool workspaces (same /api/files path as chat). */
+async function uploadUserFile(file) {
+  const fd = new FormData();
+  fd.append('file', file);
+  if (tg) fd.append('initData', tg.initData);
+  const headers = {};
+  if (tg) headers['x-init-data'] = tg.initData;
+  if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+  const r = await fetch('/api/files', { method: 'POST', headers, body: fd });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'upload failed');
+  return d.file;
+}
+async function downloadUserFile(id, name) {
+  const headers = {};
+  if (tg) headers['x-init-data'] = tg.initData;
+  if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
+  const r = await fetch(`/api/files/${id}`, { headers });
+  if (!r.ok) return;
+  const blob = await r.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name || 'file';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+function closeToolSheet() { const ov = document.getElementById('toolOverlay'); if (ov) ov.remove(); }
+function openToolSheet(id) {
+  const tool = findTool(id);
+  if (!tool) return;
+  toolMarkRecent(id);
+  closeToolSheet();
+  const fav = toolFavIds().includes(id);
+  const ov = document.createElement('div');
+  ov.className = 'tool-overlay';
+  ov.id = 'toolOverlay';
+  const acceptFor = { image: 'image/*', audio: 'audio/*', document: '.pdf,.txt,.md,.csv,.json', any: 'image/*,audio/*,.pdf,.txt,.md,.csv,.json' };
+  let body = '';
+  if (tool.status === 'pending') {
+    body = `<div class="state" style="padding:14px"><h3>⏳ ${t('toolPending')}</h3><p>${esc(toolBlocker(tool))}</p></div>`;
+  } else if (tool.engine === 'chat') {
+    body = `<button class="btn" id="toolOpen" style="width:100%">${t('openBtn')} — Onno Chat</button>`;
+  } else if (tool.engine === 'view') {
+    body = `<button class="btn" id="toolOpen" style="width:100%">${t('openBtn')}</button>`;
+  } else if (tool.engine === 'ai') {
+    body = `
+      ${tool.needsFile ? `<div class="chip" id="toolFileChip" style="margin:0 0 8px;display:none"></div>
+        <button class="btn" id="toolAttach" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-bottom:8px">📎 ${t('attachBtn')}</button>
+        <input id="toolFileInput" type="file" accept="${acceptFor[tool.needsFile] || '*/*'}" hidden>` : ''}
+      <textarea id="toolInput" rows="4" placeholder="${t('toolInputPh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px;outline:none"></textarea>
+      <button class="btn" id="toolRun" style="width:100%;margin-top:8px">▶ ${t('toolRun')}</button>
+      <p class="form-msg" id="toolMsg"></p>
+      <div id="toolResultWrap" hidden>
+        <div class="section-title" style="margin:12px 2px 8px"><h2 style="font-size:14px">${t('toolResult')}</h2></div>
+        <div class="tool-result" id="toolResult"></div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn" id="toolCopy" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">📋 ${t('copyBtn')}</button>
+          <button class="btn" id="toolDownload" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('downloadBtn')}</button>
+        </div>
+      </div>`;
+  } else {
+    body = `<div class="state" style="padding:14px"><h3>⏳ ${t('toolPending')}</h3><p>${esc(toolBlocker(tool))}</p></div>`;
+  }
+  ov.innerHTML = `
+    <div class="tool-sheet">
+      <div class="tool-sheet-head">
+        <span class="tool-ic" style="width:44px;height:44px;font-size:22px">${tool.icon}</span>
+        <div style="flex:1;min-width:0"><h3 style="margin:0;font-size:16px">${esc(toolName(tool))}</h3>
+        <p style="margin:0;color:var(--muted);font-size:12px">${esc(toolCatName(tool.cat))} • ${tool.status === 'active' ? t('toolActive') : t('toolPending')} • ${t('freeWord')}</p></div>
+        <button class="chip" id="toolFav" title="${t('favoritesWord')}" style="cursor:pointer">${fav ? '⭐' : '☆'}</button>
+        <button class="chip" id="toolClose" style="cursor:pointer">✕</button>
+      </div>
+      <p style="color:var(--muted);font-size:13.5px;margin:8px 0 12px">${esc(toolDesc(tool))}</p>
+      ${body}
+    </div>`;
+  document.body.appendChild(ov);
+  ov.addEventListener('click', (e) => { if (e.target === ov) closeToolSheet(); });
+  document.getElementById('toolClose').onclick = () => closeToolSheet();
+  document.getElementById('toolFav').onclick = (e) => { const on = toolToggleFav(id); e.currentTarget.textContent = on ? '⭐' : '☆'; haptic('select'); };
+  const openBtn = document.getElementById('toolOpen');
+  if (openBtn) openBtn.onclick = () => {
+    closeToolSheet();
+    if (tool.engine === 'chat') { openOnnoChat(); return; }
+    if (tool.view === 'studio') studioView();
+    else if (tool.view === 'code') codeView();
+    else if (tool.view === 'kb') kbView();
+    else if (tool.view === 'research') researchView();
+  };
+  if (tool.engine === 'ai' && tool.status === 'active') {
+    let toolFile = null;
+    const attachBtn = document.getElementById('toolAttach');
+    const fileInput = document.getElementById('toolFileInput');
+    const chip = document.getElementById('toolFileChip');
+    if (attachBtn && fileInput) {
+      attachBtn.onclick = () => fileInput.click();
+      fileInput.onchange = async () => {
+        const f = fileInput.files && fileInput.files[0];
+        if (!f) return;
+        try {
+          toolFile = await uploadUserFile(f);
+          if (chip) { chip.style.display = ''; chip.textContent = (toolFile.kind === 'image' ? '🖼️ ' : toolFile.kind === 'audio' ? '🎙️ ' : '📄 ') + toolFile.name; }
+        } catch (e) {
+          const m = document.getElementById('toolMsg');
+          if (m) formMsg(m, t('attachFailed'));
+        }
+      };
+    }
+    const runBtn = document.getElementById('toolRun');
+    if (runBtn) runBtn.onclick = async () => {
+      const input = document.getElementById('toolInput').value.trim();
+      const msg = document.getElementById('toolMsg');
+      runBtn.disabled = true;
+      runBtn.textContent = '⏳ ' + t('toolWorking');
+      const { ok, data } = await apiSend('/api/chat/tools/run', 'POST', { toolId: tool.preset, input, fileId: toolFile ? toolFile.id : null });
+      runBtn.disabled = false;
+      runBtn.textContent = '▶ ' + t('toolRun');
+      if (!ok) { if (msg) formMsg(msg, et(data.error) || data.error || t('wentWrong')); return; }
+      if (msg) msg.textContent = '';
+      const wrap = document.getElementById('toolResultWrap');
+      const res = document.getElementById('toolResult');
+      if (wrap && res) { wrap.hidden = false; res.textContent = data.text || ''; }
+      const copyBtn = document.getElementById('toolCopy');
+      if (copyBtn) copyBtn.onclick = async () => { try { await navigator.clipboard.writeText(data.text || ''); copyBtn.textContent = '✓ ' + t('copiedMsg'); setTimeout(() => { copyBtn.textContent = '📋 ' + t('copyBtn'); }, 1600); } catch {} };
+      const dlBtn = document.getElementById('toolDownload');
+      if (dlBtn) dlBtn.onclick = () => {
+        const blob = new Blob([data.text || ''], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = tool.id + '-result.txt';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      };
+    };
+  }
+}
+
+/* ----- chat drawer: history + shortcuts + categories ----- */
+async function openChatDrawer() {
+  state.chatDrawer = true;
+  state.drawerConvs = null;
+  chatView();
+  const { ok, data } = await apiGet('/api/chat/conversations');
+  if (!state.chatDrawer || state.view !== 'chat') return;
+  if (ok) { state.drawerConvs = data.conversations || []; state.aiConfigured = !!data.aiConfigured; }
+  chatView();
+}
+function closeChatDrawer() { state.chatDrawer = false; chatView(); }
+async function switchToConversation(cid, convs) {
+  if (cid === state.chatConversationId) { closeChatDrawer(); return; }
+  const r = await apiGet('/api/chat/conversations/' + cid + '/messages');
+  if (!r.ok) { state.chatNotice = { text: t('loadError'), kind: 'err' }; closeChatDrawer(); return; }
+  state.chatConversationId = cid;
+  state.chatMessages = r.data.messages;
+  const conv = (convs || []).find((c) => c.id === cid);
+  state.chatModel = conv ? (conv.model || null) : null;
+  state.chatDrawer = false;
+  chatView();
+  loadModels();
+}
+function openRenameSheet(cid, current) {
+  document.getElementById('sheetTitle').textContent = t('renameBtn');
+  document.getElementById('sheetClose').textContent = t('cancelBtn');
+  const body = document.getElementById('sheetBody');
+  body.innerHTML = `
+    <input id="renameInput" type="text" maxlength="120" value="${esc(current || '')}" placeholder="${t('renamePrompt')}"
+      style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;color:var(--text);font-size:14px;outline:none">
+    <button class="btn" id="renameSave" style="width:100%;margin-top:10px">${t('saveBtn')}</button>`;
+  sheetOverlay.hidden = false;
+  const save = document.getElementById('renameSave');
+  if (save) save.onclick = async () => {
+    const title = document.getElementById('renameInput').value.trim();
+    const { ok } = await apiSend(`/api/chat/conversations/${cid}/rename`, 'PUT', { title });
+    closeSheet();
+    if (ok && state.chatDrawer) openChatDrawer();
+  };
+}
+async function openFilesSheet() {
+  document.getElementById('sheetTitle').textContent = t('myFiles');
+  document.getElementById('sheetClose').textContent = t('cancelBtn');
+  const body = document.getElementById('sheetBody');
+  body.innerHTML = `<div class="skel" style="height:64px"></div>`;
+  sheetOverlay.hidden = false;
+  const { ok, data } = await apiGet('/api/files');
+  if (!ok) { body.innerHTML = emptyState('📁', t('loadError')); return; }
+  const files = data.files || [];
+  if (!files.length) { body.innerHTML = emptyState('📁', t('kbNoFiles')); return; }
+  body.innerHTML = files.map((f) => `
+    <div class="conv-row" style="cursor:default">
+      <span class="grow"><h4>${f.kind === 'image' ? '🖼️' : f.kind === 'audio' ? '🎙️' : '📄'} ${esc(f.name)}</h4>
+      <p>${esc(fmtDate(f.createdAt))} • ${Math.max(1, Math.round(f.size / 1024))} KB</p></span>
+      <button class="chip" data-fdl="${f.id}" data-fname="${esc(f.name)}" style="cursor:pointer">⬇</button>
+      <button class="chip" data-fdel="${f.id}" style="cursor:pointer">🗑</button>
+    </div>`).join('');
+  body.querySelectorAll('[data-fdl]').forEach((b) => b.addEventListener('click', () => downloadUserFile(Number(b.dataset.fdl), b.dataset.fname)));
+  body.querySelectorAll('[data-fdel]').forEach((b) => b.addEventListener('click', async () => {
+    await apiSend('/api/files/' + b.dataset.fdel, 'DELETE');
+    openFilesSheet();
+  }));
+}
+function drawerHtml() {
+  const convs = state.drawerConvs;
+  const q = (state.drawerQuery || '').trim().toLowerCase();
+  const list = (convs || []).filter((c) => !q || ((c.title || '') + ' ' + (c.preview || '')).toLowerCase().includes(q));
+  const rows = convs === null
+    ? `<div class="skel" style="height:64px"></div>`
+    : (list.length ? list.map((c) => `
+      <div class="conv-row drawer-conv ${c.id === state.chatConversationId ? 'is-active' : ''}" data-conv="${c.id}">
+        <span class="grow"><h4>${c.pinned ? '📌 ' : ''}${esc(c.title || c.preview || t('untitledChat'))}</h4>
+        <p>${esc(fmtDate(c.updatedAt))} • ${c.messageCount} ${t('messagesWord')}${c.id === state.chatConversationId ? ' • ' + t('currentChat') : ''}</p></span>
+        <span class="conv-acts">
+          <button data-cact="rename" data-cid="${c.id}" data-ctitle="${esc(c.title || '')}" title="${t('renameBtn')}">✏️</button>
+          <button data-cact="pin" data-cid="${c.id}" data-cpin="${c.pinned ? 1 : 0}" title="${c.pinned ? t('unpinBtn') : t('pinBtn')}">${c.pinned ? '📍' : '📌'}</button>
+          <button data-cact="del" data-cid="${c.id}" title="${t('removeBtn')}">🗑</button>
+        </span>
+      </div>`).join('') : emptyState('💬', t('historyEmpty')));
+  return `
+  <div class="drawer-overlay" id="drawerOverlay">
+    <aside class="drawer">
+      <div class="tool-sheet-head">
+        <div style="flex:1"><h3 style="margin:0;font-size:16px">✦ ${t('workspaceTitle')}</h3></div>
+        <button class="chip" id="drawerClose" style="cursor:pointer">✕</button>
+      </div>
+      <button class="btn" id="drawerNewChat" style="width:100%;margin:10px 0">＋ ${t('menuNewChat')}</button>
+      <input id="drawerSearch" type="text" placeholder="${t('searchChatsPh')}" value="${esc(state.drawerQuery || '')}" autocomplete="off"
+        style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:11px 12px;color:var(--text);font-size:14px;outline:none">
+      <div class="drawer-sec">${t('toolsTitle')}</div>
+      <div class="chip-row">${(window.ONNO_TOOL_CATS || []).map((c) => `<button class="chip" data-dcat="${c.id}">${c.icon} ${esc(c.name[LANG] || c.name.en)}</button>`).join('')}</div>
+      <button class="row-card" id="drawerTools" style="width:100%"><span class="tile t-agents">🧰</span><span><h3>${t('toolsTitle')}</h3><p>${t('searchToolsPh')}</p></span><span class="chev">›</span></button>
+      <div class="drawer-sec">${t('myProjects')} • ${t('myFiles')}</div>
+      <button class="row-card" id="drawerProjects" style="width:100%"><span class="tile t-studio">🛠️</span><span><h3>${t('myProjects')}</h3><p>Onno Studio</p></span><span class="chev">›</span></button>
+      <button class="row-card" id="drawerFiles" style="width:100%"><span class="tile t-books">📁</span><span><h3>${t('myFiles')}</h3><p>${t('kbSub')}</p></span><span class="chev">›</span></button>
+      <div class="drawer-sec">${t('menuHistory')}</div>
+      <div id="drawerConvs">${rows}</div>
+    </aside>
+  </div>`;
+}
+function wireDrawer() {
+  const ov = document.getElementById('drawerOverlay');
+  if (!ov) return;
+  ov.addEventListener('click', (e) => { if (e.target === ov) closeChatDrawer(); });
+  document.getElementById('drawerClose').onclick = () => closeChatDrawer();
+  document.getElementById('drawerNewChat').onclick = async () => {
+    const { ok, data } = await apiSend('/api/chat/conversations', 'POST', {});
+    if (ok) {
+      state.chatConversationId = data.conversation.id;
+      state.chatMessages = [];
+      state.chatModel = null;
+      state.chatDrawer = false;
+      chatView();
+      loadModels();
+    }
+  };
+  const search = document.getElementById('drawerSearch');
+  if (search) search.addEventListener('input', () => {
+    state.drawerQuery = search.value;
+    clearTimeout(state._drawerSearchT);
+    state._drawerSearchT = setTimeout(() => { chatView(); const s2 = document.getElementById('drawerSearch'); if (s2) { s2.focus(); s2.setSelectionRange(s2.value.length, s2.value.length); } }, 220);
+  });
+  ov.querySelectorAll('[data-dcat]').forEach((b) => b.addEventListener('click', () => { state.chatDrawer = false; openToolsCatalog(b.dataset.dcat); }));
+  document.getElementById('drawerTools').onclick = () => { state.chatDrawer = false; openToolsCatalog(); };
+  document.getElementById('drawerProjects').onclick = () => { state.chatDrawer = false; studioView(); };
+  document.getElementById('drawerFiles').onclick = () => { openFilesSheet(); };
+  ov.querySelectorAll('[data-conv]').forEach((row) => row.addEventListener('click', (e) => {
+    if (e.target.closest('[data-cact]')) return;
+    switchToConversation(Number(row.dataset.conv), state.drawerConvs || []);
+  }));
+  ov.querySelectorAll('[data-cact]').forEach((b) => b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const cid = Number(b.dataset.cid);
+    const act = b.dataset.cact;
+    if (act === 'rename') openRenameSheet(cid, b.dataset.ctitle || '');
+    else if (act === 'pin') {
+      const { ok } = await apiSend(`/api/chat/conversations/${cid}/pin`, 'PUT', { pinned: b.dataset.cpin !== '1' });
+      if (ok) openChatDrawer();
+    } else if (act === 'del') {
+      openConfirm({
+        title: t('removeBtn'), text: t('deleteChatConfirm'), okLabel: t('removeBtn'),
+        onOk: async () => {
+          const { ok } = await apiSend('/api/chat/conversations/' + cid, 'DELETE');
+          if (ok) {
+            if (cid === state.chatConversationId) { state.chatDrawer = false; openOnnoChat(); }
+            else openChatDrawer();
+          }
+        },
+      });
+    }
+  }));
+}
+
+/* Smart routing: as the user types, suggest the matching tool (§8).
+ * Rule-based (registry keywords, EN + BN) — a suggestion chip only;
+ * sending normally is always possible. */
+function matchToolForText(text) {
+  const s = ' ' + String(text || '').toLowerCase() + ' ';
+  if (s.trim().length < 4) return null;
+  for (const tool of window.ONNO_TOOLS || []) {
+    if (!tool.kw) continue;
+    for (const kw of tool.kw) {
+      if (s.includes(kw.toLowerCase())) return tool;
+    }
+  }
+  return null;
 }
 
 /* ----- global quick search ----- */

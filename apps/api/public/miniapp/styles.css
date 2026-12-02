@@ -310,3 +310,38 @@ body.chat-open #app{height:calc(var(--vvh, 100dvh) - var(--header-h) - var(--nav
    (resumed ~160ms after the last scroll frame) — invisible to the eye,
    but it frees the compositor for the scroll itself. */
 body.scrolling .topbar::before,body.scrolling .topbar .particles::before,body.scrolling .topbar .particles i,body.scrolling .bg-glow span{animation-play-state:paused}
+
+/* ==== Universal Workspace (Stage 2) ==== */
+.chip-row{display:flex;gap:6px;overflow-x:auto;padding:4px 0;scrollbar-width:none}
+.chip-row::-webkit-scrollbar{display:none}
+.chip-row .chip{flex:none;cursor:pointer}
+.chip-row .chip.is-on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.tool-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tool-card{display:flex;gap:10px;align-items:flex-start;text-align:left;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:12px;cursor:pointer;color:var(--text)}
+.tool-card:active{transform:scale(.985)}
+.tool-ic{flex:none;width:40px;height:40px;display:flex;align-items:center;justify-content:center;font-size:20px;background:var(--surface2);border:1px solid var(--border);border-radius:12px}
+.tool-tx{flex:1;min-width:0}
+.tool-tx h4{margin:0;font-size:13.5px;line-height:1.3}
+.tool-tx p{margin:2px 0 0;color:var(--muted);font-size:11.5px;line-height:1.35}
+.tool-badge{display:inline-block;margin-top:6px;font-size:10px;font-weight:700;letter-spacing:.02em;padding:2px 7px;border-radius:99px}
+.tool-badge.ok{background:rgba(34,197,94,.16);color:#22c55e}
+.tool-badge.pend{background:rgba(245,158,11,.16);color:#f59e0b}
+.tool-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:60;display:flex;align-items:flex-end;justify-content:center}
+.tool-sheet{background:var(--bg);width:100%;max-height:88dvh;overflow-y:auto;border-radius:22px 22px 0 0;padding:16px;box-sizing:border-box}
+.tool-sheet-head{display:flex;align-items:center;gap:10px}
+.tool-result{background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;font-size:14px;line-height:1.55;white-space:pre-wrap;word-break:break-word;max-height:46dvh;overflow-y:auto}
+.drawer-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:60}
+.drawer{position:absolute;top:0;left:0;bottom:0;width:min(86vw,340px);background:var(--bg);overflow-y:auto;padding:14px;box-sizing:border-box;box-shadow:2px 0 24px rgba(0,0,0,.25)}
+.drawer-sec{margin:16px 2px 8px;font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+.drawer-conv.is-active{border-color:var(--accent)}
+.conv-acts{display:flex;gap:4px;flex:none}
+.conv-acts button{background:var(--surface2);border:1px solid var(--border);border-radius:9px;padding:5px 7px;cursor:pointer;font-size:13px}
+.msg-actions{display:flex;gap:6px;margin-top:8px}
+.msg-actions button{background:rgba(127,127,127,.14);border:1px solid var(--border);color:inherit;border-radius:99px;padding:3px 10px;font-size:11.5px;cursor:pointer}
+.route-hint{background:rgba(99,102,241,.13);border:1px solid var(--accent);color:var(--text);border-radius:12px;padding:8px 12px;font-size:13px;margin:0 0 8px;cursor:pointer}
+@media (min-width:1100px){
+  .tool-overlay{align-items:stretch;justify-content:flex-end}
+  .tool-sheet{width:440px;max-height:none;border-radius:0}
+  .drawer{width:340px}
+  .tool-grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+}
