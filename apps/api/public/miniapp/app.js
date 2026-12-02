@@ -3096,12 +3096,20 @@ function mediaControlsHtml(tool) {
     case 'audio-convert': return row(t('formatLbl'), sel('mFmt', '<option value="mp3">MP3</option><option value="wav">WAV</option><option value="m4a">M4A (AAC)</option>'));
     case 'audio-volume': return row(t('factorLbl'), sel('mFactor', '<option value="0.5">0.5×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option>'));
     case 'audio-fx': return row(t('effectLbl'), sel('mEffect', '<option value="fadein">Fade in</option><option value="bass">Bass boost</option><option value="treble">Treble boost</option><option value="reverse">Reverse</option><option value="normalize">Normalize loudness</option><option value="denoise">Noise reduction</option>'));
+    case 'pdf-rotate': return row(t('angleLbl'), sel('mAngle', '<option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>'));
+    case 'pdf-extract': return row(t('pagesLbl'), '<input id="mPages" type="text" placeholder="1-3,5" style="flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px;color:var(--text);font-size:14px">');
     default: return '';
   }
 }
+function mediaAccept(tool) {
+  if (tool.id === 'zip-extract') return '.zip,application/zip';
+  if (tool.id === 'zip-create' || tool.id === 'file-metadata') return '*/*';
+  if (tool.cat === 'pdf') return '.pdf,application/pdf';
+  return tool.cat === 'image' ? 'image/*' : tool.cat === 'video' ? 'video/*' : 'audio/*';
+}
 function mediaToolBody(tool) {
-  const accept = tool.cat === 'image' ? 'image/*' : tool.cat === 'video' ? 'video/*' : 'audio/*';
-  const multi = tool.op === 'merge' || tool.op === 'aMerge' || tool.id === 'img-collage';
+  const accept = mediaAccept(tool);
+  const multi = tool.op === 'merge' || tool.op === 'aMerge' || tool.id === 'img-collage' || tool.id === 'pdf-merge' || tool.id === 'zip-create' || tool.id === 'img2pdf';
   return `
     <button class="btn" id="mPick" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-bottom:8px">📎 ${t('chooseFile')}</button>
     <input id="mFile" type="file" accept="${accept}" ${multi ? 'multiple' : ''} hidden>
@@ -3259,6 +3267,158 @@ async function runFfmpegTool(tool, files, onProgress) {
   if (spec.preFiles) for (const name of Object.keys(spec.preFiles)) { try { await ff.deleteFile(name); } catch {} }
   return { blob: new Blob([data], { type: spec.outMime }), mime: spec.outMime, outName: spec.out };
 }
+/* ================= Stage 6: PDF & file tools ================= */
+function loadVendorScript(src, globalName) {
+  if (window[globalName]) return Promise.resolve(window[globalName]);
+  if (window.__vendorLoading && window.__vendorLoading[src]) return window.__vendorLoading[src];
+  window.__vendorLoading = window.__vendorLoading || {};
+  window.__vendorLoading[src] = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = () => resolve(window[globalName]);
+    s.onerror = () => reject(new Error('failed to load ' + src));
+    document.head.appendChild(s);
+  });
+  return window.__vendorLoading[src];
+}
+async function loadPdfLib() { return loadVendorScript('./vendor/pdf-lib/pdf-lib.min.js', 'PDFLib'); }
+async function loadPdfJs() {
+  const lib = await loadVendorScript('./vendor/pdfjs/pdf.min.js', 'pdfjsLib');
+  if (lib && lib.GlobalWorkerOptions && !lib.GlobalWorkerOptions.workerSrc) {
+    lib.GlobalWorkerOptions.workerSrc = './vendor/pdfjs/pdf.worker.min.js';
+  }
+  return lib;
+}
+async function pdfRenderPagePngs(file, maxPages, scale) {
+  const pdfjs = await loadPdfJs();
+  const data = new Uint8Array(await file.arrayBuffer());
+  const doc = await pdfjs.getDocument({ data }).promise;
+  const n = Math.min(doc.numPages, maxPages);
+  const pngs = [];
+  for (let i = 1; i <= n; i++) {
+    const page = await doc.getPage(i);
+    const viewport = page.getViewport({ scale: scale || 2 });
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(viewport.width); cv.height = Math.round(viewport.height);
+    await page.render({ canvasContext: cv.getContext('2d'), viewport }).promise;
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+    pngs.push({ name: 'page-' + i + '.png', blob });
+  }
+  return { pngs, totalPages: doc.numPages };
+}
+async function runPdfTool(tool, files) {
+  const P = window.ONNO_PDF;
+  const buf = async (f) => new Uint8Array(await f.arrayBuffer());
+  if (tool.op === 'merge') {
+    const L = await loadPdfLib();
+    const out = await P.pdfMerge(L, await Promise.all(files.map((f) => f.arrayBuffer())));
+    return { blob: new Blob([out], { type: 'application/pdf' }), mime: 'application/pdf', name: 'onno-merged.pdf' };
+  }
+  if (tool.op === 'rotate') {
+    const L = await loadPdfLib();
+    const deg = parseInt((document.getElementById('mAngle') || {}).value, 10) || 90;
+    const out = await P.pdfRotate(L, await files[0].arrayBuffer(), deg);
+    return { blob: new Blob([out], { type: 'application/pdf' }), mime: 'application/pdf', name: 'onno-rotated.pdf' };
+  }
+  if (tool.op === 'extract') {
+    const L = await loadPdfLib();
+    const spec = (document.getElementById('mPages') || {}).value || '';
+    const out = await P.pdfExtract(L, await files[0].arrayBuffer(), spec);
+    return { blob: new Blob([out], { type: 'application/pdf' }), mime: 'application/pdf', name: 'onno-extracted.pdf' };
+  }
+  if (tool.op === 'split') {
+    const L = await loadPdfLib();
+    const parts = await P.pdfSplitParts(L, await files[0].arrayBuffer());
+    const zip = P.zipStore(parts);
+    return { blob: new Blob([zip], { type: 'application/zip' }), mime: 'application/zip', name: 'onno-split-pages.zip' };
+  }
+  if (tool.op === 'pagenumbers') {
+    const L = await loadPdfLib();
+    const out = await P.pdfPageNumbers(L, await files[0].arrayBuffer());
+    return { blob: new Blob([out], { type: 'application/pdf' }), mime: 'application/pdf', name: 'onno-numbered.pdf' };
+  }
+  if (tool.op === 'img2pdf') {
+    const L = await loadPdfLib();
+    const images = [];
+    for (const f of files) {
+      if (f.type === 'image/png' || f.type === 'image/jpeg') images.push({ data: await buf(f), type: f.type });
+      else {
+        const { img, url } = await loadImgEl(f);
+        const cv = document.createElement('canvas');
+        cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+        cv.getContext('2d').drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+        images.push({ data: new Uint8Array(await blob.arrayBuffer()), type: 'image/png' });
+      }
+    }
+    const out = await P.imagesToPdf(L, images);
+    return { blob: new Blob([out], { type: 'application/pdf' }), mime: 'application/pdf', name: 'onno-images.pdf' };
+  }
+  if (tool.op === 'toimg') {
+    const { pngs } = await pdfRenderPagePngs(files[0], 20, 2);
+    if (pngs.length === 1) return { blob: pngs[0].blob, mime: 'image/png', name: 'onno-page-1.png' };
+    const parts = [];
+    for (const p of pngs) parts.push({ name: p.name, data: new Uint8Array(await p.blob.arrayBuffer()) });
+    return { blob: new Blob([P.zipStore(parts)], { type: 'application/zip' }), mime: 'application/zip', name: 'onno-pages.zip' };
+  }
+  if (tool.op === 'ocr') {
+    const { pngs, totalPages } = await pdfRenderPagePngs(files[0], 3, 2);
+    const texts = [];
+    for (const p of pngs) {
+      const uploaded = await uploadUserFile(new File([p.blob], p.name, { type: 'image/png' }));
+      const { ok, data } = await apiSend('/api/chat/tools/run', 'POST', { toolId: 'ocr', input: '', fileId: uploaded.id });
+      if (!ok) throw new Error(data.error || 'OCR failed');
+      texts.push('--- ' + p.name + ' ---\n' + (data.text || ''));
+    }
+    const note = totalPages > 3 ? '\n\n(First 3 of ' + totalPages + ' pages)' : '';
+    return { text: texts.join('\n\n') + note };
+  }
+  if (tool.op === 'zipcreate') {
+    const parts = [];
+    for (const f of files) parts.push({ name: f.name, data: await buf(f) });
+    return { blob: new Blob([P.zipStore(parts)], { type: 'application/zip' }), mime: 'application/zip', name: 'onno-archive.zip' };
+  }
+  if (tool.op === 'zipextract') {
+    const data = await buf(files[0]);
+    const entries = P.readZipEntries(data);
+    const out = [];
+    for (const e of entries) {
+      if (e.name.endsWith('/')) continue;
+      const raw = data.subarray(e.dataStart, e.dataStart + e.compSize);
+      if (e.method === 0) out.push({ name: e.name, blob: new Blob([raw]) });
+      else if (e.method === 8) {
+        if (typeof DecompressionStream === 'undefined') throw new Error('This browser cannot unpack deflated entries.');
+        const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        const ab = await new Response(stream).arrayBuffer();
+        out.push({ name: e.name, blob: new Blob([ab]) });
+      } else throw new Error('Unsupported ZIP entry method ' + e.method);
+    }
+    if (!out.length) throw new Error('No files found inside the ZIP.');
+    return { entries: out };
+  }
+  if (tool.op === 'metadata') {
+    const f = files[0];
+    const lines = ['Name: ' + f.name, 'Size: ' + f.size + ' bytes (' + Math.max(1, Math.round(f.size / 1024)) + ' KB)', 'Type: ' + (f.type || 'unknown'), 'Modified: ' + (f.lastModified ? new Date(f.lastModified).toLocaleString() : '—')];
+    if (f.type.startsWith('image/')) {
+      const { img, url } = await loadImgEl(f);
+      lines.push('Dimensions: ' + img.naturalWidth + ' × ' + img.naturalHeight + ' px');
+      URL.revokeObjectURL(url);
+    } else if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) {
+      const L = await loadPdfLib();
+      lines.push('Pages: ' + (await P.pdfPageCount(L, await f.arrayBuffer())));
+    } else if (f.type.startsWith('audio/') || f.type.startsWith('video/')) {
+      const url = URL.createObjectURL(f);
+      const el = document.createElement(f.type.startsWith('video/') ? 'video' : 'audio');
+      await new Promise((res) => { el.preload = 'metadata'; el.onloadedmetadata = res; el.onerror = res; el.src = url; });
+      if (isFinite(el.duration)) lines.push('Duration: ' + Math.round(el.duration) + ' sec');
+      if (el.videoWidth) lines.push('Dimensions: ' + el.videoWidth + ' × ' + el.videoHeight + ' px');
+      URL.revokeObjectURL(url);
+    }
+    return { text: lines.join('\n') };
+  }
+  throw new Error('unsupported pdf op');
+}
 function wireMediaTool(tool) {
   let files = [];
   let outBlob = null, outName = 'output.bin', outMime = '';
@@ -3298,31 +3458,75 @@ function wireMediaTool(tool) {
       if (tool.engine === 'canvas') {
         result = await runCanvasTool(tool, files);
         outName = 'onno-' + tool.id + '.' + (result.mime.split('/')[1] || 'png').replace('jpeg', 'jpg');
+      } else if (tool.engine === 'pdf') {
+        result = await runPdfTool(tool, files);
+        if (result.name) outName = result.name;
       } else {
         if (pw) pw.hidden = false;
         if (cancelBtn) cancelBtn.hidden = false;
         result = await runFfmpegTool(tool, files, (p) => { if (bar) bar.style.width = Math.round(Math.max(0, Math.min(1, p)) * 100) + '%'; });
         outName = 'onno-' + tool.id + '-' + result.outName;
       }
-      outBlob = result.blob; outMime = result.mime;
       const wrap = document.getElementById('mOut');
       const prev = document.getElementById('mPreview');
       const meta = document.getElementById('mOutMeta');
-      if (wrap && prev) {
-        wrap.hidden = false;
-        const url = URL.createObjectURL(outBlob);
-        prev.innerHTML = outMime.startsWith('image/')
-          ? `<img src="${url}" alt="" style="max-width:100%;max-height:300px;border-radius:10px">`
-          : outMime.startsWith('video/')
-            ? `<video src="${url}" controls playsinline style="max-width:100%;max-height:300px;border-radius:10px"></video>`
-            : `<audio src="${url}" controls style="width:100%"></audio>`;
-        if (meta) meta.textContent = Math.max(1, Math.round(outBlob.size / 1024)) + ' KB';
-      }
       const saveBtn = document.getElementById('mSave');
+      const dlBtn = document.getElementById('mDl');
       const note = document.getElementById('mSaveNote');
-      const canSave = outMime.startsWith('image/') || outMime.startsWith('audio/');
-      if (saveBtn) saveBtn.style.display = canSave ? '' : 'none';
-      if (note) note.textContent = canSave ? '' : t('downloadOnlyNote');
+      if (result.text !== undefined) {
+        outBlob = new Blob([result.text], { type: 'text/plain;charset=utf-8' });
+        outMime = 'text/plain';
+        outName = 'onno-' + tool.id + '.txt';
+        if (wrap && prev) {
+          wrap.hidden = false;
+          prev.style.display = 'block';
+          prev.innerHTML = `<pre style="white-space:pre-wrap;word-break:break-word;font-size:12.5px;margin:0;max-height:320px;overflow:auto">${esc(result.text)}</pre>`;
+          if (meta) meta.textContent = '';
+        }
+        if (saveBtn) saveBtn.style.display = 'none';
+        if (dlBtn) dlBtn.style.display = '';
+        if (note) note.textContent = '';
+      } else if (result.entries) {
+        outBlob = null; outMime = '';
+        if (wrap && prev) {
+          wrap.hidden = false;
+          prev.style.display = 'block';
+          prev.innerHTML = result.entries.map((e, i) => `<div style="display:flex;align-items:center;gap:8px;padding:6px 2px;border-bottom:1px solid var(--border)"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px">📄 ${esc(e.name)}</span><span style="color:var(--muted);font-size:12px">${Math.max(1, Math.round(e.blob.size / 1024))} KB</span><button class="chip" data-entry="${i}" style="cursor:pointer">⬇</button></div>`).join('');
+          prev.querySelectorAll('[data-entry]').forEach((b) => {
+            b.onclick = () => {
+              const e = result.entries[Number(b.getAttribute('data-entry'))];
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(e.blob);
+              a.download = e.name.split('/').pop() || 'file';
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+            };
+          });
+          if (meta) meta.textContent = result.entries.length + ' ' + t('entriesWord');
+        }
+        if (saveBtn) saveBtn.style.display = 'none';
+        if (dlBtn) dlBtn.style.display = 'none';
+        if (note) note.textContent = '';
+      } else {
+        outBlob = result.blob; outMime = result.mime;
+        if (wrap && prev) {
+          wrap.hidden = false;
+          prev.style.display = 'flex';
+          const url = URL.createObjectURL(outBlob);
+          prev.innerHTML = outMime.startsWith('image/')
+            ? `<img src="${url}" alt="" style="max-width:100%;max-height:300px;border-radius:10px">`
+            : outMime.startsWith('video/')
+              ? `<video src="${url}" controls playsinline style="max-width:100%;max-height:300px;border-radius:10px"></video>`
+              : outMime.startsWith('audio/')
+                ? `<audio src="${url}" controls style="width:100%"></audio>`
+                : `<div style="font-size:40px;padding:16px">${outMime === 'application/pdf' ? '📕' : '📦'}</div>`;
+          if (meta) meta.textContent = Math.max(1, Math.round(outBlob.size / 1024)) + ' KB';
+        }
+        const canSave = outMime.startsWith('image/') || outMime.startsWith('audio/') || outMime === 'application/pdf' || outMime === 'application/zip';
+        if (saveBtn) saveBtn.style.display = canSave ? '' : 'none';
+        if (dlBtn) dlBtn.style.display = '';
+        if (note) note.textContent = canSave ? '' : t('downloadOnlyNote');
+      }
       if (msg) formMsg(msg, '✅ ' + t('mediaDone'), true);
     } catch (e) {
       if (msg) formMsg(msg, t('mediaFailed') + ' (' + String(e && e.message || e).slice(0, 120) + ')');
@@ -3385,7 +3589,7 @@ function openToolSheet(id) {
           <button class="btn" id="toolDownload" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('downloadBtn')}</button>
         </div>
       </div>`;
-  } else if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg') && tool.status === 'active') {
+  } else if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf') && tool.status === 'active') {
     body = mediaToolBody(tool);
   } else {
     body = `<div class="state" style="padding:14px"><h3>⏳ ${t('toolPending')}</h3><p>${esc(toolBlocker(tool))}</p></div>`;
@@ -3406,7 +3610,7 @@ function openToolSheet(id) {
   ov.addEventListener('click', (e) => { if (e.target === ov) closeToolSheet(); });
   document.getElementById('toolClose').onclick = () => closeToolSheet();
   document.getElementById('toolFav').onclick = (e) => { const on = toolToggleFav(id); e.currentTarget.textContent = on ? '⭐' : '☆'; haptic('select'); };
-  if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg') && tool.status === 'active') wireMediaTool(tool);
+  if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf') && tool.status === 'active') wireMediaTool(tool);
   const openBtn = document.getElementById('toolOpen');
   if (openBtn) openBtn.onclick = () => {
     closeToolSheet();

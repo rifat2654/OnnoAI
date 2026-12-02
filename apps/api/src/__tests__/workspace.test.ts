@@ -236,6 +236,77 @@ describe('Stage 5: media engines (Canvas + ffmpeg.wasm)', () => {
   });
 });
 
+describe('Stage 6: PDF & file tools (real pdf-lib + ZIP, vendored builds)', () => {
+  const pdfSrc = readFileSync(new URL('../../public/miniapp/pdfops.js', import.meta.url), 'utf8');
+  const pwin: any = {};
+  new Function('window', pdfSrc)(pwin);
+  const P = pwin.ONNO_PDF;
+  const { createRequire } = require('node:module');
+  const req = createRequire(import.meta.url);
+  (globalThis as any).self = (globalThis as any).self || globalThis; // the UMD build expects a browser-ish global
+  req('../../public/miniapp/vendor/pdf-lib/pdf-lib.min.js'); // UMD: assigns the global, exports nothing via CJS
+  const PDFLib = (globalThis as any).PDFLib;
+
+  async function makePdf(n: number): Promise<Uint8Array> {
+    const d = await PDFLib.PDFDocument.create();
+    for (let i = 0; i < n; i++) d.addPage([300, 400]);
+    return d.save();
+  }
+
+  it('PDF ops work against the real vendored pdf-lib', async () => {
+    const a = await makePdf(3);
+    const b = await makePdf(2);
+    expect(await P.pdfPageCount(PDFLib, a)).toBe(3);
+    expect(await P.pdfPageCount(PDFLib, await P.pdfMerge(PDFLib, [a, b]))).toBe(5);
+    const rot = await PDFLib.PDFDocument.load(await P.pdfRotate(PDFLib, a, 90));
+    expect(rot.getPages().every((p: any) => p.getRotation().angle === 90)).toBe(true);
+    expect(await P.pdfPageCount(PDFLib, await P.pdfExtract(PDFLib, a, '1-2'))).toBe(2);
+    expect(await P.pdfPageCount(PDFLib, await P.pdfExtract(PDFLib, a, ''))).toBe(3);
+    const parts = await P.pdfSplitParts(PDFLib, a);
+    expect(parts.length).toBe(3);
+    expect(await P.pdfPageCount(PDFLib, parts[2].data)).toBe(1);
+    expect(await P.pdfPageCount(PDFLib, await P.pdfPageNumbers(PDFLib, a))).toBe(3);
+    expect(P.parsePages('2,4-5', 6)).toEqual([1, 3, 4]);
+    expect(P.parsePages('99', 3)).toEqual([]);
+  });
+
+  it('ZIP writer output is a valid archive and the reader round-trips', async () => {
+    const zip = P.zipStore([
+      { name: 'a.txt', data: new TextEncoder().encode('hello zip') },
+      { name: 'dir/b.bin', data: new Uint8Array([9, 8, 7, 0, 255]) },
+    ]);
+    expect(zip[0]).toBe(0x50); // 'P'
+    expect(zip[1]).toBe(0x4b); // 'K'
+    const entries = P.readZipEntries(zip);
+    expect(entries.map((e: any) => e.name)).toEqual(['a.txt', 'dir/b.bin']);
+    const first = entries[0];
+    expect(new TextDecoder().decode(zip.subarray(first.dataStart, first.dataStart + first.compSize))).toBe('hello zip');
+    // split-PDF parts bundle into a readable zip too
+    const parts = await P.pdfSplitParts(PDFLib, await makePdf(2));
+    const bundle = P.zipStore(parts);
+    expect(P.readZipEntries(bundle).map((e: any) => e.name)).toEqual(['page-1.pdf', 'page-2.pdf']);
+  });
+
+  it('the 11 Stage 6 tools are active and wired to real ops', () => {
+    const src = readFileSync(new URL('../../public/miniapp/tools.js', import.meta.url), 'utf8');
+    const fakeWindow: any = {};
+    new Function('window', src)(fakeWindow);
+    const tools: any[] = fakeWindow.ONNO_TOOLS;
+    const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+    for (const id of ['pdf-merge', 'pdf-split', 'pdf-rotate', 'pdf-extract', 'pdf-pagenumbers', 'pdf2img', 'ocr-pdf', 'zip-create', 'zip-extract', 'file-metadata', 'img2pdf']) {
+      const tool = tools.find((x) => x.id === id);
+      expect(tool, id).toBeTruthy();
+      expect(tool.status, id).toBe('active');
+      expect(tool.engine, id).toBe('pdf');
+      expect(appJs, id).toContain(`tool.op === '${tool.op}'`);
+    }
+    expect(appJs).toContain('loadPdfLib');
+    expect(appJs).toContain('loadPdfJs');
+    const html = readFileSync(new URL('../../public/miniapp/index.html', import.meta.url), 'utf8');
+    expect(html).toContain('pdfops.js?v=1');
+  });
+});
+
 describe('Stage 3 ecosystem unification', () => {
   it('GET /api/tool-catalog serves the same registry the Mini App ships', async () => {
     const r = await request(app).get('/api/tool-catalog');
@@ -326,6 +397,6 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=30');
+    expect(html).toContain('app.js?v=31');
   });
 });
