@@ -35,6 +35,12 @@ import {
   agentEntitlement, agentBillingStatus, consumeAgentExecution, releaseAgentExecution,
   grantAgentSubscription, cancelAgentSubscription, getAgentSubscription,
 } from './agentBilling.js';
+import {
+  agentPaymentStatus, setAgentPaymentMode, createAgentCheckout, initiateAgentPayment,
+  handleAgentIpn, markAgentCallback, listAgentOrders,
+  requestAgentRefund, decideAgentRefund, executeAgentRefund, agentBillingOverview,
+  CheckoutError,
+} from './agentPayments.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
@@ -855,6 +861,12 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     return res.json(agentBillingStatus(db, u));
+  });
+
+  app.get('/api/agents/orders', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ orders: listAgentOrders(db, u.id) });
   });
 
   app.get('/api/agents/:id', (req, res) => {
@@ -2043,6 +2055,120 @@ export function createApp(db: Db) {
     const sub = cancelAgentSubscription(db, userId, 'owner');
     if (!sub) return res.status(404).json({ error: 'No subscription found for that user.' });
     return res.json({ subscription: sub });
+  });
+
+  /* Agents checkout (2026-12-02): orders + invoices are creatable in
+   * any mode; PAYMENT initiation is gated by the payment mode, and
+   * LIVE is hard-locked OFF in this build. */
+  app.get('/api/agents/checkout/status', (_req, res) => {
+    return res.json(agentPaymentStatus(db));
+  });
+
+  app.post('/api/agents/checkout', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    try {
+      const { order, duplicate } = createAgentCheckout(db, u.id, {
+        planId: String(req.body?.planId ?? ''),
+        period: req.body?.period === 'yearly' ? 'yearly' : 'monthly',
+        couponCode: typeof req.body?.couponCode === 'string' ? req.body.couponCode : undefined,
+        idempotencyKey: String(req.body?.idempotencyKey ?? ''),
+      });
+      return res.status(duplicate ? 200 : 201).json({ order, duplicate, payment: agentPaymentStatus(db) });
+    } catch (e) {
+      if (e instanceof CheckoutError) return res.status(400).json({ error: e.code, message: e.message });
+      throw e;
+    }
+  });
+
+  app.post('/api/agents/checkout/:orderId/pay', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    try {
+      const baseUrl = `${req.protocol}://${req.get('host')}`;
+      const { gatewayUrl } = await initiateAgentPayment(db, u.id, Number(req.params.orderId), baseUrl);
+      return res.json({ gatewayUrl });
+    } catch (e) {
+      if (e instanceof CheckoutError) {
+        const status = e.code === 'ORDER_NOT_FOUND' ? 404 : e.code === 'PROVIDER_NOT_CONFIGURED' ? 503 : 403;
+        return res.status(status).json({ error: e.code, message: e.message });
+      }
+      throw e;
+    }
+  });
+
+  app.post('/api/agents/orders/:orderId/refund-request', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    try {
+      const refund = requestAgentRefund(db, u.id, Number(req.params.orderId), String(req.body?.reason ?? ''));
+      return res.status(201).json({ refund });
+    } catch (e) {
+      if (e instanceof CheckoutError) return res.status(400).json({ error: e.code, message: e.message });
+      throw e;
+    }
+  });
+
+  /** Provider IPN (server-to-server). The body is NEVER trusted —
+   *  handleAgentIpn validates with the provider before activating. */
+  app.post('/api/payments/agent-ipn/sslcommerz', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, string>;
+    const r = await handleAgentIpn(db, body);
+    return res.status(r.ok ? 200 : 400).json(r);
+  });
+
+  /** Browser return from the gateway: records fail/cancel only. */
+  app.all('/api/payments/agent-callback', (req, res) => {
+    const q = (req.query ?? {}) as Record<string, string>;
+    const b = (req.body ?? {}) as Record<string, string>;
+    const tranId = String(b.tran_id ?? q.tran_id ?? '');
+    const result = String(q.result ?? '');
+    if (tranId) markAgentCallback(db, tranId, result);
+    return res.redirect('/app');
+  });
+
+  app.get('/api/owner/agent-billing/overview', ownerOnly, (_req, res) => {
+    return res.json(agentBillingOverview(db));
+  });
+
+  app.get('/api/owner/agent-orders', ownerOnly, (req, res) => {
+    const q = String(req.query.q ?? '').trim();
+    const rows = q
+      ? db.prepare('SELECT * FROM agent_orders WHERE CAST(id AS TEXT) = ? OR invoice_number = ? OR provider_tran_id = ? ORDER BY id DESC LIMIT 50').all(q, q, q)
+      : db.prepare('SELECT * FROM agent_orders ORDER BY id DESC LIMIT 50').all();
+    return res.json({ orders: rows });
+  });
+
+  app.put('/api/owner/agent-payments/mode', ownerOnly, (req, res) => {
+    try {
+      const mode = setAgentPaymentMode(db, String(req.body?.mode ?? ''), 'owner');
+      return res.json({ mode, payment: agentPaymentStatus(db) });
+    } catch (e) {
+      return res.status(400).json({ error: e instanceof Error ? e.message : 'Mode change failed.' });
+    }
+  });
+
+  app.post('/api/owner/agent-refunds/:id/decide', ownerOnly, (req, res) => {
+    try {
+      const decision = req.body?.decision === 'approved' ? 'approved' : 'rejected';
+      const refund = decideAgentRefund(db, Number(req.params.id), decision, 'owner');
+      return res.json({ refund });
+    } catch (e) {
+      if (e instanceof CheckoutError) return res.status(400).json({ error: e.code, message: e.message });
+      throw e;
+    }
+  });
+
+  app.post('/api/owner/agent-refunds/:id/execute', ownerOnly, (req, res) => {
+    try {
+      const refund = executeAgentRefund(db, Number(req.params.id), 'owner');
+      return res.json({ refund });
+    } catch (e) {
+      if (e instanceof CheckoutError) return res.status(403).json({ error: e.code, message: e.message });
+      throw e;
+    }
   });
 
   app.get('/api/owner/agent-subscriptions', ownerOnly, (req, res) => {

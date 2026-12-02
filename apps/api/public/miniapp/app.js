@@ -523,11 +523,14 @@ async function loadAgentBillingCard() {
         ${s.plan ? `<p style="margin:0 0 6px;color:var(--muted);font-size:12.5px">${t('agbUsage', { used: s.usage.executionsUsed, limit: s.usage.executionsLimit })} • ${t('agbAgents', { n: s.plan.quotas.agents })}</p>` : ''}
         ${s.state === 'none' ? `<button class="btn" id="agbStart" style="width:100%;margin:4px 0 8px">🎁 ${t('agbStart')}</button>` : ''}
         <div style="display:flex;gap:7px;flex-wrap:wrap;margin:6px 0">
-          ${plans.filter((p) => p.id !== 'trial').map((p) => `<span class="chip" style="cursor:default">${esc(p.name)} — ${t('agbAgents', { n: p.quotas.agents })}, ${t('agbExec', { n: p.quotas.executions_monthly })} • ${price(p)}</span>`).join('')}
+          ${plans.filter((p) => p.id !== 'trial').map((p) => `<span class="chip" ${p.priceMonthlyPaisa == null ? '' : `data-buy="${p.id}" style="cursor:pointer"`} style="cursor:default">${esc(p.name)} — ${t('agbAgents', { n: p.quotas.agents })}, ${t('agbExec', { n: p.quotas.executions_monthly })} • ${price(p)}${p.priceMonthlyPaisa == null ? '' : ' • ' + t('agbBuy')}</span>`).join('')}
         </div>
         <p style="margin:0;color:var(--muted);font-size:12px">💳 ${t('agbPayOff')}</p>
+        <div id="agbOrders"></div>
       </div>
     </div>`;
+    host.querySelectorAll('[data-buy]').forEach((b) => b.addEventListener('click', () => openAgentCheckout(b.getAttribute('data-buy'))));
+    loadAgentOrders();
     const startBtn = document.getElementById('agbStart');
     if (startBtn) startBtn.onclick = async () => {
       startBtn.disabled = true;
@@ -536,6 +539,93 @@ async function loadAgentBillingCard() {
       else startBtn.disabled = false;
     };
   } catch { /* the card is informational; the agents UI works without it */ }
+}
+
+/** My agent-subscription orders (history under the plan card). */
+async function loadAgentOrders() {
+  const host = document.getElementById('agbOrders');
+  if (!host) return;
+  try {
+    const r = await apiGet('/api/agents/orders');
+    const orders = (r && r.ok && r.data.orders) || [];
+    if (!orders.length) return;
+    host.innerHTML = `<p style="margin:10px 0 4px;font-size:12.5px;color:var(--muted)">${t('agbOrdersTitle')}</p>` + orders.slice(0, 5).map((o) => `
+      <p style="margin:0 0 3px;font-size:12.5px">🧾 ${esc(o.invoiceNumber || ('#' + o.id))} — ${esc(o.planId)} (${esc(o.period)}) • ৳${(o.amountPaisa / 100).toLocaleString()} • <b>${esc(o.status)}</b>${o.isSandbox ? ' • sandbox' : ''}</p>`).join('');
+  } catch { /* informational only */ }
+}
+
+/** Checkout sheet: plan + period + coupon → order + invoice review.
+ *  While payment mode is DISABLED there is NO pay button — only the
+ *  honest notice. In sandbox mode the pay button calls the real
+ *  initiation endpoint (which itself refuses when the provider is
+ *  not configured). */
+async function openAgentCheckout(planId) {
+  const plansRes = await apiGet('/api/agents/plans');
+  const plan = ((plansRes && plansRes.data.plans) || []).find((p) => p.id === planId);
+  if (!plan) return;
+  const stRes = await apiGet('/api/agents/checkout/status');
+  const payStatus = (stRes && stRes.data) || { mode: 'disabled', message: t('agbPayOff') };
+  document.getElementById('sheetTitle').textContent = '🧾 ' + plan.name;
+  document.getElementById('sheetClose').textContent = t('cancelBtn');
+  const sheetBody = document.getElementById('sheetBody');
+  sheetBody.innerHTML = `
+    <div class="seg" role="group" style="margin-bottom:12px">
+      <button id="coMonthly" aria-pressed="true">${t('agbMonthly')}</button>
+      <button id="coYearly" aria-pressed="false">${t('agbYearly')}</button>
+    </div>
+    <p id="coPrice" style="font-size:15px;margin:0 0 8px"></p>
+    <input id="coCoupon" placeholder="${t('agbCouponPh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);font-size:14px;outline:none;margin:0 0 10px">
+    <button class="btn" id="coCreate" style="width:100%">${t('agbReview')}</button>
+    <p class="form-msg" id="coMsg"></p>
+    <div id="coOrder" hidden>
+      <p style="font-size:13px;margin:8px 0" id="coSummary"></p>
+      <p style="color:var(--muted);font-size:12.5px;margin:0 0 8px">💳 ${esc(payStatus.message || t('agbPayOff'))}</p>
+      <button class="btn" id="coPay" hidden style="width:100%">${t('agbPayBtn')}</button>
+      <p class="form-msg" id="coPayMsg"></p>
+    </div>`;
+  sheetOverlay.hidden = false;
+  let period = 'monthly';
+  const priceEl = document.getElementById('coPrice');
+  const drawPrice = () => {
+    const v = period === 'yearly' ? plan.priceYearlyPaisa : plan.priceMonthlyPaisa;
+    if (priceEl) priceEl.textContent = v == null ? t('agbPriceNotSet') : '৳' + (v / 100).toLocaleString() + (period === 'yearly' ? '/yr' : '/mo');
+    const m = document.getElementById('coMonthly'); const y = document.getElementById('coYearly');
+    if (m) m.setAttribute('aria-pressed', String(period === 'monthly'));
+    if (y) y.setAttribute('aria-pressed', String(period === 'yearly'));
+  };
+  drawPrice();
+  const mb = document.getElementById('coMonthly'); if (mb) mb.onclick = () => { period = 'monthly'; drawPrice(); };
+  const yb = document.getElementById('coYearly'); if (yb) yb.onclick = () => { period = 'yearly'; drawPrice(); };
+  const createBtn = document.getElementById('coCreate');
+  if (createBtn) createBtn.onclick = async () => {
+    const msg = document.getElementById('coMsg');
+    createBtn.disabled = true;
+    const key = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'co-' + Date.now();
+    const { ok, data } = await apiSend('/api/agents/checkout', 'POST', {
+      planId, period, idempotencyKey: key,
+      couponCode: (document.getElementById('coCoupon').value || '').trim() || undefined,
+    });
+    createBtn.disabled = false;
+    if (!ok) { if (msg) formMsg(msg, (data && (data.message || data.error)) || t('wentWrong')); return; }
+    const o = data.order;
+    const box = document.getElementById('coOrder');
+    const sum = document.getElementById('coSummary');
+    if (box) box.hidden = false;
+    if (sum) sum.innerHTML = `🧾 ${esc(o.invoiceNumber || '')} — ${esc(o.planId)} (${esc(o.period)})<br>${t('agbFinal')}: <b>৳${(o.amountPaisa / 100).toLocaleString()}</b>${o.discountPaisa ? ` (${t('agbDiscount')}: ৳${(o.discountPaisa / 100).toLocaleString()})` : ''} • ${esc(o.status)}${o.isSandbox ? ' • sandbox' : ''}`;
+    const payBtn = document.getElementById('coPay');
+    if (payBtn && payStatus.mode !== 'disabled') {
+      payBtn.hidden = false;
+      payBtn.onclick = async () => {
+        const pm = document.getElementById('coPayMsg');
+        payBtn.disabled = true;
+        const r = await apiSend(`/api/agents/checkout/${o.id}/pay`, 'POST', {});
+        payBtn.disabled = false;
+        if (r.ok && r.data.gatewayUrl) { window.open(r.data.gatewayUrl, '_blank'); return; }
+        if (pm) formMsg(pm, (r.data && (r.data.message || r.data.error)) || t('wentWrong'));
+      };
+    }
+    loadAgentOrders();
+  };
 }
 
 function agentsView() {

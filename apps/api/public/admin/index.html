@@ -90,6 +90,15 @@ textarea{min-height:84px;resize:vertical}
       </div>
       <p class="msg" id="agbMsg"></p>
       <pre id="agbUserOut" style="white-space:pre-wrap;font-size:12px;color:var(--muted)"></pre>
+      <h3 style="margin:14px 0 6px">Billing overview & payment mode</h3>
+      <div id="agbOverview" style="font-size:13px;color:var(--muted)">Loading…</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+        <span style="font-size:12.5px">Payment mode:</span>
+        <select id="agbModeSel" style="width:auto"><option value="disabled">DISABLED</option><option value="sandbox">SANDBOX</option></select>
+        <button class="btn" id="agbModeBtn" style="width:auto">Set mode</button>
+        <span style="font-size:12px;color:var(--muted)">LIVE is locked OFF — it cannot be enabled here.</span>
+      </div>
+      <div id="agbOrders" style="margin-top:10px;font-size:12.5px"></div>
     </div>
 
     <div class="card">
@@ -398,6 +407,27 @@ async function loadAgentPlans() {
     };
     $('agbGrantBtn').onclick = () => act('/api/owner/agent-subscriptions/grant', { userId: Number($('agbUserId').value), planId: $('agbPlanSel').value, period: $('agbPeriodSel').value }, 'Subscription granted (owner action — no payment taken).');
     $('agbCancelBtn').onclick = () => act('/api/owner/agent-subscriptions/cancel', { userId: Number($('agbUserId').value) }, 'Subscription cancelled — access continues until the period ends.');
+    try {
+      const ov = await api('/api/owner/agent-billing/overview', { headers: headers() });
+      $('agbOverview').innerHTML =
+        `Customers ${ov.customers} • Trials: ${ov.trialsActive} active / ${ov.trialsExpired} expired • Subscriptions: ${ov.subscriptionsActive} active ` +
+        `(Starter ${ov.byPlan.starter} • Pro ${ov.byPlan.pro} • Business ${ov.byPlan.business}; monthly ${ov.byPeriod.monthly} / yearly ${ov.byPeriod.yearly})<br>` +
+        `Orders: ${ov.orders.pending} pending • ${ov.orders.paid} paid • ${ov.orders.failed} failed • ${ov.orders.refunded} refunded • Refunds: ${ov.refunds.requested} requested / ${ov.refunds.approved} approved / ${ov.refunds.executed} executed<br>` +
+        `Revenue (verified REAL payments only): ৳${(ov.revenueRealPaisa / 100).toLocaleString()} • Sandbox (not real): ৳${(ov.revenueSandboxPaisa / 100).toLocaleString()}<br>` +
+        `Payment mode: <b>${esc(ov.payment.mode)}</b> • gateway configured: ${ov.payment.gatewayConfigured ? 'yes' : 'no'} • live locked: yes`;
+      $('agbModeSel').value = ov.payment.storedMode === 'live' ? 'disabled' : ov.payment.storedMode;
+      const ord = await api('/api/owner/agent-orders', { headers: headers() });
+      $('agbOrders').innerHTML = ord.orders.length
+        ? '<b>Recent orders</b>' + ord.orders.slice(0, 10).map((o) => `<div style="border-top:1px solid var(--border);padding:5px 0">#${o.id} • user ${o.user_id} • ${esc(o.plan_id)} ${esc(o.period)} • ৳${(o.amount_paisa / 100).toLocaleString()} • <b>${esc(o.status)}</b> • ${esc(o.invoice_number || '')}${o.is_sandbox ? ' • sandbox' : ''}</div>`).join('')
+        : 'No orders yet.';
+    } catch (e) { $('agbOverview').textContent = 'Overview failed: ' + e.message; }
+    $('agbModeBtn').onclick = async () => {
+      try {
+        const r = await api('/api/owner/agent-payments/mode', { method: 'PUT', headers: headers(), body: JSON.stringify({ mode: $('agbModeSel').value }) });
+        $('agbMsg').textContent = '✅ Payment mode: ' + r.mode + ' (live stays locked OFF).'; $('agbMsg').className = 'msg ok';
+        loadAgentPlans();
+      } catch (e) { $('agbMsg').textContent = '❌ ' + e.message; $('agbMsg').className = 'msg err'; }
+    };
     $('agbCheckBtn').onclick = async () => {
       try {
         const r = await api('/api/owner/agent-subscriptions?userId=' + encodeURIComponent($('agbUserId').value), { headers: headers() });

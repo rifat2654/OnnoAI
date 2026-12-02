@@ -275,7 +275,7 @@ export function refreshAgentSubStatus(db: Db, userId: number, now = new Date()):
  */
 export function grantAgentSubscription(
   db: Db, userId: number, planId: string, period: 'monthly' | 'yearly',
-  actor: string, now = new Date(),
+  actor: string, now = new Date(), source = 'owner_grant',
 ): AgentSubscription {
   if (!AGENT_PLAN_IDS.includes(planId as AgentPlanId) || planId === 'trial') {
     throw new Error('Unknown agent plan.');
@@ -290,15 +290,15 @@ export function grantAgentSubscription(
   const end = addMonthsUtc(now, period === 'yearly' ? 12 : 1);
   const info = db.prepare(
     `INSERT INTO agent_subscriptions (user_id, plan_id, status, period, source, started_at, current_period_end)
-     VALUES (?, ?, 'active', ?, 'owner_grant', ?, ?)`,
-  ).run(userId, planId, period, iso(now), iso(end));
+     VALUES (?, ?, 'active', ?, ?, ?, ?)`,
+  ).run(userId, planId, period, source, iso(now), iso(end));
   writeAudit(db, actor, 'agent_sub_activated', {
     actorUserId: userId, target: `user:${userId}`,
-    detail: { planId, period, source: 'owner_grant', endsAt: iso(end) },
+    detail: { planId, period, source, endsAt: iso(end) },
   });
   return getAgentSubscription(db, userId) ?? {
     id: Number(info.lastInsertRowid), userId, planId, status: 'active', period,
-    source: 'owner_grant', startedAt: iso(now), currentPeriodEnd: iso(end), graceEnd: null,
+    source, startedAt: iso(now), currentPeriodEnd: iso(end), graceEnd: null,
   };
 }
 
@@ -437,6 +437,12 @@ export function agentBillingStatus(db: Db, user: { id: number; telegram_id?: num
       month: agentMonthKey(now), executionsUsed: used,
       executionsLimit: ent.plan?.quotas.executions_monthly ?? 0,
     },
+    orders: (() => {
+      const row = db.prepare(
+        "SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) AS paid, SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending FROM agent_orders WHERE user_id = ?",
+      ).get(user.id) as unknown as { total: number; paid: number | null; pending: number | null };
+      return { total: row.total, paid: row.paid ?? 0, pending: row.pending ?? 0 };
+    })(),
     paymentsEnabled: false,
   };
 }

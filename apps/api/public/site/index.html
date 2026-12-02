@@ -433,7 +433,7 @@ function renderAgentPlans(plans) {
   const grid = document.getElementById('agentPlanGrid');
   if (!grid || !plans.length) return;
   grid.innerHTML = plans.map((p) => `<div class="card price"><h3>${p.name}</h3>
-    <div class="amount">${p.priceMonthlyPaisa == null ? T().priceTba : '৳' + (p.priceMonthlyPaisa / 100).toLocaleString() + '/mo'}</div>
+    <div class="amount">${p.priceMonthlyPaisa == null ? T().priceTba : '৳' + (p.priceMonthlyPaisa / 100).toLocaleString() + '/mo'}${p.priceYearlyPaisa != null ? ' <span style="font-size:13px;color:var(--muted)">• ৳' + (p.priceYearlyPaisa / 100).toLocaleString() + '/yr</span>' : ''}</div>
     <ul><li>${p.quotas.agents} agents</li><li>${p.quotas.executions_monthly.toLocaleString()} executions / month</li><li>${p.quotas.kb_docs} knowledge-base docs</li><li>${p.quotas.stores} connected stores</li></ul>
     <span class="badge">${T().paymentsOff}</span></div>`).join('');
 }

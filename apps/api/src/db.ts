@@ -285,6 +285,41 @@ export function migrate(db: Db): void {
     executions INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, month_key)
   );
+  -- Agent subscription checkout orders + refunds (2026-12-02). An
+  -- order is a checkout record with an invoice; it becomes 'paid'
+  -- ONLY through the server-to-server verification pipeline in
+  -- agentPayments.ts. is_sandbox distinguishes test transactions
+  -- from real ones in every report. Live payment stays OFF.
+  CREATE TABLE IF NOT EXISTS agent_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    plan_id TEXT NOT NULL,
+    period TEXT NOT NULL CHECK (period IN ('monthly', 'yearly')),
+    amount_paisa INTEGER NOT NULL,
+    discount_paisa INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'BDT',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'failed', 'cancelled', 'refunded')),
+    invoice_number TEXT,
+    provider TEXT,
+    provider_tran_id TEXT UNIQUE,
+    idempotency_key TEXT UNIQUE,
+    is_sandbox INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    paid_at TEXT,
+    raw_json TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_agent_orders_user ON agent_orders(user_id, id);
+  CREATE TABLE IF NOT EXISTS agent_refunds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER NOT NULL REFERENCES agent_orders(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount_paisa INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested', 'approved', 'rejected', 'executed')),
+    reason TEXT NOT NULL DEFAULT '',
+    decided_by TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at TEXT
+  );
   CREATE TABLE IF NOT EXISTS wallet_accounts (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
     balance_paisa INTEGER NOT NULL DEFAULT 0,
