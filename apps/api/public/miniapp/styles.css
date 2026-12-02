@@ -402,7 +402,7 @@ body.kb-open .bottom-nav{display:none}
 /* Chat redesign v2 (owner directive 2026-12-02: cleaner than
  * ChatGPT/Gemini/Claude — and more capable): one pill, a + hub,
  * live context chips, a quiet model line, and a hero empty state. */
-.chat-bar .send-circle{width:40px;height:40px;padding:0;border-radius:50%;font-size:17px;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,var(--accent),#7c5cff);color:#fff;box-shadow:0 4px 14px rgba(90,110,255,.35)}
+.chat-bar .send-circle{width:40px;height:40px;padding:0;border-radius:50%;font-size:17px;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#4f46e5,#7c5cff);color:#fff;box-shadow:0 4px 14px rgba(90,110,255,.35)}
 .model-line{text-align:center;margin-top:7px}
 .model-line button{background:none;border:none;color:var(--muted);font-size:12.5px;cursor:pointer;padding:2px 8px;max-width:80vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ctx-chips{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
