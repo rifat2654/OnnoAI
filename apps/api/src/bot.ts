@@ -48,8 +48,16 @@ function langOf(db: Db, telegramId: number | null): BotLang {
   return u && getSettings(db, u.id).language === 'bn' ? 'bn' : 'en';
 }
 
-function sectionText(id: string, lang: BotLang = 'en'): string {
+export function sectionText(id: string, lang: BotLang = 'en'): string {
   const s = getSection(id)!;
+  // Status-aware (button audit fix, 2026-12-02): this text previously
+  // hardcoded "Coming Soon" for every section — including LIVE ones —
+  // so the bot told users Studio/Flow/Academy were unbuilt while the
+  // Mini App had them fully working.
+  if (s.status === 'live') {
+    if (lang === 'bn') return `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>লাইভ</b> — Mini App খুলে ${s.title} ব্যবহার করুন।`;
+    return `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>Live</b> — open the Mini App to use ${s.title}.`;
+  }
   if (lang === 'bn') return `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>শীঘ্রই আসছে</b>\nএই সেকশনটি তৈরি হচ্ছে। চালু হলেই এখানে সবার আগে জানানো হবে!`;
   return `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>Coming Soon</b>\nThis section is under development. Stay tuned — we will announce the launch here first!`;
 }
@@ -78,19 +86,19 @@ function accountText(db: Db, telegramId: number): string {
   return `👤 <b>My Account</b>\n\nName: ${s.profile.name}\nUsername: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nRole: ${role}\n${emailLine}\nMembership: ${s.membership.tier} (${s.membership.status})${s.membership.expiresAt ? ` — until ${String(s.membership.expiresAt).slice(0, 10)}` : ''}\nPurchases: ${s.purchases.length}\n${refLine}\nMember since: ${s.profile.memberSince}\nStatus: ✅ Registered\n\nFull account settings, purchases and security live in the Mini App — tap 🌐 Open Onno AI App.`;
 }
 
-export const ABOUT_TEXT = `ℹ️ <b>About Onno AI</b>\n\nOnno AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.\n\nWe are building step by step. The six sections are launching soon, one by one.`;
-export const HELP_TEXT = `❓ <b>Help</b>\n\n• Tap any menu button below to explore Onno AI\n• Agents, Market and Books are <b>live</b>; the other sections are Coming Soon\n• 🌐 <b>Open ONNO AI App</b> opens the Mini App\n• 🌐 <b>Open Onno AI Website</b> opens the full website — with a linked email account you are logged in automatically\n• Use /menu anytime to see the main menu\n• Use /account to see your registration\n\nNeed human help? Stay in this chat — support will be announced soon.`;
+export const ABOUT_TEXT = `ℹ️ <b>About Onno AI</b>\n\nOnno AI is an all-in-one AI platform — agents, automation, content studio, digital market, books and academy — in one place, inside Telegram.\n\nAll six sections are live — open the Mini App to explore them.`;
+export const HELP_TEXT = `❓ <b>Help</b>\n\n• Tap any menu button below to explore Onno AI\n• All six sections — Agents, Flow, Studio, Market, Books and Academy — are <b>live</b>\n• 🌐 <b>Open ONNO AI App</b> opens the Mini App\n• 🌐 <b>Open Onno AI Website</b> opens the full website — with a linked email account you are logged in automatically\n• Use /menu anytime to see the main menu\n• Use /account to see your registration\n\nNeed human help? Stay in this chat — support will be announced soon.`;
 export function aboutText(lang: BotLang = 'en'): string {
-  if (lang === 'bn') return `ℹ️ <b>Onno AI সম্পর্কে</b>\n\nOnno AI একটি অল-ইন-ওয়ান AI প্ল্যাটফর্ম — এজেন্ট, অটোমেশন, কনটেন্ট স্টুডিও, ডিজিটাল মার্কেট, বই ও একাডেমি — এক জায়গায়, টেলিগ্রামের ভেতরেই।\n\nআমরা ধাপে ধাপে তৈরি করছি। ছয়টি সেকশন একে একে চালু হচ্ছে।`;
+  if (lang === 'bn') return `ℹ️ <b>Onno AI সম্পর্কে</b>\n\nOnno AI একটি অল-ইন-ওয়ান AI প্ল্যাটফর্ম — এজেন্ট, অটোমেশন, কনটেন্ট স্টুডিও, ডিজিটাল মার্কেট, বই ও একাডেমি — এক জায়গায়, টেলিগ্রামের ভেতরেই।\n\nছয়টি সেকশনই লাইভ — Mini App খুলে ঘুরে দেখুন।`;
   return ABOUT_TEXT;
 }
 export function helpText(lang: BotLang = 'en'): string {
-  if (lang === 'bn') return `❓ <b>সাহায্য</b>\n\n• Onno AI ঘুরে দেখতে নিচের যেকোনো মেনু বোতাম চাপুন\n• Agents, Market ও Books <b>লাইভ</b>; বাকি সেকশনগুলো শীঘ্রই আসছে\n• 🌐 <b>Open ONNO AI App</b> Mini App খোলে\n• 🌐 <b>Open Onno AI Website</b> পুরো ওয়েবসাইট খোলে — ইমেইল অ্যাকাউন্ট যুক্ত থাকলে নিজে থেকেই লগ ইন হয়ে যাবে\n• প্রধান মেনু দেখতে যেকোনো সময় /menu ব্যবহার করুন\n• আপনার নিবন্ধন দেখতে /account ব্যবহার করুন\n\nমানুষের সাহায্য দরকার? এই চ্যাটেই থাকুন — শীঘ্রই সাপোর্টের ঘোষণা আসবে।`;
+  if (lang === 'bn') return `❓ <b>সাহায্য</b>\n\n• Onno AI ঘুরে দেখতে নিচের যেকোনো মেনু বোতাম চাপুন\n• ছয়টি সেকশনই — Agents, Flow, Studio, Market, Books ও Academy — <b>লাইভ</b>\n• 🌐 <b>Open ONNO AI App</b> Mini App খোলে\n• 🌐 <b>Open Onno AI Website</b> পুরো ওয়েবসাইট খোলে — ইমেইল অ্যাকাউন্ট যুক্ত থাকলে নিজে থেকেই লগ ইন হয়ে যাবে\n• প্রধান মেনু দেখতে যেকোনো সময় /menu ব্যবহার করুন\n• আপনার নিবন্ধন দেখতে /account ব্যবহার করুন\n\nমানুষের সাহায্য দরকার? এই চ্যাটেই থাকুন — শীঘ্রই সাপোর্টের ঘোষণা আসবে।`;
   return HELP_TEXT;
 }
 export function welcomeText(firstName: string, lang: BotLang = 'en'): string {
-  if (lang === 'bn') return `👋 <b>Onno AI</b>-তে স্বাগতম, ${firstName}!\n\nআপনার অল-ইন-ওয়ান AI প্ল্যাটফর্ম — টেলিগ্রামের ভেতরেই।\n\n🤖 Agents  •  ⚡ Flow  •  🛠️ Studio\n🛒 Market  •  📚 Books  •  🎓 Academy\n\n🤖 Agents, 🛒 Market ও 📚 Books <b>লাইভ</b> ✅ — বাকিগুলো শীঘ্রই আসছে 🚧। ঘুরে দেখতে নিচে একটি সেকশন বেছে নিন।`;
-  return `👋 Welcome to <b>Onno AI</b>, ${firstName}!\n\nYour all-in-one AI platform — right inside Telegram.\n\n🤖 Agents  •  ⚡ Flow  •  🛠️ Studio\n🛒 Market  •  📚 Books  •  🎓 Academy\n\n🤖 Agents, 🛒 Market and 📚 Books are <b>live</b> ✅ — the rest are Coming Soon 🚧. Choose a section below to explore.`;
+  if (lang === 'bn') return `👋 <b>Onno AI</b>-তে স্বাগতম, ${firstName}!\n\nআপনার অল-ইন-ওয়ান AI প্ল্যাটফর্ম — টেলিগ্রামের ভেতরেই।\n\n🤖 Agents  •  ⚡ Flow  •  🛠️ Studio\n🛒 Market  •  📚 Books  •  🎓 Academy\n\nছয়টি সেকশনই <b>লাইভ</b> ✅ — ঘুরে দেখতে নিচে একটি সেকশন বেছে নিন।`;
+  return `👋 Welcome to <b>Onno AI</b>, ${firstName}!\n\nYour all-in-one AI platform — right inside Telegram.\n\n🤖 Agents  •  ⚡ Flow  •  🛠️ Studio\n🛒 Market  •  📚 Books  •  🎓 Academy\n\nAll six sections are <b>live</b> ✅ — choose a section below to explore.`;
 }
 const MENU_TITLE: Record<BotLang, string> = {
   en: '🏠 <b>Onno AI — Main Menu</b>\nChoose a section:',
@@ -166,7 +174,12 @@ export function createBot(db: Db): Bot {
       await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
       return;
     }
-    await ctx.reply(sectionText(id, lang), { parse_mode: 'HTML', reply_markup: backKeyboard() });
+    // Flow / Studio / Academy: same treatment as the other live
+    // sections — an Open App button, not just Back (button audit fix).
+    const kb2 = new InlineKeyboard();
+    if (config.webAppUrl) kb2.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
+    kb2.text('⬅️ Back to Menu', 'menu');
+    await ctx.reply(sectionText(id, lang), { parse_mode: 'HTML', reply_markup: kb2 });
   });
   bot.hears(BTN.account, async (ctx) => { ensure(ctx); await ctx.reply(accountText(db, ctx.from!.id), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
   bot.hears(BTN.about, async (ctx) => { ensure(ctx); await ctx.reply(aboutText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
