@@ -42,6 +42,6 @@ describe('Mini App chat composer (post-cleanup)', () => {
   it('asset versions are bumped so Telegram fetches the new files', () => {
     expect(indexHtml).toContain('app.js?v=44');
     expect(indexHtml).toContain('i18n.js?v=40');
-    expect(indexHtml).toContain('styles.css?v=11');
+    expect(indexHtml).toContain('styles.css?v=12');
   });
 });

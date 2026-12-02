@@ -373,8 +373,19 @@ h3.md-h{font-size:16px}h4.md-h{font-size:15px}h5.md-h,h6.md-h,h7.md-h,h8.md-h{fo
 /* Desktop three-panel chat layout (collapsible right panel) */
 .chat-layout{display:block}
 .chat-side{display:none}
+/* Bug fix (owner phone report 2026-12-02, "চ্যাটবক্স খুলছে না"): with a
+   LONG conversation the chat column sized itself to its content —
+   .chat-layout was a plain block child of the fixed-height #app, so
+   .chat-wrap's height:100% resolved against content height, the
+   scroll area grew unbounded and the composer was pushed below the
+   visible screen, hidden behind the bottom navigation. Bounding the
+   layout as a flex child (flex:1 + min-height:0) makes the column
+   exactly the #app height at any message count: messages scroll
+   inside .chat-scroll and the dock always stays visible. */
+body.chat-open .chat-layout{flex:1;min-height:0;display:flex;flex-direction:column}
 @media (min-width:1100px){
   .chat-layout{display:flex;gap:14px;align-items:flex-start}
+  body.chat-open .chat-layout{flex-direction:row}
   .chat-layout .chat-wrap{flex:1;min-width:0}
   .chat-side{display:block;width:290px;flex:none;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:12px;position:sticky;top:8px;max-height:calc(100dvh - 120px);overflow-y:auto}
 }
