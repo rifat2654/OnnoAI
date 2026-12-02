@@ -378,3 +378,12 @@ h3.md-h{font-size:16px}h4.md-h{font-size:15px}h5.md-h,h6.md-h,h7.md-h,h8.md-h{fo
   .chat-layout .chat-wrap{flex:1;min-width:0}
   .chat-side{display:block;width:290px;flex:none;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:12px;position:sticky;top:8px;max-height:calc(100dvh - 120px);overflow-y:auto}
 }
+
+/* Chat UX cleanup (owner review 2026-12-02): slim labeled tools row
+ * above the composer, smaller message actions, and the bottom nav
+ * gets out of the way while the keyboard is open. */
+.chat-tools-row{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.chat-tools-row .chip{font-size:12.5px;padding:6px 11px}
+.msg-actions{gap:4px;margin-top:6px}
+.msg-actions button{padding:3px 9px;font-size:13px;opacity:.8;border-radius:10px}
+body.kb-open .bottom-nav{display:none}

@@ -1145,6 +1145,18 @@ export function createApp(db: Db) {
     return res.json({ messages, conversationId: c.id, aiConfigured: aiConfigured() });
   });
 
+  app.delete('/api/agents/:id/conversations/:cid/messages-from/:mid', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || isSystemAgent(a) || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    const c = getConversation(db, u.id, a.id, Number(req.params.cid));
+    if (!c) return res.status(404).json({ error: 'Conversation not found' });
+    const removed = deleteMessagesFrom(db, u.id, c.id, Number(req.params.mid));
+    if (!removed) return res.status(404).json({ error: 'Message not found' });
+    return res.json({ ok: true, removed });
+  });
+
   app.delete('/api/agents/:id/conversations/:cid', (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });

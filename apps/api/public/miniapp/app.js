@@ -1214,16 +1214,6 @@ async function agentChat(a) {
   chatView();
 }
 function chatView() {
-  // If a re-render happens mid-recording, stop the orphaned recorder
-  // (its buttons are being replaced) and release the microphone.
-  if (state.voiceRec && state.voiceRec.active) {
-    const r = state.voiceRec;
-    r.stale = true; r.active = false;
-    if (r.timer) clearInterval(r.timer);
-    try { r.stream.getTracks().forEach((tr) => tr.stop()); } catch {}
-    try { r.mr.stop(); } catch {}
-    state.voiceRec = null;
-  }
   syncHeaderContext();
   const a = state.chatAgent;
   const msgs = state.chatMessages || [];
@@ -1234,7 +1224,7 @@ function chatView() {
         ${state.chatMode === 'onno' ? `<button class="chip" id="drawerBtn" style="cursor:pointer" title="${t('workspaceTitle')}">☰</button><button class="chip" id="toolsBtn" style="cursor:pointer" title="${t('toolsTitle')}">🧰</button>` : ''}
         <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
         <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
-        ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button><button class="chip" id="kbChip" style="cursor:pointer" title="${t('kbTitle')}">📚 ${state.chatKb ? t('onWord') : t('offWord')}</button><button class="chip" id="genImgBtn" style="cursor:pointer" title="${t('genImageTitle')}">🎨</button><button class="chip" id="sideToggle" style="cursor:pointer" title="${t('panelBtn')}">🗂</button>` : ''}
+        ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer;white-space:nowrap;max-width:44vw;overflow:hidden;text-overflow:ellipsis">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button><button class="chip" id="kbChip" style="cursor:pointer" title="${t('kbTitle')}">📚 ${state.chatKb ? t('onWord') : t('offWord')}</button><button class="chip" id="genImgBtn" style="cursor:pointer" title="${t('genImageTitle')}">🎨</button><button class="chip" id="sideToggle" style="cursor:pointer" title="${t('panelBtn')}">🗂</button>` : ''}
       </div>
       <div class="chat-scroll" id="chatScroll">
         ${msgs.length
@@ -1245,8 +1235,8 @@ function chatView() {
         ${state.aiConfigured
           ? `${state.chatMode === 'onno' ? `<div id="routeHint" class="route-hint" hidden></div>` : ''}
              ${state.chatFile ? `<div class="chip" style="margin:0 0 8px">${state.chatFile.kind === 'image' ? '🖼️' : state.chatFile.kind === 'audio' ? '🎙️' : '📄'} ${esc(state.chatFile.name)} <button id="attachClear" style="background:none;border:none;color:inherit;cursor:pointer;font-size:15px">✕</button></div>` : ''}
-             <div class="chat-bar"><button class="btn cbtn" id="attachBtn" title="${t('attachBtn')}">📎</button><input id="chatFileInput" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,audio/*" hidden><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off"><span id="voiceTimer" class="voice-timer" hidden></span><button class="btn cbtn" id="voiceCancel" title="✕" hidden>✕</button><button class="btn cbtn" id="voiceBtn" title="${t('voiceBtn')}">🎤</button>${state.chatMode === 'onno' ? `<button class="btn cbtn" id="webToggle" title="${t('wsToggle')}" style="${state.chatWeb ? 'background:var(--accent);color:#fff' : 'opacity:.75'}">🌐</button><button class="btn cbtn" id="promptsBtn" title="${t('savedPrompts')}">📌</button><button class="btn cbtn" id="chatSettingsBtn" title="${t('chatSettings')}">⚙️</button>` : ''}${state.chatStreaming ? `<button class="btn csend" id="chatStop" style="background:#b91c1c">${t('stopGenerating')}</button>` : `<button class="btn csend" id="chatSend">${t('sendBtn')}</button>`}</div>
-             <p class="form-msg" id="voiceHint" style="margin:6px 2px 0" hidden>${t('voiceRecording')}</p>
+             ${state.chatMode === 'onno' ? `<div class="chat-tools-row"><button class="chip" id="webToggle" style="cursor:pointer;${state.chatWeb ? 'background:var(--accent);color:#fff' : ''}">🌐 ${t('wsToggle')}</button><button class="chip" id="promptsBtn" style="cursor:pointer">📌 ${t('savedPrompts')}</button><button class="chip" id="chatSettingsBtn" style="cursor:pointer">⚙️ ${t('chatSettings')}</button></div>` : ''}
+             <div class="chat-bar"><button class="btn cbtn" id="attachBtn" title="${t('attachBtn')}">📎</button><input id="chatFileInput" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,audio/*" hidden><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off">${state.chatStreaming ? `<button class="btn csend" id="chatStop" style="background:#b91c1c">${t('stopGenerating')}</button>` : `<button class="btn csend" id="chatSend">${t('sendBtn')}</button>`}</div>
              <p class="form-msg" id="chatMsg"></p>`
           : `<div class="state" style="padding:16px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}
       </div>
@@ -1347,97 +1337,6 @@ function chatView() {
       chatView();
     };
   }
-  /* ---- Voice input (owner request 2026-12-02): record with the
-   * device microphone, upload the clip as an audio attachment and
-   * auto-send — the model transcribes and answers it, exactly like a
-   * voice message in the bot chat. Where the browser/WebView cannot
-   * record, the button says so honestly instead of faking it. ---- */
-  const voiceBtn = document.getElementById('voiceBtn');
-  const voiceCancel = document.getElementById('voiceCancel');
-  const voiceTimer = document.getElementById('voiceTimer');
-  const voiceHint = document.getElementById('voiceHint');
-  const fmtRecTime = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-  const setRecUi = (on) => {
-    if (voiceBtn) { voiceBtn.textContent = on ? '⏹️' : '🎤'; voiceBtn.classList.toggle('rec', on); }
-    if (voiceCancel) voiceCancel.hidden = !on;
-    if (voiceHint) voiceHint.hidden = !on;
-    if (voiceTimer) { voiceTimer.hidden = !on; if (on) voiceTimer.textContent = '● 0:00'; }
-    const inp = document.getElementById('chatInput');
-    if (inp) inp.disabled = on;
-  };
-  const finishVoice = (discard) => {
-    const rec = state.voiceRec;
-    if (!rec || !rec.active) return;
-    rec.active = false; rec.discard = discard;
-    try { rec.mr.stop(); } catch { state.voiceRec = null; chatView(); }
-  };
-  const startVoice = async () => {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
-      state.chatNotice = { text: t('voiceNotSupported'), kind: 'err' };
-      chatView();
-      return;
-    }
-    let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-    catch (e) {
-      state.chatNotice = { text: t('voiceMicDenied'), kind: 'err' };
-      chatView();
-      return;
-    }
-    const mime = ['audio/webm', 'audio/mp4', 'audio/ogg'].find((m) => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } }) || '';
-    let mr;
-    try { mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
-    catch (e) {
-      stream.getTracks().forEach((tr) => tr.stop());
-      state.chatNotice = { text: t('voiceNotSupported'), kind: 'err' };
-      chatView();
-      return;
-    }
-    const rec = { mr, stream, chunks: [], active: true, discard: false, stale: false, startedAt: Date.now(), timer: null };
-    state.voiceRec = rec;
-    mr.ondataavailable = (e) => { if (e.data && e.data.size) rec.chunks.push(e.data); };
-    mr.onstop = async () => {
-      stream.getTracks().forEach((tr) => tr.stop());
-      if (rec.timer) clearInterval(rec.timer);
-      if (state.voiceRec === rec) state.voiceRec = null;
-      if (rec.stale) return;
-      if (rec.discard || !rec.chunks.length) { chatView(); return; }
-      const type = (mr.mimeType || 'audio/webm').split(';')[0];
-      const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
-      const file = new File([new Blob(rec.chunks, { type })], 'voice.' + ext, { type });
-      const ok = await uploadChatFile(file);
-      if (!ok) { chatView(); return; }
-      /* Spec §7 voice workflow: transcribe FIRST — the text lands in
-       * the composer for review/editing, and the user presses Send.
-       * If transcription fails, the clip stays attached so the user
-       * can still send the voice message itself (honest fallback). */
-      const fid = state.chatFile && state.chatFile.id;
-      if (fid) {
-        const tr = await apiSend('/api/chat/transcribe', 'POST', { fileId: fid });
-        if (tr.ok && tr.data && tr.data.text) {
-          state.chatFile = null;
-          state.pendingInput = tr.data.text;
-          state.chatNotice = { text: t('transcribedHint') };
-          chatView();
-          return;
-        }
-        state.chatNotice = { text: t('transcribeFailed'), kind: 'err' };
-      }
-      chatView();
-    };
-    mr.start(250);
-    setRecUi(true);
-    rec.timer = setInterval(() => {
-      if (voiceTimer) voiceTimer.textContent = '● ' + fmtRecTime(Math.floor((Date.now() - rec.startedAt) / 1000));
-    }, 500);
-    setTimeout(() => { if (state.voiceRec === rec && rec.active) finishVoice(false); }, 5 * 60 * 1000);
-  };
-  if (voiceBtn) voiceBtn.onclick = () => {
-    haptic('select');
-    if (state.voiceRec && state.voiceRec.active) finishVoice(false);
-    else startVoice();
-  };
-  if (voiceCancel) voiceCancel.onclick = () => finishVoice(true);
   const attachClear = document.getElementById('attachClear');
   if (attachClear) attachClear.onclick = () => { state.chatFile = null; chatView(); };
   hydrateFileImages();
@@ -1466,14 +1365,14 @@ function chatView() {
       const row = document.createElement('div');
       row.className = 'msg-actions';
       const copyBtn = document.createElement('button');
-      copyBtn.textContent = '📋 ' + t('copyBtn');
+      copyBtn.textContent = '📋'; copyBtn.title = t('copyBtn');
       copyBtn.onclick = async () => {
-        try { await navigator.clipboard.writeText(m.content || ''); copyBtn.textContent = '✓ ' + t('copiedMsg'); setTimeout(() => { copyBtn.textContent = '📋 ' + t('copyBtn'); }, 1600); } catch {}
+        try { await navigator.clipboard.writeText(m.content || ''); copyBtn.textContent = '✓ ' + t('copiedMsg'); setTimeout(() => { copyBtn.textContent = '📋'; copyBtn.title = t('copyBtn'); }, 1600); } catch {}
       };
       row.appendChild(copyBtn);
       if (i === lastAssistant && !state.chatStreaming) {
         const regenBtn = document.createElement('button');
-        regenBtn.textContent = '↻ ' + t('regenerateBtn');
+        regenBtn.textContent = '↻'; regenBtn.title = t('regenerateBtn');
         regenBtn.onclick = () => {
           const lastUser = [...msgs].reverse().find((x) => x.role === 'user');
           if (!lastUser) return;
@@ -1495,11 +1394,14 @@ function chatView() {
       const row = document.createElement('div');
       row.className = 'msg-actions';
       const editBtn = document.createElement('button');
-      editBtn.textContent = '✏️ ' + t('editBtn');
+      editBtn.textContent = '✏️'; editBtn.title = t('editBtn');
       editBtn.onclick = async () => {
         if (state.chatStreaming) return;
         const cid = state.chatConversationId;
-        const del = await apiSend(`/api/chat/conversations/${cid}/messages-from/${m.id}`, 'DELETE');
+        const url = state.chatMode === 'agent' && state.chatAgent
+          ? `/api/agents/${state.chatAgent.id}/conversations/${cid}/messages-from/${m.id}`
+          : `/api/chat/conversations/${cid}/messages-from/${m.id}`;
+        const del = await apiSend(url, 'DELETE');
         if (!del.ok) return;
         state.chatMessages = msgs.slice(0, i);
         const inp = document.getElementById('chatInput');
@@ -4774,7 +4676,7 @@ function openToolSheet(id) {
       const sumEl = document.getElementById('uSummary');
       if (sumEl) sumEl.textContent = data.summary || '';
       const copyBtn = document.getElementById('uCopy');
-      if (copyBtn) copyBtn.onclick = async () => { try { await navigator.clipboard.writeText(data.summary || ''); copyBtn.textContent = '✓ ' + t('copiedMsg'); setTimeout(() => { copyBtn.textContent = '📋 ' + t('copyBtn'); }, 1600); } catch {} };
+      if (copyBtn) copyBtn.onclick = async () => { try { await navigator.clipboard.writeText(data.summary || ''); copyBtn.textContent = '✓ ' + t('copiedMsg'); setTimeout(() => { copyBtn.textContent = '📋'; copyBtn.title = t('copyBtn'); }, 1600); } catch {} };
       const dlBtn = document.getElementById('uDl');
       if (dlBtn) dlBtn.onclick = () => {
         const blob = new Blob([(data.title || '') + '\n' + data.finalUrl + '\n\n' + (data.summary || '')], { type: 'text/plain;charset=utf-8' });
@@ -4935,7 +4837,7 @@ function openToolSheet(id) {
       const res = document.getElementById('toolResult');
       if (wrap && res) { wrap.hidden = false; res.textContent = data.text || ''; }
       const copyBtn = document.getElementById('toolCopy');
-      if (copyBtn) copyBtn.onclick = async () => { try { await navigator.clipboard.writeText(data.text || ''); copyBtn.textContent = '✓ ' + t('copiedMsg'); setTimeout(() => { copyBtn.textContent = '📋 ' + t('copyBtn'); }, 1600); } catch {} };
+      if (copyBtn) copyBtn.onclick = async () => { try { await navigator.clipboard.writeText(data.text || ''); copyBtn.textContent = '✓ ' + t('copiedMsg'); setTimeout(() => { copyBtn.textContent = '📋'; copyBtn.title = t('copyBtn'); }, 1600); } catch {} };
       const dlBtn = document.getElementById('toolDownload');
       if (dlBtn) dlBtn.onclick = () => {
         const blob = new Blob([data.text || ''], { type: 'text/plain;charset=utf-8' });
@@ -5125,6 +5027,18 @@ function matchToolForText(text) {
     }
   }
   return null;
+}
+
+/* Keyboard awareness: when the on-screen keyboard opens, the
+ * visualViewport shrinks — hide the bottom nav so it never floats
+ * over the keyboard and the composer stays reachable. */
+if (window.visualViewport) {
+  let kbBase = window.visualViewport.height;
+  window.visualViewport.addEventListener('resize', () => {
+    const h = window.visualViewport.height;
+    if (h > kbBase) kbBase = h;
+    document.body.classList.toggle('kb-open', kbBase - h > 140);
+  });
 }
 
 /* ----- global quick search ----- */

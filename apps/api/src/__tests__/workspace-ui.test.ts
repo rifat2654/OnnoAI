@@ -133,6 +133,14 @@ describe('conversation settings, archive, edit & retry, prompts (§5/§7/§8)', 
     expect(after.body.messages.length).toBe(0);
   });
 
+  it('agent conversations expose the same messages-from route (not shadowed, auth + 404s)', async () => {
+    const u = await makeUser('ws6@test.dev');
+    const unauth = await request(app).delete('/api/agents/999999/conversations/1/messages-from/1');
+    expect(unauth.status).toBe(401);
+    const missing = await request(app).delete('/api/agents/999999/conversations/1/messages-from/1').set('Authorization', `Bearer ${u.token}`);
+    expect(missing.status).toBe(404);
+  });
+
   it('saved prompts: create, list, delete — isolated per user', async () => {
     const u = await makeUser('ws4@test.dev');
     const other = await makeUser('ws4b@test.dev');
