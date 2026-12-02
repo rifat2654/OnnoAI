@@ -2009,7 +2009,7 @@ async function studioWorkspace(projectId) {
         <h4 style="margin:0 0 6px">${t('proFiles')}</h4>
         <div id="spFileTree"></div>
         <h4 style="margin:14px 0 6px">${t('proVersions')}</h4>
-        <div id="spVersions">${versions.length ? versions.map((v) => `<div class="row-card"><span><h3>${esc(v.label || 'version')}</h3><p>${esc(String(v.created_at).slice(0, 16))}</p></span><span style="margin:0 0 0 auto"><button class="btn" data-sp-rollback="${v.id}" style="padding:6px 12px">${t('proRollback')}</button></span></div>`).join('') : '<p class="muted">—</p>'}</div>
+        <div id="spVersions">${versions.length ? versions.map((v) => `<div class="row-card"><span><h3>${esc(v.label || 'version')}</h3><p>${esc(String(v.created_at).slice(0, 16))}</p></span><span style="margin:0 0 0 auto;display:flex;gap:6px"><button class="btn" data-sp-vdiff="${v.id}" style="padding:6px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${t('verDiff')}</button><button class="btn" data-sp-rollback="${v.id}" style="padding:6px 12px">${t('proRollback')}</button></span></div>`).join('') : '<p class="muted">—</p>'}</div>
       </div>
       <div class="card" style="margin-top:10px">
         <h4 style="margin:0 0 6px">${t('wsSettings')}</h4>
@@ -2235,9 +2235,23 @@ async function studioWorkspace(projectId) {
     studioWorkspace(projectId);
   };
   document.getElementById('spChecks').onclick = async () => {
-    const res = await apiGet('/api/studio/projects/' + projectId + '/checks');
+    const res = await apiGet('/api/studio/projects/' + projectId + '/audit');
     if (!res.ok) return;
-    document.getElementById('spChecksBox').innerHTML = '<div class="card" style="margin:8px 0">' + res.data.checks.map((c) => `<p style="margin:4px 0">${c.ok ? '✅' : '⚠️'} ${esc(c.detail)}</p>`).join('') + `<p class="muted">${esc(res.data.note)}</p></div>`;
+    const a = res.data.audit;
+    const s = a.scores;
+    const scoreLine = `<p style="margin:4px 0;font-size:13px"><b>${t('scoreOverall')}: ${s.overall}/100</b> · ${t('scoreSeo')}: ${s.seo} · ${t('scorePerf')}: ${s.performance} · ${t('scoreSec')}: ${s.security} · ${t('scoreA11y')}: ${s.accessibility}</p>`;
+    document.getElementById('spChecksBox').innerHTML = '<div class="card" style="margin:8px 0">' + scoreLine + a.checks.map((c) => `<p style="margin:4px 0">${c.ok ? '✅' : '⚠️'} ${esc(c.detail)}</p>`).join('') + `<p class="muted">${esc(a.note)}</p>` + (a.failed.length ? `<button class="btn" id="spFixBtn" style="width:100%;margin-top:6px">${t('fixWithAi')}</button>` : '') + '</div>';
+    const fixBtn = document.getElementById('spFixBtn');
+    if (fixBtn) fixBtn.onclick = async () => {
+      fixBtn.disabled = true;
+      smsg(t('thinking'), true);
+      const fr = await apiSend('/api/studio/projects/' + projectId + '/audit/fix', 'POST', {});
+      if (!fr.ok) { smsg(et(fr.data.error) || t('loadError'), false); fixBtn.disabled = false; return; }
+      if (fr.data.rounds === 0) { smsg(fr.data.message || t('savedMsg'), true); return; }
+      smsg('', true);
+      showProposal(fr.data);
+      proposalBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    };
   };
   document.getElementById('spExport').onclick = async () => {
     const headers = {};
@@ -2260,6 +2274,17 @@ async function studioWorkspace(projectId) {
     const res = await apiSend('/api/studio/projects/' + projectId + '/rollback', 'POST', { versionId: Number(b.dataset.spRollback) });
     smsg(res.ok ? t('savedMsg') : (et(res.data.error) || t('loadError')), res.ok);
     if (res.ok) studioWorkspace(projectId);
+  });
+  /* --- Version diff (Phase 6): what changed in this version vs the
+   * previous one, rendered with the same per-file diff view. --- */
+  $app.querySelectorAll('[data-sp-vdiff]').forEach((b) => b.onclick = async () => {
+    const res = await apiGet('/api/studio/projects/' + projectId + '/versions/' + b.dataset.spVdiff + '/diff');
+    if (!res.ok) { smsg(et(res.data.error) || t('loadError'), false); return; }
+    const box = document.getElementById('spChecksBox');
+    if (res.data.note) { box.innerHTML = `<div class="card" style="margin:8px 0"><p class="muted">${esc(res.data.note)}</p></div>`; return; }
+    const changes = (res.data.changes || []).filter((c) => c.kind !== 'unchanged');
+    box.innerHTML = '<div class="card" style="margin:8px 0">' + (changes.length ? changes.map((c) => `<details style="margin:0 0 6px"><summary style="cursor:pointer;font-size:13px">${c.kind === 'added' ? '🟢' : c.kind === 'deleted' ? '🔴' : '🟡'} <b>${esc(c.path)}</b> <span class="muted">+${c.addedLines} / −${c.removedLines}</span></summary>${c.kind === 'added' ? diffHtml('', c.after) : c.kind === 'deleted' ? diffHtml(c.before, '') : diffHtml(c.before, c.after)}</details>`).join('') : `<p class="muted">${t('noChanges')}</p>`) + '</div>';
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
   /* --- Assets (Phase 4) --- */
   const renderAssets = async () => {

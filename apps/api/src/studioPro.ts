@@ -194,6 +194,73 @@ export function unzipFiles(buf: Buffer): StudioFile[] | null {
 
 /* ---------------- static quality checks (labelled as static) ---------------- */
 export interface CheckResult { id: string; ok: boolean; detail: string }
+/* Phase 6 — full-project static audit. Extends the original index-only
+ * checks to EVERY file, grouped into honestly-labelled STATIC scores
+ * (heuristics over the source text — not a browser, not Lighthouse).
+ * The original staticChecks() below is kept for compatibility. */
+export interface AuditCheck extends CheckResult { category: 'seo' | 'performance' | 'security' | 'accessibility'; file: string }
+export interface AuditReport {
+  checks: AuditCheck[];
+  scores: { seo: number; performance: number; security: number; accessibility: number; overall: number };
+  failed: AuditCheck[];
+  note: string;
+}
+
+export function auditProject(files: StudioFile[]): AuditReport {
+  const checks: AuditCheck[] = [];
+  const push = (category: AuditCheck['category'], file: string, id: string, ok: boolean, detail: string) => checks.push({ category, file, id, ok, detail });
+  const htmlFiles = files.filter((f) => /\.html?$/i.test(f.path));
+  for (const f of htmlFiles) {
+    const html = f.content;
+    const has = (re: RegExp) => re.test(html);
+    push('seo', f.path, 'title', has(/<title>[^<]{3,}<\/title>/i), `${f.path}: non-empty <title>`);
+    push('seo', f.path, 'meta_description', has(/<meta[^>]+name=["']description["']/i), `${f.path}: meta description present`);
+    push('accessibility', f.path, 'viewport', has(/<meta[^>]+name=["']viewport["']/i), `${f.path}: responsive viewport meta present`);
+    push('accessibility', f.path, 'lang', has(/<html[^>]+lang=/i), `${f.path}: <html lang> set`);
+    push('seo', f.path, 'single_h1', (html.match(/<h1[\s>]/gi) ?? []).length === 1, `${f.path}: exactly one <h1>`);
+    const imgs = html.match(/<img\b[^>]*>/gi) ?? [];
+    const withAlt = imgs.filter((t) => /alt\s*=/.test(t)).length;
+    push('accessibility', f.path, 'img_alt', imgs.length === 0 || withAlt === imgs.length, `${f.path}: images with alt text ${withAlt}/${imgs.length}`);
+    push('security', f.path, 'no_inline_handlers', !/\son\w+\s*=\s*["']/.test(html), `${f.path}: no inline event handlers`);
+    push('security', f.path, 'no_http_resources', !/(?:src|href)\s*=\s*["']http:\/\//i.test(html), `${f.path}: no insecure http:// resources`);
+    push('performance', f.path, 'html_size', f.content.length <= 200_000, `${f.path}: size ${f.content.length} chars (≤200k)`);
+  }
+  const css = files.filter((f) => /\.css$/i.test(f.path));
+  const js = files.filter((f) => /\.js$/i.test(f.path));
+  if (htmlFiles.length) push('performance', '(project)', 'has_css', css.length > 0 || htmlFiles.some((f) => /<style[\s>]/i.test(f.content)), 'Project has styling (CSS file or <style>)');
+  for (const f of js) {
+    push('security', f.path, 'no_eval', !/\beval\s*\(/.test(f.content), `${f.path}: no eval()`);
+    push('security', f.path, 'no_document_write', !/document\.write\s*\(/.test(f.content), `${f.path}: no document.write()`);
+    push('performance', f.path, 'js_size', f.content.length <= 200_000, `${f.path}: size ${f.content.length} chars (≤200k)`);
+  }
+  const total = files.reduce((s, f) => s + f.content.length, 0);
+  push('performance', '(project)', 'total_size', total <= 800_000, `Total project size ${total} chars (≤800k)`);
+  const score = (cat: AuditCheck['category']) => {
+    const inCat = checks.filter((c) => c.category === cat);
+    if (!inCat.length) return 100;
+    return Math.round((inCat.filter((c) => c.ok).length / inCat.length) * 100);
+  };
+  const scores = { seo: score('seo'), performance: score('performance'), security: score('security'), accessibility: score('accessibility'), overall: 0 };
+  scores.overall = Math.round((scores.seo + scores.performance + scores.security + scores.accessibility) / 4);
+  return { checks, scores, failed: checks.filter((c) => !c.ok), note: 'Static audit only — heuristic checks over the source files, not a browser or Lighthouse run.' };
+}
+
+/** Files of one stored version snapshot (owner-scoped), or null. */
+export function getVersionFiles(db: Db, userId: number, projectId: number, versionId: number): StudioFile[] | null {
+  if (!getStudioProject(db, userId, projectId)) return null;
+  const v = db.prepare('SELECT snapshot_json FROM studio_versions WHERE id = ? AND project_id = ?').get(versionId, projectId) as any;
+  if (!v) return null;
+  try { return JSON.parse(v.snapshot_json) as StudioFile[]; } catch { return null; }
+}
+
+/** The version immediately older than versionId in the same project. */
+export function getPreviousVersionFiles(db: Db, userId: number, projectId: number, versionId: number): StudioFile[] | null {
+  if (!getStudioProject(db, userId, projectId)) return null;
+  const v = db.prepare('SELECT snapshot_json FROM studio_versions WHERE project_id = ? AND id < ? ORDER BY id DESC LIMIT 1').get(projectId, versionId) as any;
+  if (!v) return null;
+  try { return JSON.parse(v.snapshot_json) as StudioFile[]; } catch { return null; }
+}
+
 export function staticChecks(files: StudioFile[]): CheckResult[] {
   const index = files.find((f) => f.path === 'index.html');
   const html = index?.content ?? '';

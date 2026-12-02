@@ -63,7 +63,7 @@ import { createStudioJob, getStudioJob, listStudioJobs, updateStudioJob, request
 import { mintPreviewToken, verifyPreviewToken, resolvePreviewFile, injectConsoleBridge } from './preview.js';
 import { listStudioMessages, addStudioMessage, sanitizeAssetName, listStudioAssets, addStudioAsset, getStudioAssetByName, deleteStudioAsset } from './studioChat.js';
 import { getDrafts, putDraft, deleteDraft, clearDraftsForPaths, createProposal, getProposal, resolveProposal } from './studioEdit.js';
-import { computeEditChanges } from './studioPro.js';
+import { computeEditChanges, auditProject, getVersionFiles, getPreviousVersionFiles } from './studioPro.js';
 import { publishNative, stopDeployment, listDeployments, recordExternalDeployment, resolveHosted, externalProvidersStatus } from './hosting.js';
 import { listHostingPlans, getHostingPlan, updateHostingPlan, getSubscription, effectivePlan, getWallet, updateWalletSettings, walletApply, walletHistory, usageSummary, createInvoice, listInvoices, validateCoupon } from './billing.js';
 import { paymentsStatus, buildInitParams, createTransaction, handleIpn, markCallback, listTransactions } from './payments.js';
@@ -2553,6 +2553,63 @@ export function createApp(db: Db) {
     if (!files) return res.status(404).json({ error: 'Project not found.' });
     return res.json({ checks: staticChecks(files), note: 'Static checks only — these inspect the generated files, not a running browser.' });
   });
+  /* Phase 6 — full-project static audit (all files, scored by category)
+   * and the audit fix loop: up to 2 AI rounds against the findings; the
+   * result is stored as a Phase 5 PROPOSAL — never auto-applied. */
+  app.get('/api/studio/projects/:id/audit', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const files = getProjectFiles(db, u.id, Number(req.params.id));
+    if (!files) return res.status(404).json({ error: 'Project not found.' });
+    return res.json({ audit: auditProject(files) });
+  });
+  app.post('/api/studio/projects/:id/audit/fix', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const pid = Number(req.params.id);
+    const files = getProjectFiles(db, u.id, pid);
+    if (!files) return res.status(404).json({ error: 'Project not found.' });
+    const before = auditProject(files);
+    if (!before.failed.length) return res.json({ ok: true, rounds: 0, message: 'No failing checks — nothing to fix.', scores: before.scores });
+    let candidate = files;
+    let audit = before;
+    let rounds = 0;
+    let lastSummary = '';
+    for (let round = 1; round <= 2; round++) {
+      const failList = audit.failed.map((c) => `- [${c.category}] ${c.detail}`).join('\n');
+      const dump = candidate.map((f) => `=== ${f.path} ===\n${f.content}`).join('\n\n').slice(0, 120_000);
+      let parsed: { files: { path: string; content: string }[]; summary: string } | null = null;
+      try {
+        const r = await engineComplete(db, { systemPrompt: STUDIO_PRO_SYSTEM_PROMPT, history: [], message: `Here is the current project:\n\n${dump}\n\nA static audit found these problems:\n${failList}\n\nFix ONLY these problems and return the COMPLETE updated project as the same JSON shape. Do not remove files or features.` });
+        parsed = parseGeneratedProject(r.text);
+        if (parsed) {
+          recordDirect(db, { userId: u.id, taskType: 'automation', status: 'ok', provider: r.provider, model: r.model, promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null, routingReason: 'studio_audit_fix' });
+          lastSummary = parsed.summary;
+        }
+      } catch { break; }
+      if (!parsed) break;
+      rounds = round;
+      candidate = parsed.files;
+      audit = auditProject(candidate);
+      if (!audit.failed.length) break;
+    }
+    if (rounds === 0) return res.status(502).json({ error: 'The AI could not produce a fix just now. Your files are unchanged.' });
+    const proposalId = createProposal(db, u.id, pid, 'Audit auto-fix', `Static audit fix — overall score ${before.scores.overall} → ${audit.scores.overall} after ${rounds} round(s). ${lastSummary}`.trim(), candidate);
+    const changes = computeEditChanges(files, candidate);
+    return res.status(201).json({ proposalId, rounds, before: before.scores, after: audit.scores, remainingFailures: audit.failed.map((c) => c.detail), changes, deletions: changes.filter((c) => c.kind === 'deleted').map((c) => c.path) });
+  });
+  app.get('/api/studio/projects/:id/versions/:vid/diff', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const pid = Number(req.params.id);
+    const thisFiles = getVersionFiles(db, u.id, pid, Number(req.params.vid));
+    if (!thisFiles) return res.status(404).json({ error: 'Version not found.' });
+    const againstCurrent = String(req.query.against ?? '') === 'current';
+    const base = againstCurrent ? getProjectFiles(db, u.id, pid) : getPreviousVersionFiles(db, u.id, pid, Number(req.params.vid));
+    if (!base) return res.json({ changes: [], note: 'No earlier version to compare with.' });
+    return res.json({ changes: computeEditChanges(base, thisFiles), against: againstCurrent ? 'current' : 'previous' });
+  });
   app.get('/api/studio/projects/:id/export.zip', (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
@@ -2607,6 +2664,19 @@ export function createApp(db: Db) {
   const HOST_MIME: Record<string, string> = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', ico: 'image/x-icon', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8' };
   app.get('/hosted/:slug/*', (req, res) => {
     const rel = String((req.params as any)[0] ?? '');
+    // Phase 6: project assets are served live for native deployments.
+    // The FILES stay pinned to the published version snapshot; uploaded
+    // assets are the project's current ones (the UI copy says so).
+    if (rel.startsWith('assets/')) {
+      const dep = db.prepare(`SELECT user_id, project_id FROM deployments WHERE slug = ? AND kind = 'native' AND status = 'live'`).get(String(req.params.slug)) as any;
+      const asset = dep ? getStudioAssetByName(db, dep.user_id, dep.project_id, rel.slice('assets/'.length)) : null;
+      if (asset) {
+        res.setHeader('Content-Type', asset.mime);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "sandbox allow-scripts allow-forms allow-popups");
+        return res.sendFile(resolve(join(config.uploadsDir, 'studio-assets', String(dep.user_id), asset.storedName)));
+      }
+    }
     const found = resolveHosted(db, String(req.params.slug), rel);
     if (!found) return res.status(404).send('Not found');
     const ext = found.path.split('.').pop()?.toLowerCase() ?? 'html';
