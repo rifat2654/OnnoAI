@@ -8,6 +8,7 @@ process.env.SEARCH_FREE_MONTHLY_CAP = '2';
 
 const { openDb, setConfigValue } = await import('../db.js');
 const { createApp } = await import('../app.js');
+const { setTavilyClientFactory } = await import('../tavily.js');
 
 describe('Stage 9D: Tavily free-tier quota guard', () => {
   let app: any;
@@ -15,15 +16,12 @@ describe('Stage 9D: Tavily free-tier quota guard', () => {
   const realFetch = globalThis.fetch;
 
   beforeAll(async () => {
-    vi.stubGlobal('fetch', async (url: any, init: any) => {
-      const u = String(url);
-      if (u.includes('api.tavily.com')) {
-        return new Response(JSON.stringify({
-          results: [{ title: 'Dhaka news', url: 'https://example.com/dhaka', content: 'Latest from Dhaka.' }],
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
-    });
+    // Tavily now runs through the official @tavily/core SDK
+    // (integration 2026-12-02); stub at the SDK seam with the same
+    // payload the old fetch stub returned — assertions unchanged.
+    setTavilyClientFactory(() => ({
+      search: async () => ({ results: [{ title: 'Dhaka news', url: 'https://example.com/dhaka', content: 'Latest from Dhaka.' }] }),
+    } as any));
     const db = openDb(':memory:');
     setConfigValue(db, 'rate.chat_per_min_user', '1000');
     setConfigValue(db, 'rate.chat_per_min_ip', '5000');
@@ -36,6 +34,7 @@ describe('Stage 9D: Tavily free-tier quota guard', () => {
 
   afterAll(() => {
     globalThis.fetch = realFetch;
+    setTavilyClientFactory(null);
     delete process.env.TAVILY_API_KEY;
     delete process.env.SEARCH_FREE_MONTHLY_CAP;
   });

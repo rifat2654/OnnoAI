@@ -14,6 +14,7 @@
 import type { Db } from './db.js';
 import { retrieveKb } from './kb.js';
 import { webSearch, activeSearchProvider, type SearchResult } from './search.js';
+import { tavilyConfigured, tavilyResearch } from './tavily.js';
 import { engineComplete } from './ai/engine.js';
 import { recordDirect } from './usage.js';
 
@@ -70,6 +71,36 @@ async function synthesize(db: Db, job: ResearchJob, material: string, lang: stri
   return res.text;
 }
 
+/** Search + synthesize pipeline (any configured provider): plan up
+ *  to 3 queries, dedupe results, synthesize a cited report. Returns
+ *  null when the search produced nothing. */
+async function synthesizeFromSearch(db: Db, job: ResearchJob, responseLanguage: string): Promise<{ text: string; sources: Array<{ title: string; url: string }> } | null> {
+  let queries = [job.question];
+  try {
+    const plan = await engineComplete(db, {
+      systemPrompt: 'Reply with ONLY a JSON array of 3 short web search queries (strings) that together research the user question well.',
+      message: job.question, history: [],
+    });
+    const m = plan.text.match(/\[[\s\S]*\]/);
+    if (m) {
+      const parsed = JSON.parse(m[0]);
+      if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string') && parsed.length) queries = parsed.slice(0, 3);
+    }
+  } catch { /* planning is best-effort; the raw question still works */ }
+  const seen = new Set<string>();
+  const results: SearchResult[] = [];
+  for (const q of queries) {
+    const { results: rs } = await webSearch(q, 5);
+    for (const r of rs) {
+      if (r.url && !seen.has(r.url)) { seen.add(r.url); results.push(r); }
+    }
+  }
+  if (!results.length) return null;
+  const material = results.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}\n${r.snippet}`).join('\n\n');
+  const text = await synthesize(db, job, material, responseLanguage);
+  return { text, sources: results.map((r) => ({ title: r.title, url: r.url })) };
+}
+
 /** Execute a job (fire-and-forget from the route; errors land on the
  *  job row, never as silent failures). */
 export async function runResearchJob(db: Db, jobId: number, responseLanguage = 'auto'): Promise<void> {
@@ -102,36 +133,43 @@ export async function runResearchJob(db: Db, jobId: number, responseLanguage = '
       });
       return;
     }
-    // Plan 3 queries with the model; fall back to the raw question.
-    let queries = [job.question];
-    try {
-      const plan = await engineComplete(db, {
-        systemPrompt: 'Reply with ONLY a JSON array of 3 short web search queries (strings) that together research the user question well.',
-        message: job.question, history: [],
-      });
-      const m = plan.text.match(/\[[\s\S]*\]/);
-      if (m) {
-        const parsed = JSON.parse(m[0]);
-        if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string') && parsed.length) queries = parsed.slice(0, 3);
+    // Tavily SDK integration: when Tavily is the configured
+    // provider, its Deep Research API produces the cited report
+    // directly. If that call fails, we fall back — LABELED in the
+    // report itself — to the search + synthesis pipeline below
+    // (same provider; never a silent swap to another provider).
+    if (tavilyConfigured()) {
+      try {
+        const tr = await tavilyResearch(job.question);
+        recordDirect(db, {
+          userId: job.user_id, taskType: 'research', status: 'ok',
+          provider: 'tavily', model: 'research-mini',
+          promptTokens: null, completionTokens: null,
+          routingReason: 'research:tavily',
+        });
+        finish(db, jobId, {
+          status: 'done', report_text: tr.content,
+          sources_json: JSON.stringify(tr.sources),
+        });
+        return;
+      } catch { /* labeled fallback below */ }
+      const fallbackNote = '_Note: the Tavily Research API was unavailable for this run, so this report was compiled from live Tavily search results instead._\n\n';
+      const report = await synthesizeFromSearch(db, job, responseLanguage);
+      if (report) {
+        finish(db, jobId, { status: 'done', report_text: fallbackNote + report.text, sources_json: JSON.stringify(report.sources) });
+        return;
       }
-    } catch { /* planning is best-effort; the raw question still works */ }
-    const seen = new Set<string>();
-    const results: SearchResult[] = [];
-    for (const q of queries) {
-      const { results: rs } = await webSearch(q, 5);
-      for (const r of rs) {
-        if (r.url && !seen.has(r.url)) { seen.add(r.url); results.push(r); }
-      }
-    }
-    if (!results.length) {
       finish(db, jobId, { status: 'error', error: 'The web search returned no results for this question.' });
       return;
     }
-    const material = results.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}\n${r.snippet}`).join('\n\n');
-    const report = await synthesize(db, job, material, responseLanguage);
+    const report = await synthesizeFromSearch(db, job, responseLanguage);
+    if (!report) {
+      finish(db, jobId, { status: 'error', error: 'The web search returned no results for this question.' });
+      return;
+    }
     finish(db, jobId, {
-      status: 'done', report_text: report,
-      sources_json: JSON.stringify(results.map((r) => ({ title: r.title, url: r.url }))),
+      status: 'done', report_text: report.text,
+      sources_json: JSON.stringify(report.sources),
     });
   } catch (e: any) {
     finish(db, jobId, { status: 'error', error: String(e?.message ?? 'Research failed.').slice(0, 400) });

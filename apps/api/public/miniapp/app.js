@@ -1995,6 +1995,19 @@ async function researchView() {
       <button class="chip" id="rsModeWeb" style="cursor:pointer;${state.researchMode === 'web' ? 'background:var(--accent);color:#fff' : ''}">🌐 ${t('researchWebMode')}</button>
     </div>
     ${state.researchMode === 'web' && !webReady ? `<p class="form-msg err" style="margin:0 2px 10px">${t('researchWebSoon')}</p>` : ''}
+    ${state.researchMode === 'web' ? `
+    <div class="card" style="margin-bottom:12px">
+      <h4 style="margin:0 0 6px">🧰 ${t('webToolsTitle')}</h4>
+      <p class="muted" style="margin:0 0 8px;font-size:12.5px">${t('webToolsHint')}</p>
+      <input id="wtUrl" type="url" placeholder="${t('urlPh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);font-size:14px;outline:none">
+      <div style="display:flex;gap:7px;margin-top:8px;flex-wrap:wrap">
+        <button class="chip" id="wtExtract" style="cursor:pointer">📄 ${t('extractBtn')}</button>
+        <button class="chip" id="wtMap" style="cursor:pointer">🗺️ ${t('mapBtn')}</button>
+        <button class="chip" id="wtCrawl" style="cursor:pointer">🕷️ ${t('crawlBtn')}</button>
+      </div>
+      <p class="form-msg" id="wtMsg"></p>
+      <div id="wtResult" style="font-size:13.5px"></div>
+    </div>` : ''}
     <div class="field"><label>${t('researchQuestion')}</label><input id="rsQuestion" type="text" maxlength="500" placeholder="${t('researchPlaceholder')}"></div>
     <button class="btn" id="rsGo" style="width:100%">${t('researchGo')}</button>
     <p class="form-msg" id="rsMsg"></p>
@@ -2006,6 +2019,28 @@ async function researchView() {
       ${j.status === 'done' && j.report ? `<div style="white-space:pre-wrap">${esc(j.report)}</div>${j.sources && j.sources.length ? `<p class="muted" style="margin:8px 0 0">${t('sourcesLabel')}: ${j.sources.map((x, i) => `[${i + 1}] ${esc(x.title)}`).join(' · ')}</p>` : ''}` : ''}
       ${(j.status === 'queued' || j.status === 'running') ? `<p class="muted" style="margin:0">${t('researchRunning')}</p>` : ''}
     </div>`).join('') : emptyState(t('researchEmptyTitle'), t('researchEmptyText'))}`;
+  const wtRun = async (kind) => {
+    const url = (document.getElementById('wtUrl') || {}).value || '';
+    const msg = document.getElementById('wtMsg');
+    const box = document.getElementById('wtResult');
+    if (!/^https?:\/\//i.test(url.trim())) { if (msg) formMsg(msg, t('urlPh')); return; }
+    if (msg) msg.textContent = '…';
+    const r = await apiSend('/api/web/' + kind, 'POST', kind === 'extract' ? { urls: [url.trim()] } : { url: url.trim() });
+    if (!r.ok) { if (msg) formMsg(msg, (r.data && r.data.error) || t('wentWrong')); return; }
+    if (msg) msg.textContent = '';
+    if (!box) return;
+    if (kind === 'extract') {
+      const p = (r.data.pages || [])[0];
+      box.innerHTML = p ? (window.ONNO_MD ? window.ONNO_MD.render(p.content.slice(0, 12000)).html : esc(p.content.slice(0, 12000))) : esc(t('wentWrong'));
+    } else if (kind === 'map') {
+      box.innerHTML = (r.data.urls || []).map((u) => `<p style="margin:0 0 4px"><a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a></p>`).join('') || esc(t('wentWrong'));
+    } else {
+      box.innerHTML = (r.data.pages || []).map((p) => `<h4 style="margin:10px 0 4px">${esc(p.url)}</h4>` + (window.ONNO_MD ? window.ONNO_MD.render(p.content.slice(0, 4000)).html : esc(p.content.slice(0, 4000)))).join('') || esc(t('wentWrong'));
+    }
+  };
+  const wx = document.getElementById('wtExtract'); if (wx) wx.onclick = () => wtRun('extract');
+  const wm = document.getElementById('wtMap'); if (wm) wm.onclick = () => wtRun('map');
+  const wc = document.getElementById('wtCrawl'); if (wc) wc.onclick = () => wtRun('crawl');
   document.getElementById('rsModeKb').onclick = () => { state.researchMode = 'kb'; researchView(); };
   document.getElementById('rsModeWeb').onclick = () => { state.researchMode = 'web'; researchView(); };
   document.getElementById('rsGo').onclick = async () => {

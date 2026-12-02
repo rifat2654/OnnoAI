@@ -46,6 +46,7 @@ import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
 import { searchStatus, webSearch, initSearchQuota } from './search.js';
+import { tavilyExtract, tavilyMap, tavilyCrawl } from './tavily.js';
 import { createResearchJob, getResearchJob, listResearchJobs, runResearchJob } from './research.js';
 import { createProject, listProjects, getProject, deleteProject, listCodeFiles, upsertCodeFile, deleteCodeFile, staticCheck, projectContext, parseAssistReply, ASSIST_SYSTEM_PROMPT } from './code.js';
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
@@ -2460,6 +2461,44 @@ export function createApp(db: Db) {
       }
       return res.status(502).json({ error: 'The search provider could not answer just now.' });
     }
+  });
+
+  /* Tavily SDK capabilities (Extract / Map / Crawl) — same auth,
+   *  rate limits and free-tier quota guard as search. Errors use the
+   *  normalized Tavily vocabulary; nothing is faked when Tavily is
+   *  unconfigured, out of credits, or the key is rejected. */
+  const tavilyErr = (res: express.Response, e: any) => {
+    const code = String(e?.code ?? 'TAVILY_ERROR');
+    if (code === 'SEARCH_NOT_CONFIGURED') return res.status(501).json({ error: 'Tavily is not configured on the server yet.', code });
+    if (code === 'SEARCH_FREE_QUOTA_EXHAUSTED' || code === 'TAVILY_CREDITS_EXHAUSTED') return res.status(429).json({ error: String(e?.message ?? 'Free quota exhausted.'), code });
+    if (code === 'INVALID_URL') return res.status(400).json({ error: String(e?.message ?? 'Invalid URL.'), code });
+    if (code === 'TAVILY_KEY_INVALID') return res.status(502).json({ error: String(e?.message ?? 'Tavily key rejected.'), code });
+    if (code === 'TAVILY_TIMEOUT') return res.status(504).json({ error: String(e?.message ?? 'Tavily timed out.'), code });
+    return res.status(502).json({ error: String(e?.message ?? 'Tavily could not complete the request.'), code });
+  };
+  app.post('/api/web/extract', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    const urls = Array.isArray(req.body?.urls) ? req.body.urls.map((x: unknown) => String(x)) : [];
+    try { return res.json(await tavilyExtract(urls)); } catch (e: any) { return tavilyErr(res, e); }
+  });
+  app.post('/api/web/map', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    try { return res.json(await tavilyMap(String(req.body?.url ?? ''))); } catch (e: any) { return tavilyErr(res, e); }
+  });
+  app.post('/api/web/crawl', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!chatRateOk(req, res, u.id)) return;
+    try {
+      return res.json(await tavilyCrawl(String(req.body?.url ?? ''), {
+        limit: Number.isFinite(Number(req.body?.limit)) ? Number(req.body.limit) : undefined,
+        instructions: typeof req.body?.instructions === 'string' ? req.body.instructions : undefined,
+      }));
+    } catch (e: any) { return tavilyErr(res, e); }
   });
 
   const publicJob = (j: ReturnType<typeof getResearchJob>) => j && ({

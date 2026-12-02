@@ -14,6 +14,7 @@
 import type { Db } from './db.js';
 import { retrieveKb } from './kb.js';
 import { webSearch } from './search.js';
+import { tavilyExtract } from './tavily.js';
 import { staticCheck } from './code.js';
 
 export interface ToolDef { id: string; name: string; description: string; argsHint: string }
@@ -22,6 +23,7 @@ export const TOOL_CATALOG: ToolDef[] = [
   { id: 'current_time', name: 'Current time', description: 'The current date and time (Dhaka + UTC).', argsHint: '{}' },
   { id: 'kb_search', name: 'Knowledge Base search', description: "Search the chatting user's own Knowledge Base documents.", argsHint: '{"query": "refund policy"}' },
   { id: 'web_search', name: 'Web search', description: 'Search the live web (only works when a search provider is configured on the server).', argsHint: '{"query": "Dhaka metro rail new schedule"}' },
+  { id: 'extract_url', name: 'Extract URL content', description: 'Extract the clean readable content of one web page via Tavily (only works when Tavily is configured on the server).', argsHint: '{"url": "https://example.com/article"}' },
   { id: 'code_check', name: 'Code check', description: 'Static syntax check for JavaScript / TypeScript / JSON / HTML snippets.', argsHint: '{"path": "main.js", "content": "...code..."}' },
 ];
 export const TOOL_IDS = new Set(TOOL_CATALOG.map((t) => t.id));
@@ -125,6 +127,18 @@ export async function runTool(db: Db, toolId: string, args: Record<string, unkno
         } catch (e: any) {
           if (e?.code === 'SEARCH_NOT_CONFIGURED') {
             return { ok: false, text: 'Web search is NOT available on this server (no search provider is configured). Tell the user you cannot check the live web right now.' };
+          }
+          throw e;
+        }
+      }
+      case 'extract_url': {
+        try {
+          const { pages, failed } = await tavilyExtract([String(args.url ?? '')]);
+          if (!pages.length) return { ok: false, text: `Tavily could not extract content from that URL${failed.length ? ` (${failed.join(', ')})` : ''}.` };
+          return { ok: true, text: pages.map((p) => `${p.url}\n${p.content.slice(0, 6000)}`).join('\n\n') };
+        } catch (e: any) {
+          if (e?.code === 'SEARCH_NOT_CONFIGURED') {
+            return { ok: false, text: 'URL extraction is NOT available on this server (Tavily is not configured). Tell the user you cannot fetch page content right now.' };
           }
           throw e;
         }

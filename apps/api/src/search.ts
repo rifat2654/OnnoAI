@@ -10,6 +10,7 @@
  */
 
 import { getConfigValue, setConfigValue, type Db } from './db.js';
+import { tavilySearchRaw, initTavilyQuotaHooks } from './tavily.js';
 
 export interface SearchResult { title: string; url: string; snippet: string }
 export interface SearchProvider {
@@ -24,16 +25,10 @@ function keyOf(envKey: string): string {
 
 const tavily: SearchProvider = {
   id: 'tavily', envKey: 'TAVILY_API_KEY',
+  // Official @tavily/core SDK (integration 2026-12-02); the wrapper
+  // in tavily.ts normalizes results + errors.
   async search(query, limit) {
-    const res = await fetch('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: keyOf(this.envKey), query, max_results: limit, search_depth: 'basic' }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!res.ok) throw new Error(`Tavily error ${res.status}`);
-    const data = (await res.json()) as any;
-    return (data.results ?? []).map((r: any) => ({ title: String(r.title ?? ''), url: String(r.url ?? ''), snippet: String(r.content ?? '').slice(0, 600) }));
+    return tavilySearchRaw(query, limit);
   },
 };
 
@@ -86,7 +81,7 @@ export function searchStatus(): { configured: boolean; provider: string | null; 
 /* ---- Stage 9D: free-tier quota guard (owner rule: when the free
  * quota ends, calls STOP — there is no paid fallback anywhere). ---- */
 let quotaDb: Db | null = null;
-export function initSearchQuota(db: Db): void { quotaDb = db; }
+export function initSearchQuota(db: Db): void { quotaDb = db; initTavilyQuotaHooks(guardSearchQuota, recordSearchUse); }
 
 export function searchMonthlyCap(): number {
   const n = parseInt(process.env.SEARCH_FREE_MONTHLY_CAP || '900', 10);
@@ -111,6 +106,31 @@ export function searchVerified(): boolean {
   return !!quotaDb && getConfigValue(quotaDb, 'search_verified') === '1';
 }
 
+/** Shared free-tier quota guard (Stage 9D rule, extended to every
+ *  Tavily capability in the SDK integration): throws BEFORE the call
+ *  when the monthly free allowance is used up. There is NO paid
+ *  fallback anywhere in this codebase. `units` lets heavier calls
+ *  (research) count more against the same cap. */
+export function guardSearchQuota(providerId: string, units = 1): void {
+  if (!quotaDb) return;
+  const used = parseInt(getConfigValue(quotaDb, quotaKey(providerId)) || '0', 10) || 0;
+  if (used + units > searchMonthlyCap()) {
+    const err = new Error('The free monthly web-search limit is reached. It resets next month — no paid search is used instead.');
+    (err as any).code = 'SEARCH_FREE_QUOTA_EXHAUSTED';
+    throw err;
+  }
+}
+
+/** Record successful use against the same monthly counter and mark
+ *  the integration verified (a real call succeeded end-to-end). */
+export function recordSearchUse(providerId: string, units = 1): void {
+  if (!quotaDb) return;
+  const key = quotaKey(providerId);
+  const used = parseInt(getConfigValue(quotaDb, key) || '0', 10) || 0;
+  setConfigValue(quotaDb, key, String(used + units));
+  if (getConfigValue(quotaDb, 'search_verified') !== '1') setConfigValue(quotaDb, 'search_verified', '1');
+}
+
 export async function webSearch(query: string, limit = 6): Promise<{ provider: string; results: SearchResult[] }> {
   const provider = activeSearchProvider();
   if (!provider) {
@@ -118,20 +138,8 @@ export async function webSearch(query: string, limit = 6): Promise<{ provider: s
     (err as any).code = 'SEARCH_NOT_CONFIGURED';
     throw err;
   }
-  if (quotaDb) {
-    const used = parseInt(getConfigValue(quotaDb, quotaKey(provider.id)) || '0', 10) || 0;
-    if (used >= searchMonthlyCap()) {
-      const err = new Error('The free monthly web-search limit is reached. It resets next month — no paid search is used instead.');
-      (err as any).code = 'SEARCH_FREE_QUOTA_EXHAUSTED';
-      throw err;
-    }
-  }
+  guardSearchQuota(provider.id, 1);
   const results = await provider.search(query, limit);
-  if (quotaDb) {
-    const key = quotaKey(provider.id);
-    const used = parseInt(getConfigValue(quotaDb, key) || '0', 10) || 0;
-    setConfigValue(quotaDb, key, String(used + 1));
-    if (getConfigValue(quotaDb, 'search_verified') !== '1') setConfigValue(quotaDb, 'search_verified', '1');
-  }
+  recordSearchUse(provider.id, 1);
   return { provider: provider.id, results };
 }
