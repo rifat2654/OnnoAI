@@ -44,6 +44,16 @@ export interface ChatRequest {
   message: string;
   model?: string | null;
   attachments?: ChatAttachment[];
+  /** Advanced Workspace §8 generation controls (optional). */
+  temperature?: number;
+  maxOutputTokens?: number;
+}
+
+function generationConfigFor(req: ChatRequest): Record<string, number> | undefined {
+  const cfg: Record<string, number> = {};
+  if (typeof req.temperature === 'number') cfg.temperature = req.temperature;
+  if (typeof req.maxOutputTokens === 'number') cfg.maxOutputTokens = req.maxOutputTokens;
+  return Object.keys(cfg).length ? cfg : undefined;
 }
 /** Gemini v1beta user-turn parts: the text plus any inline attachments. */
 export function userParts(req: ChatRequest): Array<Record<string, unknown>> {
@@ -259,6 +269,7 @@ async function geminiOnce(apiKey: string, model: string, req: ChatRequest): Prom
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...(req.systemPrompt ? { systemInstruction: { parts: [{ text: req.systemPrompt }] } } : {}),
+        ...(generationConfigFor(req) ? { generationConfig: generationConfigFor(req) } : {}),
         contents,
       }),
       signal: AbortSignal.timeout(timeoutMs()),
@@ -430,6 +441,7 @@ async function geminiStreamOnce(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...(req.systemPrompt ? { systemInstruction: { parts: [{ text: req.systemPrompt }] } } : {}),
+        ...(generationConfigFor(req) ? { generationConfig: generationConfigFor(req) } : {}),
         contents,
       }),
       signal: AbortSignal.any(signals),

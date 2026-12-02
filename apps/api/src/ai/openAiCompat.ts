@@ -61,7 +61,7 @@ export function createOpenAiCompatAdapter(spec: OpenAiCompatSpec): ProviderAdapt
         resp = await fetch(`${spec.baseUrl}/chat/completions`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${k}` },
-          body: JSON.stringify({ model, messages: messages(req) }),
+          body: JSON.stringify({ model, messages: messages(req), ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}), ...(typeof req.maxOutputTokens === 'number' ? { max_tokens: req.maxOutputTokens } : {}) }),
         });
       } catch (e) {
         throw new AiError('network_or_unknown', spec.id, e instanceof Error ? e.message : String(e),
@@ -90,7 +90,7 @@ export function createOpenAiCompatAdapter(spec: OpenAiCompatSpec): ProviderAdapt
         resp = await fetch(`${spec.baseUrl}/chat/completions`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${k}` },
-          body: JSON.stringify({ model, messages: messages(req), stream: true, stream_options: { include_usage: true } }),
+          body: JSON.stringify({ model, messages: messages(req), stream: true, stream_options: { include_usage: true }, ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}), ...(typeof req.maxOutputTokens === 'number' ? { max_tokens: req.maxOutputTokens } : {}) }),
           signal: cb.signal,
         });
       } catch (e) {

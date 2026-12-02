@@ -16,7 +16,8 @@ import {
   createUserAgent, countAgentsByOwner, setAgentPublication, listPendingSubmissions, MAX_USER_AGENTS, type AgentInput, type User, countUserActivity, settingsAreDefault,
   addAgentMessage, listAgentMessages, countAgentMessages, clearAgentMessages,
   createConversation, getConversation, listConversations, ensureActiveConversation, listConversationMessages, deleteConversation,
-  renameConversation, setConversationPinned,
+  renameConversation, setConversationPinned, setConversationArchived, setConversationSettings,
+  deleteMessagesFrom, listUserPrompts, createUserPrompt, deleteUserPrompt,
   setAiModelEnabled, setAiDefaultModel,
   getSystemAgent, isSystemAgent, setConversationModel,
   setProviderVerified, setProviderError, writeAudit, listAudit,
@@ -1659,6 +1660,10 @@ export function createApp(db: Db) {
     model: c.model ?? null,
     title: c.title ?? null,
     pinned: !!c.pinned,
+    archived: !!c.archived,
+    temperature: c.temperature ?? null,
+    maxTokens: c.max_tokens ?? null,
+    systemInstruction: c.system_instruction ?? null,
   });
 
   app.get('/api/chat/conversations', (req, res) => {
@@ -3741,6 +3746,71 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
     return res.json({ conversation: chatConvShape(updated, -1) });
   });
 
+  /* Advanced Workspace: archive/unarchive. */
+  app.put('/api/chat/conversations/:cid/archive', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const agent = getSystemAgent(db);
+    const updated = setConversationArchived(db, u.id, agent.id, Number(req.params.cid), !!req.body?.archived);
+    if (!updated) return res.status(404).json({ error: 'Conversation not found' });
+    return res.json({ conversation: chatConvShape(updated, -1) });
+  });
+
+  /* Advanced Workspace §8: per-conversation generation settings.
+   * temperature 0..1, maxTokens 256..8192, systemInstruction ≤2000
+   * chars; null/absent clears to provider defaults. */
+  app.put('/api/chat/conversations/:cid/settings', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const agent = getSystemAgent(db);
+    const cid = Number(req.params.cid);
+    if (!getConversation(db, u.id, agent.id, cid)) return res.status(404).json({ error: 'Conversation not found' });
+    const b = req.body ?? {};
+    const temperature = b.temperature == null ? null : Number(b.temperature);
+    if (temperature !== null && (!Number.isFinite(temperature) || temperature < 0 || temperature > 1)) {
+      return res.status(400).json({ error: 'temperature must be between 0 and 1.' });
+    }
+    const maxTokens = b.maxTokens == null ? null : Math.trunc(Number(b.maxTokens));
+    if (maxTokens !== null && (!Number.isFinite(maxTokens) || maxTokens < 256 || maxTokens > 8192)) {
+      return res.status(400).json({ error: 'maxTokens must be between 256 and 8192.' });
+    }
+    const systemInstruction = typeof b.systemInstruction === 'string' && b.systemInstruction.trim()
+      ? b.systemInstruction.trim().slice(0, 2000) : null;
+    const updated = setConversationSettings(db, u.id, agent.id, cid, { temperature, maxTokens, systemInstruction });
+    return res.json({ conversation: chatConvShape(updated!, -1) });
+  });
+
+  /* Advanced Workspace §5: Edit & retry — delete a message and
+   * everything after it in the user's own conversation. */
+  app.delete('/api/chat/conversations/:cid/messages-from/:mid', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const removed = deleteMessagesFrom(db, u.id, Number(req.params.cid), Number(req.params.mid));
+    if (!removed) return res.status(404).json({ error: 'Message not found' });
+    return res.json({ removed });
+  });
+
+  /* Saved prompts (Advanced Workspace §7). */
+  app.get('/api/me/prompts', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json({ prompts: listUserPrompts(db, u.id) });
+  });
+  app.post('/api/me/prompts', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 80) : '';
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 4000) : '';
+    if (!title || !text) return res.status(400).json({ error: 'A title and the prompt text are required.' });
+    return res.status(201).json({ prompt: createUserPrompt(db, u.id, title, text) });
+  });
+  app.delete('/api/me/prompts/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    if (!deleteUserPrompt(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Prompt not found' });
+    return res.json({ ok: true });
+  });
+
   app.put('/api/chat/conversations/:cid/model', async (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
@@ -3765,10 +3835,33 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
     req: express.Request, res: express.Response,
     u: NonNullable<ReturnType<typeof anyUser>>, conversationId: number,
     message: string, clientMessageId: string, wantsStream: boolean,
-    fileId?: number | null,
+    fileId?: number | null, webSearchWanted?: boolean,
   ): Promise<void> {
     const agent = getSystemAgent(db);
     if (!chatRateOk(req, res, u.id)) return;
+    // Advanced Workspace: Web Search toggle. Checked BEFORE admission
+    // so a doomed request never consumes quota; failures are loud —
+    // the answer is never silently generated from memory instead.
+    let webResults: Array<{ title: string; url: string; snippet: string }> | null = null;
+    if (webSearchWanted) {
+      const st = searchStatus();
+      if (!st.configured) {
+        res.status(503).json({ error: 'Web Search is not configured yet. The owner can enable it with a free Tavily API key.', code: 'WEB_SEARCH_NOT_CONFIGURED' });
+        return;
+      }
+      try {
+        const out = await webSearch(message, 5);
+        webResults = out.results.map((r) => ({ title: r.title, url: r.url, snippet: r.snippet }));
+      } catch (e) {
+        const code = (e as { code?: string })?.code;
+        if (code === 'SEARCH_FREE_QUOTA_EXHAUSTED') {
+          res.status(429).json({ error: 'The free monthly web-search quota is used up. It resets next month; no paid search is used instead.', code });
+          return;
+        }
+        res.status(502).json({ error: 'Web Search failed just now. Please try again.', code: 'WEB_SEARCH_FAILED' });
+        return;
+      }
+    }
     if (!engineConfigured()) {
       res.status(503).json({ error: 'AI is not connected yet', code: 'AI_NOT_CONNECTED' });
       return;
@@ -3829,8 +3922,22 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
     });
     // Phase 4: the user's memories + Knowledge Base ride in the prompt.
     const aug = augmentChatPrompt(u.id, baseCtx.systemPrompt, message);
-    const ctx = { ...baseCtx, systemPrompt: aug.systemPrompt };
-    const sources = aug.kbHits.map((h) => ({ title: h.title, fileId: h.fileId, chunkIndex: h.chunkIndex }));
+    let systemPrompt = aug.systemPrompt;
+    if (convRow?.system_instruction) {
+      systemPrompt += `\n\nUser instructions for this conversation (follow them unless they conflict with safety rules): ${convRow.system_instruction}`;
+    }
+    const sources: Array<{ title: string; fileId?: number; chunkIndex?: number; url?: string }> =
+      aug.kbHits.map((h) => ({ title: h.title, fileId: h.fileId, chunkIndex: h.chunkIndex }));
+    if (webResults && webResults.length) {
+      systemPrompt += '\n\nWeb search results for the user\'s question (use them where relevant and cite sources by number like [1]):\n' +
+        webResults.map((r, i) => `[${i + 1}] ${r.title} — ${r.url}\n${r.snippet}`).join('\n\n');
+      for (const r of webResults) sources.push({ title: r.title, url: r.url });
+    }
+    const ctx = { ...baseCtx, systemPrompt };
+    const genControls = {
+      temperature: typeof convRow?.temperature === 'number' ? convRow.temperature : undefined,
+      maxOutputTokens: typeof convRow?.max_tokens === 'number' ? convRow.max_tokens : undefined,
+    };
     const chosenModel = route.model;
     // Phase 3: an attached file changes what the MODEL sees (image bytes
     // or document text), never what the user typed — the stored user
@@ -3864,7 +3971,7 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
       try {
         const result = await engineStream(db, {
           systemPrompt: ctx.systemPrompt, history: ctx.history, message: modelMessage, attachments,
-          agentModel: chosenModel,
+          agentModel: chosenModel, ...genControls,
           onDelta: (d) => sendEvent('delta', { text: d }),
           signal: ac.signal,
         });
@@ -3899,7 +4006,7 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
     // admission, accounting and persistence — only the delivery differs.
     try {
       const result = await engineComplete(db, {
-        systemPrompt: ctx.systemPrompt, history: ctx.history, message: modelMessage, attachments, agentModel: chosenModel,
+        systemPrompt: ctx.systemPrompt, history: ctx.history, message: modelMessage, attachments, agentModel: chosenModel, ...genControls,
       });
       const fin = finalize(db, requestId, 'ok', {
         provider: result.provider, model: result.model,
@@ -3936,7 +4043,7 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
     }
     const wantsStream = req.body?.stream === true || String(req.headers.accept || '').includes('text/event-stream');
     const fileId = Number.isInteger(req.body?.fileId) ? Number(req.body.fileId) : null;
-    await generalChatSend(req, res, u, c.id, message, clientMessageId, wantsStream, fileId);
+    await generalChatSend(req, res, u, c.id, message, clientMessageId, wantsStream, fileId, req.body?.webSearch === true);
   });
 
   /* ---------- Onno Agents: owner management ---------- */

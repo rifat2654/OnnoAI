@@ -345,3 +345,36 @@ body.scrolling .topbar::before,body.scrolling .topbar .particles::before,body.sc
   .drawer{width:340px}
   .tool-grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
 }
+
+/* Markdown rendering inside assistant bubbles (md.js) */
+.bubble:has(.md-p,.md-code,.md-t,.md-ul,.md-ol,.md-h){white-space:normal}
+.msg-sources{font-size:11.5px;opacity:.85;margin:0 0 6px;border-bottom:1px solid var(--border);padding-bottom:5px}
+.msg-sources a{color:var(--accent)}
+.md-p{margin:0 0 8px}.md-p:last-child{margin-bottom:0}
+.md-h{margin:10px 0 6px;line-height:1.3}
+h3.md-h{font-size:16px}h4.md-h{font-size:15px}h5.md-h,h6.md-h,h7.md-h,h8.md-h{font-size:14px}
+.md-ul,.md-ol{margin:0 0 8px;padding-left:20px}
+.md-ul li,.md-ol li{margin:2px 0}
+.md-q{margin:0 0 8px;padding:6px 10px;border-left:3px solid var(--accent);background:var(--surface2);border-radius:0 8px 8px 0}
+.md-hr{border:none;border-top:1px solid var(--border);margin:10px 0}
+.md-ic{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:1px 5px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+.md-img{max-width:100%;border-radius:10px;display:block;margin:6px 0}
+.md-tw{overflow-x:auto;margin:0 0 8px}
+.md-t{border-collapse:collapse;font-size:13px;min-width:100%}
+.md-t th,.md-t td{border:1px solid var(--border);padding:5px 8px;text-align:left;white-space:nowrap}
+.md-t th{background:var(--surface2)}
+.md-code{margin:0 0 8px;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:#0b1220}
+.md-code-head{display:flex;justify-content:space-between;align-items:center;padding:5px 10px;background:rgba(255,255,255,.06);color:#cbd5e1;font-size:11.5px}
+.md-code-btns button{background:none;border:1px solid rgba(255,255,255,.25);color:#e2e8f0;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;margin-left:6px}
+.md-code pre{margin:0;padding:10px 12px;overflow-x:auto}
+.md-code code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55;color:#e2e8f0;white-space:pre}
+.tk-k{color:#7dd3fc}.tk-s{color:#86efac}.tk-n{color:#fca5a5}.tk-c{color:#94a3b8;font-style:italic}
+
+/* Desktop three-panel chat layout (collapsible right panel) */
+.chat-layout{display:block}
+.chat-side{display:none}
+@media (min-width:1100px){
+  .chat-layout{display:flex;gap:14px;align-items:flex-start}
+  .chat-layout .chat-wrap{flex:1;min-width:0}
+  .chat-side{display:block;width:290px;flex:none;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:12px;position:sticky;top:8px;max-height:calc(100dvh - 120px);overflow-y:auto}
+}

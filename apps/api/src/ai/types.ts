@@ -31,6 +31,12 @@ export interface AiRequest {
   model?: string | null;
   /** Phase 3: image (vision) / audio (transcription) attachments. */
   attachments?: ChatAttachment[];
+  /** Advanced Workspace §8: optional generation controls. Adapters
+   *  pass them through only when set (undefined = provider default).
+   *  A control is never shown in the UI as working unless the whole
+   *  chain (settings -> engine -> adapter) carries it, as here. */
+  temperature?: number;
+  maxOutputTokens?: number;
 }
 
 export interface AiResult {

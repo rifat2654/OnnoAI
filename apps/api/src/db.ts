@@ -702,6 +702,30 @@ export function migrate(db: Db): void {
   if (!ccols.some((c) => c.name === 'pinned')) {
     db.exec('ALTER TABLE agent_conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0');
   }
+  // Advanced Workspace upgrade (2026-12-02): archive flag + per-
+  // conversation generation settings (all additive, nullable = unset).
+  if (!ccols.some((c) => c.name === 'archived')) {
+    db.exec('ALTER TABLE agent_conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!ccols.some((c) => c.name === 'temperature')) {
+    db.exec('ALTER TABLE agent_conversations ADD COLUMN temperature REAL');
+  }
+  if (!ccols.some((c) => c.name === 'max_tokens')) {
+    db.exec('ALTER TABLE agent_conversations ADD COLUMN max_tokens INTEGER');
+  }
+  if (!ccols.some((c) => c.name === 'system_instruction')) {
+    db.exec('ALTER TABLE agent_conversations ADD COLUMN system_instruction TEXT');
+  }
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS user_prompts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_user_prompts_user ON user_prompts(user_id, id);
+  `);
   // user_settings.response_language: independent AI response language
   // ('auto' = mirror the user's message language; 'bn' / 'en' force one).
   const scols = db.prepare('PRAGMA table_info(user_settings)').all() as unknown as Array<{ name: string }>;
@@ -1400,6 +1424,8 @@ export function clearAgentMessages(db: Db, userId: number, agentId: number): voi
 export interface AgentConversation {
   id: number; user_id: number; agent_id: number; created_at: string; updated_at: string;
   model?: string | null; title?: string | null; pinned?: number;
+  archived?: number; temperature?: number | null; max_tokens?: number | null;
+  system_instruction?: string | null;
   message_count?: number; preview?: string | null;
 }
 /** The user's per-conversation model choice (Phase 1 model picker). */
@@ -1419,6 +1445,55 @@ export function setConversationPinned(db: Db, userId: number, agentId: number, c
   db.prepare('UPDATE agent_conversations SET pinned = ? WHERE id = ? AND user_id = ? AND agent_id = ?')
     .run(pinned ? 1 : 0, conversationId, userId, agentId);
   return getConversation(db, userId, agentId, conversationId);
+}
+/** Advanced Workspace: archive/unarchive a conversation. */
+export function setConversationArchived(db: Db, userId: number, agentId: number, conversationId: number, archived: boolean): AgentConversation | null {
+  db.prepare('UPDATE agent_conversations SET archived = ? WHERE id = ? AND user_id = ? AND agent_id = ?')
+    .run(archived ? 1 : 0, conversationId, userId, agentId);
+  return getConversation(db, userId, agentId, conversationId);
+}
+/** Advanced Workspace: per-conversation generation settings.
+ *  null clears a setting back to the provider default. */
+export function setConversationSettings(
+  db: Db, userId: number, agentId: number, conversationId: number,
+  s: { temperature: number | null; maxTokens: number | null; systemInstruction: string | null },
+): AgentConversation | null {
+  db.prepare('UPDATE agent_conversations SET temperature = ?, max_tokens = ?, system_instruction = ? WHERE id = ? AND user_id = ? AND agent_id = ?')
+    .run(s.temperature, s.maxTokens, s.systemInstruction, conversationId, userId, agentId);
+  return getConversation(db, userId, agentId, conversationId);
+}
+/** Edit & retry: delete a message and everything after it in the
+ *  owner's own conversation (summaries covering deleted ranges go
+ *  too, so context never describes deleted text). Returns the
+ *  number of chat messages removed. */
+export function deleteMessagesFrom(db: Db, userId: number, conversationId: number, messageId: number): number {
+  const conv = db.prepare('SELECT id FROM agent_conversations WHERE id = ? AND user_id = ?').get(conversationId, userId);
+  if (!conv) return 0;
+  const target = db.prepare('SELECT id FROM agent_messages WHERE id = ? AND conversation_id = ? AND user_id = ?')
+    .get(messageId, conversationId, userId);
+  if (!target) return 0;
+  const before = (db.prepare("SELECT COUNT(*) AS c FROM agent_messages WHERE conversation_id = ? AND kind = 'chat' AND id >= ?")
+    .get(conversationId, messageId) as unknown as { c: number }).c;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare("DELETE FROM agent_messages WHERE conversation_id = ? AND kind = 'summary' AND covers_until >= ?").run(conversationId, messageId);
+    db.prepare('DELETE FROM agent_messages WHERE conversation_id = ? AND id >= ?').run(conversationId, messageId);
+    db.exec('COMMIT');
+  } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw e; }
+  return before;
+}
+/* Saved prompts (Advanced Workspace §7). */
+export interface UserPrompt { id: number; title: string; text: string; created_at: string }
+export function listUserPrompts(db: Db, userId: number): UserPrompt[] {
+  return db.prepare('SELECT id, title, text, created_at FROM user_prompts WHERE user_id = ? ORDER BY id DESC LIMIT 100')
+    .all(userId) as unknown as UserPrompt[];
+}
+export function createUserPrompt(db: Db, userId: number, title: string, text: string): UserPrompt {
+  const r = db.prepare('INSERT INTO user_prompts (user_id, title, text) VALUES (?, ?, ?)').run(userId, title, text);
+  return db.prepare('SELECT id, title, text, created_at FROM user_prompts WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as UserPrompt;
+}
+export function deleteUserPrompt(db: Db, userId: number, id: number): boolean {
+  return db.prepare('DELETE FROM user_prompts WHERE id = ? AND user_id = ?').run(id, userId).changes > 0;
 }
 export function createConversation(db: Db, userId: number, agentId: number): AgentConversation {
   const r = db.prepare('INSERT INTO agent_conversations (user_id, agent_id) VALUES (?, ?)').run(userId, agentId);

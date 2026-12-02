@@ -42,7 +42,8 @@ export const anthropicAdapter: ProviderAdapter = {
         },
         body: JSON.stringify({
           model,
-          max_tokens: 4096,
+          max_tokens: typeof req.maxOutputTokens === 'number' ? req.maxOutputTokens : 4096,
+          ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}),
           ...(req.systemPrompt ? { system: req.systemPrompt } : {}),
           messages: [
             ...req.history.map((m) => ({ role: m.role, content: m.content })),

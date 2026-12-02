@@ -628,6 +628,114 @@ async function openAgentCheckout(planId) {
   };
 }
 
+/** Saved prompts sheet: insert a saved prompt into the composer, or
+ *  save the current composer text under a title. */
+async function openPromptsSheet() {
+  document.getElementById('sheetTitle').textContent = '📌 ' + t('savedPrompts');
+  document.getElementById('sheetClose').textContent = t('cancelBtn');
+  const body = document.getElementById('sheetBody');
+  body.innerHTML = `<div class="skel" style="height:64px"></div>`;
+  sheetOverlay.hidden = false;
+  const r = await apiGet('/api/me/prompts');
+  const prompts = (r.ok && r.data.prompts) || [];
+  const current = (document.getElementById('chatInput') || {}).value || '';
+  body.innerHTML = `
+    ${prompts.length ? prompts.map((p) => `
+      <div class="conv-row" style="cursor:default">
+        <span class="grow"><h4>${esc(p.title)}</h4><p>${esc(p.text.slice(0, 90))}</p></span>
+        <button class="chip" data-pinsert="${p.id}" style="cursor:pointer">${t('insertBtn')}</button>
+        <button class="chip" data-pdel="${p.id}" style="cursor:pointer">🗑</button>
+      </div>`).join('') : `<p style="color:var(--muted);font-size:13px">${t('noSavedPrompts')}</p>`}
+    <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
+      <input id="promptTitle" placeholder="${t('promptTitlePh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);font-size:14px;outline:none;margin-bottom:8px">
+      <textarea id="promptText" rows="3" placeholder="${t('promptTextPh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);font-size:14px;outline:none">${esc(current)}</textarea>
+      <button class="btn" id="promptSave" style="width:100%;margin-top:8px">${t('saveBtn')}</button>
+      <p class="form-msg" id="promptMsg"></p>
+    </div>`;
+  body.querySelectorAll('[data-pinsert]').forEach((b) => b.addEventListener('click', () => {
+    const p = prompts.find((x) => x.id === Number(b.getAttribute('data-pinsert')));
+    closeSheet();
+    const inp = document.getElementById('chatInput');
+    if (inp && p) { inp.value = p.text; inp.focus(); }
+  }));
+  body.querySelectorAll('[data-pdel]').forEach((b) => b.addEventListener('click', async () => {
+    await apiSend(`/api/me/prompts/${b.getAttribute('data-pdel')}`, 'DELETE');
+    openPromptsSheet();
+  }));
+  const save = document.getElementById('promptSave');
+  if (save) save.onclick = async () => {
+    const title = document.getElementById('promptTitle').value.trim();
+    const text = document.getElementById('promptText').value.trim();
+    const msg = document.getElementById('promptMsg');
+    if (!title || !text) { if (msg) formMsg(msg, t('promptTitlePh')); return; }
+    const res = await apiSend('/api/me/prompts', 'POST', { title, text });
+    if (res.ok) openPromptsSheet();
+    else if (msg) formMsg(msg, t('wentWrong'));
+  };
+}
+
+/** Conversation settings sheet (§8): temperature, max output tokens,
+ *  per-conversation system instruction + today's usage. Every control
+ *  here is wired through the engine to the provider — nothing fake. */
+async function openChatSettings() {
+  document.getElementById('sheetTitle').textContent = '⚙️ ' + t('chatSettings');
+  document.getElementById('sheetClose').textContent = t('cancelBtn');
+  const body = document.getElementById('sheetBody');
+  body.innerHTML = `<div class="skel" style="height:64px"></div>`;
+  sheetOverlay.hidden = false;
+  const cid = state.chatConversationId;
+  const r = await apiGet('/api/chat/conversations');
+  const conv = ((r.ok && r.data.conversations) || []).find((c) => c.id === cid) || {};
+  const usage = await apiGet('/api/me/usage').catch(() => null);
+  const q = usage && usage.ok && usage.data.usage ? usage.data.usage.quota : null;
+  body.innerHTML = `
+    <label style="display:block;font-size:13px;margin-bottom:4px">${t('tempLbl')} — <b id="tempVal">${conv.temperature == null ? t('autoWord') : conv.temperature}</b></label>
+    <input type="range" id="setTemp" min="0" max="1" step="0.1" value="${conv.temperature == null ? 0.7 : conv.temperature}" style="width:100%">
+    <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin:6px 0 12px"><input type="checkbox" id="setTempAuto" ${conv.temperature == null ? 'checked' : ''} style="width:auto"> ${t('useDefault')}</label>
+    <label style="display:block;font-size:13px;margin-bottom:4px">${t('maxTokLbl')}</label>
+    <select id="setMaxTok" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);margin-bottom:12px">
+      <option value="">${t('useDefault')}</option>
+      ${[512, 1024, 2048, 4096, 8192].map((n) => `<option value="${n}" ${conv.maxTokens === n ? 'selected' : ''}>${n}</option>`).join('')}
+    </select>
+    <label style="display:block;font-size:13px;margin-bottom:4px">${t('sysInstrLbl')}</label>
+    <textarea id="setSysInstr" rows="3" placeholder="${t('sysInstrPh')}" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);font-size:14px;outline:none">${esc(conv.systemInstruction || '')}</textarea>
+    ${q ? `<p style="color:var(--muted);font-size:12.5px;margin:10px 0 0">${t('usageToday')}: ${q.used} / ${q.cap}</p>` : ''}
+    <button class="btn" id="setSave" style="width:100%;margin-top:12px">${t('saveBtn')}</button>
+    <p class="form-msg" id="setMsg"></p>`;
+  const temp = document.getElementById('setTemp');
+  const tempVal = document.getElementById('tempVal');
+  const tempAuto = document.getElementById('setTempAuto');
+  if (temp) temp.addEventListener('input', () => { if (tempVal) tempVal.textContent = temp.value; if (tempAuto) tempAuto.checked = false; });
+  const save = document.getElementById('setSave');
+  if (save) save.onclick = async () => {
+    const payload = {
+      temperature: tempAuto && tempAuto.checked ? null : Number(temp.value),
+      maxTokens: document.getElementById('setMaxTok').value ? Number(document.getElementById('setMaxTok').value) : null,
+      systemInstruction: document.getElementById('setSysInstr').value.trim() || null,
+    };
+    const res = await apiSend(`/api/chat/conversations/${cid}/settings`, 'PUT', payload);
+    const msg = document.getElementById('setMsg');
+    if (res.ok) { closeSheet(); }
+    else if (msg) formMsg(msg, (res.data && res.data.error) || t('wentWrong'));
+  };
+}
+
+/** Desktop right panel (§3): this conversation's files + generated
+ *  artifacts, collapsible, preference remembered. Hidden on mobile
+ *  (the drawer covers the same ground there). */
+function chatSideHtml(msgs) {
+  const open = (() => { try { return localStorage.getItem('onno-chat-side') !== 'closed'; } catch { return true; } })();
+  if (!open) return '';
+  const files = (msgs || []).filter((m) => m.fileId);
+  return `<aside class="chat-side">
+    <div class="drawer-sec" style="margin-top:0">${t('panelFiles')}</div>
+    ${files.length ? files.map((m) => `<button class="conv-row" data-side-file="${m.fileId}" style="width:100%;text-align:left"><span class="grow"><h4>${m.fileKind === 'image' || m.fileKind === 'generated' ? '🖼️' : '📄'} ${esc((m.content || '').slice(0, 40) || t('panelFiles'))}</h4><p>${esc(fmtDate(m.createdAt || ''))}</p></span></button>`).join('') : `<p style="color:var(--muted);font-size:12.5px">${t('panelEmpty')}</p>`}
+    <div class="drawer-sec">${t('panelLinks')}</div>
+    <button class="row-card" id="sideFiles" style="width:100%"><span class="tile t-books">📁</span><span><h3>${t('myFiles')}</h3></span><span class="chev">›</span></button>
+    <button class="row-card" id="sideTools" style="width:100%"><span class="tile t-agents">🧰</span><span><h3>${t('toolsTitle')}</h3></span><span class="chev">›</span></button>
+  </aside>`;
+}
+
 function agentsView() {
   const meta = state.config.sections.find((x) => x.id === 'agents');
   const tab = state.agentTab;
@@ -913,16 +1021,46 @@ function openModelSheet() {
 function bubbleHtml(m) {
   let inner = '';
   if (m.sources && m.sources.length) {
-    inner += `<div style="font-size:11.5px;opacity:.8;margin-top:6px;border-top:1px solid var(--border);padding-top:5px">${t('sourcesLabel')}: ${m.sources.map((x, i) => `[${i + 1}] ${esc(x.title)}`).join(' · ')}</div>`;
+    inner += `<div class="msg-sources">${t('sourcesLabel')}: ${m.sources.map((x, i) => x.url
+      ? `[${i + 1}] <a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.title)}</a>`
+      : `[${i + 1}] ${esc(x.title)}`).join(' · ')}</div>`;
   }
   if (m.fileId && (m.fileKind === 'image' || m.fileKind === 'generated')) {
     inner += `<img data-file-img="${m.fileId}" alt="" style="max-width:100%;border-radius:10px;display:block;margin-bottom:6px;min-height:60px;background:var(--surface2)">`;
   } else if (m.fileId && m.fileKind === 'document') {
     inner += `<div style="font-size:12.5px;opacity:.85;margin-bottom:4px">📄 ${t('docAttached')}</div>`;
   }
-  inner += esc(m.content);
+  if (m.role === 'assistant' && window.ONNO_MD) {
+    // Assistant replies render as Markdown (headings, lists, tables,
+    // highlighted code with Copy/Download). User text stays plain.
+    inner += window.ONNO_MD.render(m.content || '').html;
+  } else {
+    inner += esc(m.content);
+  }
   return inner;
 }
+
+/* Code-block Copy/Download (event delegation; raw code lives in the
+ * ONNO_MD registry, never in HTML attributes). */
+document.addEventListener('click', async (e) => {
+  const copyBtn = e.target.closest ? e.target.closest('[data-code-copy]') : null;
+  const dlBtn = e.target.closest ? e.target.closest('[data-code-dl]') : null;
+  const btn = copyBtn || dlBtn;
+  if (!btn) return;
+  const idx = Number(btn.getAttribute('data-code-copy') ?? btn.getAttribute('data-code-dl'));
+  const code = (window.__onnoCodeBlocks || [])[idx];
+  if (code == null) return;
+  if (copyBtn) {
+    try { await navigator.clipboard.writeText(code); const old = btn.textContent; btn.textContent = '✓'; setTimeout(() => { btn.textContent = old; }, 1400); } catch {}
+  } else {
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'onno-code.txt';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+});
 function hydrateFileImages() {
   document.querySelectorAll('[data-file-img]').forEach(async (img) => {
     try {
@@ -995,7 +1133,7 @@ async function sendOnno(text) {
     if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
     const resp = await fetch(`/api/chat/conversations/${cid}/messages`, {
       method: 'POST', headers, signal: ac.signal,
-      body: JSON.stringify({ initData: tg ? tg.initData : '', message: text, clientMessageId: reuseId, stream: true, fileId }),
+      body: JSON.stringify({ initData: tg ? tg.initData : '', message: text, clientMessageId: reuseId, stream: true, fileId, webSearch: state.chatWeb === true }),
     });
     const ctype = resp.headers.get('content-type') || '';
     if (!resp.ok || !ctype.includes('text/event-stream')) {
@@ -1090,12 +1228,13 @@ function chatView() {
   const a = state.chatAgent;
   const msgs = state.chatMessages || [];
   $app.innerHTML = `
+    <div class="chat-layout">
     <div class="chat-wrap">
       <div class="chat-head" style="display:flex;align-items:center;gap:12px;margin:6px 0 4px">
         ${state.chatMode === 'onno' ? `<button class="chip" id="drawerBtn" style="cursor:pointer" title="${t('workspaceTitle')}">☰</button><button class="chip" id="toolsBtn" style="cursor:pointer" title="${t('toolsTitle')}">🧰</button>` : ''}
         <span class="agent-icon" style="width:46px;height:46px;font-size:24px;border-radius:13px">${esc(a.icon)}</span>
         <div style="flex:1"><h2 style="margin:0;font-size:17px">${esc(a.name)}</h2><p style="margin:0;color:var(--muted);font-size:12.5px">${esc(a.category)}</p></div>
-        ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button><button class="chip" id="kbChip" style="cursor:pointer" title="${t('kbTitle')}">📚 ${state.chatKb ? t('onWord') : t('offWord')}</button><button class="chip" id="genImgBtn" style="cursor:pointer" title="${t('genImageTitle')}">🎨</button>` : ''}
+        ${state.chatMode === 'onno' ? `<button class="chip" id="modelChip" style="cursor:pointer">${t('modelLabel')}: ${esc(state.chatModelName || '…')}</button><button class="chip" id="kbChip" style="cursor:pointer" title="${t('kbTitle')}">📚 ${state.chatKb ? t('onWord') : t('offWord')}</button><button class="chip" id="genImgBtn" style="cursor:pointer" title="${t('genImageTitle')}">🎨</button><button class="chip" id="sideToggle" style="cursor:pointer" title="${t('panelBtn')}">🗂</button>` : ''}
       </div>
       <div class="chat-scroll" id="chatScroll">
         ${msgs.length
@@ -1106,11 +1245,13 @@ function chatView() {
         ${state.aiConfigured
           ? `${state.chatMode === 'onno' ? `<div id="routeHint" class="route-hint" hidden></div>` : ''}
              ${state.chatFile ? `<div class="chip" style="margin:0 0 8px">${state.chatFile.kind === 'image' ? '🖼️' : state.chatFile.kind === 'audio' ? '🎙️' : '📄'} ${esc(state.chatFile.name)} <button id="attachClear" style="background:none;border:none;color:inherit;cursor:pointer;font-size:15px">✕</button></div>` : ''}
-             <div class="chat-bar"><button class="btn cbtn" id="attachBtn" title="${t('attachBtn')}">📎</button><input id="chatFileInput" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,audio/*" hidden><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off"><span id="voiceTimer" class="voice-timer" hidden></span><button class="btn cbtn" id="voiceCancel" title="✕" hidden>✕</button><button class="btn cbtn" id="voiceBtn" title="${t('voiceBtn')}">🎤</button>${state.chatStreaming ? `<button class="btn csend" id="chatStop" style="background:#b91c1c">${t('stopGenerating')}</button>` : `<button class="btn csend" id="chatSend">${t('sendBtn')}</button>`}</div>
+             <div class="chat-bar"><button class="btn cbtn" id="attachBtn" title="${t('attachBtn')}">📎</button><input id="chatFileInput" type="file" accept="image/*,.pdf,.txt,.md,.csv,.json,audio/*" hidden><input id="chatInput" type="text" placeholder="${t('typeMessage')}" autocomplete="off"><span id="voiceTimer" class="voice-timer" hidden></span><button class="btn cbtn" id="voiceCancel" title="✕" hidden>✕</button><button class="btn cbtn" id="voiceBtn" title="${t('voiceBtn')}">🎤</button>${state.chatMode === 'onno' ? `<button class="btn cbtn" id="webToggle" title="${t('wsToggle')}" style="${state.chatWeb ? 'background:var(--accent);color:#fff' : 'opacity:.75'}">🌐</button><button class="btn cbtn" id="promptsBtn" title="${t('savedPrompts')}">📌</button><button class="btn cbtn" id="chatSettingsBtn" title="${t('chatSettings')}">⚙️</button>` : ''}${state.chatStreaming ? `<button class="btn csend" id="chatStop" style="background:#b91c1c">${t('stopGenerating')}</button>` : `<button class="btn csend" id="chatSend">${t('sendBtn')}</button>`}</div>
              <p class="form-msg" id="voiceHint" style="margin:6px 2px 0" hidden>${t('voiceRecording')}</p>
              <p class="form-msg" id="chatMsg"></p>`
           : `<div class="state" style="padding:16px"><h3>${t('aiNotConnectedTitle')}</h3><p>${t('aiNotConnectedText')}</p></div>`}
       </div>
+    </div>
+    ${state.chatMode === 'onno' ? chatSideHtml(msgs) : ''}
     </div>
     ${state.chatMode === 'onno' && state.chatDrawer ? drawerHtml() : ''}`;
   state.chatNearBottom = true;
@@ -1300,6 +1441,18 @@ function chatView() {
   const attachClear = document.getElementById('attachClear');
   if (attachClear) attachClear.onclick = () => { state.chatFile = null; chatView(); };
   hydrateFileImages();
+  const sideToggle = document.getElementById('sideToggle');
+  if (sideToggle) sideToggle.onclick = () => {
+    try { const cur = localStorage.getItem('onno-chat-side'); localStorage.setItem('onno-chat-side', cur === 'closed' ? 'open' : 'closed'); } catch {}
+    chatView();
+  };
+  document.querySelectorAll('[data-side-file]').forEach((b) => b.addEventListener('click', () => {
+    const id = Number(b.getAttribute('data-side-file'));
+    const m = (state.chatMessages || []).find((x) => x.fileId === id);
+    downloadUserFile(id, (m && m.fileName) || 'onno-file');
+  }));
+  const sf = document.getElementById('sideFiles'); if (sf) sf.onclick = () => openFilesSheet();
+  const st2 = document.getElementById('sideTools'); if (st2) st2.onclick = () => openToolsCatalog();
   /* Assistant message actions: Copy everywhere, Regenerate on the
    * latest reply (spec §7). Bound post-render against state.chatMessages
    * (bubbles map 1:1 to messages). */
@@ -1332,6 +1485,49 @@ function chatView() {
       b.appendChild(row);
     });
   }
+  /* User message actions: Edit & retry (deletes this message and
+   * everything after it server-side, then resends the edited text). */
+  {
+    const bubbles = document.querySelectorAll('#chatScroll .bubble');
+    bubbles.forEach((b, i) => {
+      const m = msgs[i];
+      if (!m || m.role !== 'user' || !m.id) return;
+      const row = document.createElement('div');
+      row.className = 'msg-actions';
+      const editBtn = document.createElement('button');
+      editBtn.textContent = '✏️ ' + t('editBtn');
+      editBtn.onclick = async () => {
+        if (state.chatStreaming) return;
+        const cid = state.chatConversationId;
+        const del = await apiSend(`/api/chat/conversations/${cid}/messages-from/${m.id}`, 'DELETE');
+        if (!del.ok) return;
+        state.chatMessages = msgs.slice(0, i);
+        const inp = document.getElementById('chatInput');
+        chatView();
+        const inp2 = document.getElementById('chatInput');
+        if (inp2) { inp2.value = m.content || ''; inp2.focus(); }
+        void inp;
+      };
+      row.appendChild(editBtn);
+      b.appendChild(row);
+    });
+  }
+  /* Composer extras: Web Search toggle (honest about configuration),
+   * saved prompts, conversation settings. */
+  const webToggle = document.getElementById('webToggle');
+  if (webToggle) webToggle.onclick = async () => {
+    if (state.chatWeb) { state.chatWeb = false; chatView(); return; }
+    const r = await apiGet('/api/search/status');
+    if (r.ok && r.data && r.data.configured) { state.chatWeb = true; chatView(); }
+    else {
+      const msg = document.getElementById('chatMsg');
+      if (msg) formMsg(msg, t('wsNotConfigured'));
+    }
+  };
+  const promptsBtn = document.getElementById('promptsBtn');
+  if (promptsBtn) promptsBtn.onclick = () => openPromptsSheet();
+  const settingsBtn = document.getElementById('chatSettingsBtn');
+  if (settingsBtn) settingsBtn.onclick = () => openChatSettings();
   const input = document.getElementById('chatInput');
   if (input) {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
@@ -4784,7 +4980,7 @@ async function openFilesSheet() {
 function drawerHtml() {
   const convs = state.drawerConvs;
   const q = (state.drawerQuery || '').trim().toLowerCase();
-  const list = (convs || []).filter((c) => !q || ((c.title || '') + ' ' + (c.preview || '')).toLowerCase().includes(q));
+  const list = (convs || []).filter((c) => (state.drawerShowArchived ? !!c.archived : !c.archived) && (!q || ((c.title || '') + ' ' + (c.preview || '')).toLowerCase().includes(q)));
   const rows = convs === null
     ? `<div class="skel" style="height:64px"></div>`
     : (list.length ? list.map((c) => `
@@ -4794,6 +4990,7 @@ function drawerHtml() {
         <span class="conv-acts">
           <button data-cact="rename" data-cid="${c.id}" data-ctitle="${esc(c.title || '')}" title="${t('renameBtn')}">✏️</button>
           <button data-cact="pin" data-cid="${c.id}" data-cpin="${c.pinned ? 1 : 0}" title="${c.pinned ? t('unpinBtn') : t('pinBtn')}">${c.pinned ? '📍' : '📌'}</button>
+          <button data-cact="archive" data-cid="${c.id}" data-carch="${c.archived ? 1 : 0}" title="${t('archiveBtn')}">🗄</button>
           <button data-cact="del" data-cid="${c.id}" title="${t('removeBtn')}">🗑</button>
         </span>
       </div>`).join('') : emptyState('💬', t('historyEmpty')));
@@ -4813,7 +5010,8 @@ function drawerHtml() {
       <div class="drawer-sec">${t('myProjects')} • ${t('myFiles')}</div>
       <button class="row-card" id="drawerProjects" style="width:100%"><span class="tile t-studio">🛠️</span><span><h3>${t('myProjects')}</h3><p>Onno Studio</p></span><span class="chev">›</span></button>
       <button class="row-card" id="drawerFiles" style="width:100%"><span class="tile t-books">📁</span><span><h3>${t('myFiles')}</h3><p>${t('kbSub')}</p></span><span class="chev">›</span></button>
-      <div class="drawer-sec">${t('menuHistory')}</div>
+      <button class="row-card" id="drawerPrompts" style="width:100%"><span class="tile t-market">📌</span><span><h3>${t('savedPrompts')}</h3><p>${t('savedPromptsSub')}</p></span><span class="chev">›</span></button>
+      <div class="drawer-sec">${t('menuHistory')} <button class="chip" id="drawerArchivedToggle" style="cursor:pointer;float:right">${state.drawerShowArchived ? t('activeChats') : '🗄 ' + t('archivedWord')}</button></div>
       <div id="drawerConvs">${rows}</div>
     </aside>
   </div>`;
@@ -4844,6 +5042,10 @@ function wireDrawer() {
   document.getElementById('drawerTools').onclick = () => { state.chatDrawer = false; openToolsCatalog(); };
   document.getElementById('drawerProjects').onclick = () => { state.chatDrawer = false; studioView(); };
   document.getElementById('drawerFiles').onclick = () => { openFilesSheet(); };
+  const dp = document.getElementById('drawerPrompts');
+  if (dp) dp.onclick = () => { state.chatDrawer = false; chatView(); setTimeout(() => openPromptsSheet(), 60); };
+  const dat = document.getElementById('drawerArchivedToggle');
+  if (dat) dat.onclick = () => { state.drawerShowArchived = !state.drawerShowArchived; openChatDrawer(); };
   ov.querySelectorAll('[data-conv]').forEach((row) => row.addEventListener('click', (e) => {
     if (e.target.closest('[data-cact]')) return;
     switchToConversation(Number(row.dataset.conv), state.drawerConvs || []);
@@ -4852,7 +5054,11 @@ function wireDrawer() {
     e.stopPropagation();
     const cid = Number(b.dataset.cid);
     const act = b.dataset.cact;
-    if (act === 'rename') openRenameSheet(cid, b.dataset.ctitle || '');
+    if (act === 'archive') {
+      const { ok } = await apiSend(`/api/chat/conversations/${cid}/archive`, 'PUT', { archived: b.dataset.carch !== '1' });
+      if (ok) openChatDrawer();
+    }
+    else if (act === 'rename') openRenameSheet(cid, b.dataset.ctitle || '');
     else if (act === 'pin') {
       const { ok } = await apiSend(`/api/chat/conversations/${cid}/pin`, 'PUT', { pinned: b.dataset.cpin !== '1' });
       if (ok) openChatDrawer();

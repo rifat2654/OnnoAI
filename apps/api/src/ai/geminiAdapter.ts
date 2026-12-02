@@ -38,14 +38,14 @@ export const geminiAdapter: ProviderAdapter = {
       let text: string;
       if (provider.streamComplete) {
         text = await provider.streamComplete(
-          { systemPrompt: req.systemPrompt, history: req.history, message: req.message, model: req.model ?? null, attachments: req.attachments },
+          { systemPrompt: req.systemPrompt, history: req.history, message: req.message, model: req.model ?? null, attachments: req.attachments, temperature: req.temperature, maxOutputTokens: req.maxOutputTokens },
           cb,
         );
       } else {
         // Provider without streaming: one whole-text delta (the route's
         // non-stream fallback shape) — behavior stays honest either way.
         text = await provider.complete({
-          systemPrompt: req.systemPrompt, history: req.history, message: req.message, model: req.model ?? null, attachments: req.attachments,
+          systemPrompt: req.systemPrompt, history: req.history, message: req.message, model: req.model ?? null, attachments: req.attachments, temperature: req.temperature, maxOutputTokens: req.maxOutputTokens,
         });
         if (text) cb.onDelta(text);
       }
@@ -69,6 +69,8 @@ export const geminiAdapter: ProviderAdapter = {
         message: req.message,
         model: req.model ?? null,
         attachments: req.attachments,
+        temperature: req.temperature,
+        maxOutputTokens: req.maxOutputTokens,
       });
       const attempts = getLastAttempts();
       const modelUsed = getLastModelUsed()
