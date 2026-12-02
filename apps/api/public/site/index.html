@@ -135,6 +135,9 @@
   <h2 data-i="pricingTitle">Pricing</h2>
   <p class="sub" data-i="pricingSub">Everyone is on the Free plan today. Payments are not enabled yet — when Premium launches, its price will appear here.</p>
   <div class="grid" id="planGrid"></div>
+  <h3 style="margin-top:34px" data-i="agbTitle">Onno Agents — 30-day Free Trial, then a plan</h3>
+  <p class="sub" data-i="agbSub">Every new Agents customer gets 30 days free, starting at their first agent — no card, no payment. Online payment is not yet available.</p>
+  <div class="grid" id="agentPlanGrid"></div>
 </div></section>
 
 <section id="signup"><div class="wrap split">
@@ -239,7 +242,7 @@ const STR = {
     heroSub: 'One platform for AI conversations, intelligent agents, automation, creative tools, learning, and digital experiences.',
     heroPrimary: 'Get Started Free', heroSecondary: 'Explore Platform',
     modulesTitle: 'Six modules, one platform', modulesSub: 'Every module is live now — one account, on the web and in the Telegram Mini App.',
-    pricingTitle: 'Pricing', pricingSub: 'Everyone is on the Free plan today. Payments are not enabled yet — when Premium launches, its price will appear here.',
+    pricingTitle: 'Pricing', agbTitle: 'Onno Agents — 30-day Free Trial, then a plan', agbSub: 'Every new Agents customer gets 30 days free, starting at their first agent — no card, no payment. Online payment is not yet available.', pricingSub: 'Everyone is on the Free plan today. Payments are not enabled yet — when Premium launches, its price will appear here.',
     signupTitle: 'Create your account', signupSub: 'Sign up with email — no Telegram needed. After verification, log in to the web app. You can link Telegram later.',
     'ph:phName': 'Your name', 'ph:phEmail': 'Email address', 'ph:phPass': 'Password (at least 8 characters)', 'ph:phCode': 'The 6-digit code sent to your email', 'ph:phPassLogin': 'Password', 'ph:phNewPass': 'New password (at least 8 characters)',
     signupBtn: 'Create account', verifyBtn: 'Verify', resendBtn: 'Send a new code',
@@ -292,7 +295,7 @@ const STR = {
     heroSub: 'AI কথোপকথন, বুদ্ধিমান এজেন্ট, অটোমেশন, সৃজনশীল টুল, শেখা আর ডিজিটাল অভিজ্ঞতার জন্য একটাই প্ল্যাটফর্ম।',
     heroPrimary: 'ফ্রি শুরু করুন', heroSecondary: 'প্ল্যাটফর্ম দেখুন',
     modulesTitle: 'ছয়টি মডিউল, এক প্ল্যাটফর্ম', modulesSub: 'সব মডিউল এখন লাইভ — একই অ্যাকাউন্টে, ওয়েবে আর Telegram Mini App-এ।',
-    pricingTitle: 'মূল্য পরিকল্পনা', pricingSub: 'এখন সবাই Free প্ল্যানে আছেন। পেমেন্ট চালু হয়নি — Premium চালু হলে এখানেই দাম দেখা যাবে।',
+    pricingTitle: 'মূল্য পরিকল্পনা', agbTitle: 'Onno Agents — 30 দিনের Free Trial, তারপর plan', agbSub: 'প্রতিটি নতুন Agents customer প্রথম agent থেকেই 30 দিন free পান — কোনো card বা payment লাগে না। Online payment এখনো চালু হয়নি।', pricingSub: 'এখন সবাই Free প্ল্যানে আছেন। পেমেন্ট চালু হয়নি — Premium চালু হলে এখানেই দাম দেখা যাবে।',
     signupTitle: 'ওয়েবে অ্যাকাউন্ট খুলুন', signupSub: 'Telegram ছাড়াই ইমেইল দিয়ে অ্যাকাউন্ট খুলুন। যাচাই শেষে ওয়েব অ্যাপে লগ ইন করুন — চাইলে পরে Telegram লিংক করতে পারবেন।',
     'ph:phName': 'আপনার নাম', 'ph:phEmail': 'ইমেইল ঠিকানা', 'ph:phPass': 'পাসওয়ার্ড (কমপক্ষে ৮ অক্ষর)', 'ph:phCode': 'ইমেইলে পাঠানো ৬-সংখ্যার কোড', 'ph:phPassLogin': 'পাসওয়ার্ড', 'ph:phNewPass': 'নতুন পাসওয়ার্ড (কমপক্ষে ৮ অক্ষর)',
     signupBtn: 'অ্যাকাউন্ট খুলুন', verifyBtn: 'যাচাই করুন', resendBtn: 'নতুন কোড পাঠান',
@@ -426,6 +429,15 @@ function renderPlans(plans) {
     <span class="badge">${T().paymentsOff}</span></div>`).join('');
 }
 fetch('/api/plans').then((r) => r.json()).then((d) => renderPlans(d.plans)).catch(() => {});
+function renderAgentPlans(plans) {
+  const grid = document.getElementById('agentPlanGrid');
+  if (!grid || !plans.length) return;
+  grid.innerHTML = plans.map((p) => `<div class="card price"><h3>${p.name}</h3>
+    <div class="amount">${p.priceMonthlyPaisa == null ? T().priceTba : '৳' + (p.priceMonthlyPaisa / 100).toLocaleString() + '/mo'}</div>
+    <ul><li>${p.quotas.agents} agents</li><li>${p.quotas.executions_monthly.toLocaleString()} executions / month</li><li>${p.quotas.kb_docs} knowledge-base docs</li><li>${p.quotas.stores} connected stores</li></ul>
+    <span class="badge">${T().paymentsOff}</span></div>`).join('');
+}
+fetch('/api/agents/plans').then((r) => r.json()).then((d) => renderAgentPlans(d.plans)).catch(() => {});
 const api = async (path, body) => {
   const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };

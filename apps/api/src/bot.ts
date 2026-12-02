@@ -97,13 +97,27 @@ function accountText(db: Db, telegramId: number): string {
           : `Referrals: ${s.referral.verifiedCount} verified (${s.referral.progressInCycle}/${s.referral.required} toward ${s.referral.premiumDays} days Premium)`)
     : (bn ? `রেফারেল: ${s.referral.verifiedCount}টি যাচাইকৃত — রেফারেল পুরস্কার এখনো চালু হয়নি`
           : `Referrals: ${s.referral.verifiedCount} verified — referral rewards are not active yet`);
+  // Agents trial/subscription line — from the same agentBillingStatus
+  // payload the Mini App + website render (one truth, three surfaces).
+  const ab = s.agentsBilling;
+  const agentsLine = bn
+    ? (ab.state === 'trial' ? `Agents: 🎁 Free Trial — আর ${ab.trial?.daysRemaining ?? 0} দিন (শেষ ${String(ab.trial?.expiresAt ?? '').slice(0, 10)})`
+      : ab.state === 'subscribed' ? `Agents: ${ab.plan?.name ?? ''} plan (${ab.subscription?.status ?? ''})`
+      : ab.state === 'trial_expired' ? 'Agents: ⏰ Free Trial শেষ — plan নিলে আবার চালু হবে; আপনার agent ও data নিরাপদ'
+      : ab.state === 'owner' ? 'Agents: 👑 Owner — unlimited'
+      : 'Agents: 🎁 30 দিনের Free Trial — প্রথম agent বানালেই শুরু হবে')
+    : (ab.state === 'trial' ? `Agents: 🎁 Free Trial — ${ab.trial?.daysRemaining ?? 0} days left (ends ${String(ab.trial?.expiresAt ?? '').slice(0, 10)})`
+      : ab.state === 'subscribed' ? `Agents: ${ab.plan?.name ?? ''} plan (${ab.subscription?.status ?? ''})`
+      : ab.state === 'trial_expired' ? 'Agents: ⏰ Free Trial ended — subscribe to resume; your agents and data are safe'
+      : ab.state === 'owner' ? 'Agents: 👑 Owner — unlimited'
+      : 'Agents: 🎁 30-day Free Trial — starts when you create your first agent');
   if (bn) {
     const emailLineBn = s.account
       ? `ইমেইল: ${s.account.email} (${s.account.emailVerified ? '✅ যাচাইকৃত' : 'এখনো যাচাই হয়নি'})`
       : 'ইমেইল: এখনো যুক্ত হয়নি — Mini App-এ আপনার অ্যাকাউন্ট তৈরি করুন';
-    return `👤 <b>আমার অ্যাকাউন্ট</b>\n\nনাম: ${s.profile.name}\nইউজারনেম: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nভূমিকা: ${role}\n${emailLineBn}\nসদস্যপদ: ${s.membership.tier} (${s.membership.status})${s.membership.expiresAt ? ` — ${String(s.membership.expiresAt).slice(0, 10)} পর্যন্ত` : ''}\nকেনাকাটা: ${s.purchases.length}\n${refLine}\nসদস্য হয়েছেন: ${s.profile.memberSince}\nঅবস্থা: ✅ নিবন্ধিত\n\nসম্পূর্ণ অ্যাকাউন্ট সেটিংস, কেনাকাটা ও নিরাপত্তা Mini App-এ — 🌐 Open Onno AI App চাপুন।`;
+    return `👤 <b>আমার অ্যাকাউন্ট</b>\n\nনাম: ${s.profile.name}\nইউজারনেম: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nভূমিকা: ${role}\n${emailLineBn}\nসদস্যপদ: ${s.membership.tier} (${s.membership.status})${s.membership.expiresAt ? ` — ${String(s.membership.expiresAt).slice(0, 10)} পর্যন্ত` : ''}\n${agentsLine}\nকেনাকাটা: ${s.purchases.length}\n${refLine}\nসদস্য হয়েছেন: ${s.profile.memberSince}\nঅবস্থা: ✅ নিবন্ধিত\n\nসম্পূর্ণ অ্যাকাউন্ট সেটিংস, কেনাকাটা ও নিরাপত্তা Mini App-এ — 🌐 Open Onno AI App চাপুন।`;
   }
-  return `👤 <b>My Account</b>\n\nName: ${s.profile.name}\nUsername: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nRole: ${role}\n${emailLine}\nMembership: ${s.membership.tier} (${s.membership.status})${s.membership.expiresAt ? ` — until ${String(s.membership.expiresAt).slice(0, 10)}` : ''}\nPurchases: ${s.purchases.length}\n${refLine}\nMember since: ${s.profile.memberSince}\nStatus: ✅ Registered\n\nFull account settings, purchases and security live in the Mini App — tap 🌐 Open Onno AI App.`;
+  return `👤 <b>My Account</b>\n\nName: ${s.profile.name}\nUsername: ${s.profile.username ? '@' + s.profile.username : '—'}\nTelegram ID: <code>${s.profile.telegramId}</code>\nRole: ${role}\n${emailLine}\nMembership: ${s.membership.tier} (${s.membership.status})${s.membership.expiresAt ? ` — until ${String(s.membership.expiresAt).slice(0, 10)}` : ''}\n${agentsLine}\nPurchases: ${s.purchases.length}\n${refLine}\nMember since: ${s.profile.memberSince}\nStatus: ✅ Registered\n\nFull account settings, purchases and security live in the Mini App — tap 🌐 Open Onno AI App.`;
 }
 
 export const ABOUT_TEXT = `ℹ️ <b>About Onno AI</b>\n\nOnno AI is an all-in-one AI platform — agents, automation, 100+ AI tools with a website & app builder, digital market, books and academy — in one place, inside Telegram.\n\nEverything is live — tap 🧰 AI Tools here, or open the Mini App to explore.`;

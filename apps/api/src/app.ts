@@ -30,6 +30,11 @@ import { ttsBnStatus, generateBnSpeech, TTS_BN_MAX_CHARS, TTS_BN_SPEAKERS } from
 import { officeStatus, convertOfficeToPdf, OFFICE_INPUT_EXTS, OFFICE_MAX_BYTES } from './office.js';
 import { getExtProviders, getExtProvider, setExtProvider, extQuotaStatus, reserveExtLaunch, EXT_TOOL_IDS } from './extGateway.js';
 import { convertEbook, inspectEbook, EbookError, EBOOK_MAX_BYTES, type EbookOutputFormat } from './ebook.js';
+import {
+  ensureAgentPlans, listAgentPlans, updateAgentPlan, startTrialIfEligible,
+  agentEntitlement, agentBillingStatus, consumeAgentExecution, releaseAgentExecution,
+  grantAgentSubscription, cancelAgentSubscription, getAgentSubscription,
+} from './agentBilling.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
 import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
@@ -187,6 +192,7 @@ const CLIENT_MSG_ID_RE = /^[A-Za-z0-9_-]{8,80}$/;
 
 export function createApp(db: Db) {
   initSearchQuota(db);
+  ensureAgentPlans(db);
   const app = express();
   // Railway is a single proxy hop: req.ip = first X-Forwarded-For entry,
   // which is what the per-IP rate-limit buckets key on (§B2).
@@ -834,6 +840,23 @@ export function createApp(db: Db) {
     return res.json({ agents: listAgents(db, { publicOnly: true }).map(publicAgent), aiConfigured: aiConfigured() });
   });
 
+  app.get('/api/agents/plans', (_req, res) => {
+    return res.json({
+      paymentsEnabled: false,
+      plans: listAgentPlans(db).map((p) => ({
+        id: p.id, name: p.name,
+        priceMonthlyPaisa: p.priceMonthlyPaisa, priceYearlyPaisa: p.priceYearlyPaisa,
+        quotas: p.quotas, features: p.features, active: p.active,
+      })),
+    });
+  });
+
+  app.get('/api/agents/subscription', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json(agentBillingStatus(db, u));
+  });
+
   app.get('/api/agents/:id', (req, res) => {
     const a = getAgent(db, Number(req.params.id));
     const u = anyUser(req);
@@ -899,8 +922,17 @@ export function createApp(db: Db) {
     }
     const v = validAgentBody(req.body);
     if ('error' in v) return res.status(400).json({ error: v.error });
-    if (countAgentsByOwner(db, u.id) >= MAX_USER_AGENTS) {
-      return res.status(400).json({ error: `You can create up to ${MAX_USER_AGENTS} agents.` });
+    // Agents billing (2026-12-02): creating your first agent ACTIVATES
+    // the one-time 30-day free trial. Plan agent limits then apply
+    // (MAX_USER_AGENTS stays as an absolute safety ceiling).
+    startTrialIfEligible(db, u.id);
+    const ent = agentEntitlement(db, u);
+    if (!ent.canUse) {
+      return res.status(403).json({ error: 'Your Onno Agents free trial has ended. Subscribe to a plan to create new agents — your existing agents and data are safe.', code: 'AGENT_TRIAL_EXPIRED' });
+    }
+    const planAgentLimit = Math.min(ent.plan?.quotas.agents ?? 0, MAX_USER_AGENTS);
+    if (countAgentsByOwner(db, u.id) >= planAgentLimit) {
+      return res.status(403).json({ error: `Your current plan allows up to ${planAgentLimit} agents.`, code: 'AGENT_LIMIT' });
     }
     return res.status(201).json({ agent: ownerAgent(createUserAgent(db, u.id, v.input)) });
   });
@@ -1136,6 +1168,17 @@ export function createApp(db: Db) {
       conversationId = ensureActiveConversation(db, u.id, a.id);
     }
     if (!chatRateOk(req, res, u.id)) return;
+    // Agents billing: chatting with an agent is an activation point
+    // (first use starts the 30-day trial) and one metered execution.
+    // The check-and-count is atomic; a failed AI call refunds it.
+    startTrialIfEligible(db, u.id);
+    const execGate = consumeAgentExecution(db, u);
+    if (!execGate.ok) {
+      if (execGate.reason === 'limit') {
+        return res.status(429).json({ error: `You have used all ${execGate.limit} agent executions for this month on your current plan.`, code: 'AGENT_USAGE_LIMIT' });
+      }
+      return res.status(403).json({ error: 'Your Onno Agents free trial has ended. Subscribe to a plan to keep using agents — your agents and data are safe.', code: 'AGENT_TRIAL_EXPIRED' });
+    }
     // Phase 1: every agent chat is a usage-ledger request too (admission →
     // generation → single finalizer). The client may supply a
     // clientMessageId for send-level idempotency; without one the server
@@ -1150,11 +1193,15 @@ export function createApp(db: Db) {
       routeMode: agentRoute.mode, routingReason: agentRoute.reason === 'user_selected' ? 'agent_selected' : agentRoute.reason,
     });
     if (admission.kind === 'in_progress') {
+      releaseAgentExecution(db, u.id);
       return res.status(409).json({ error: 'That message is still being answered. Please wait a moment.', code: 'REQUEST_IN_PROGRESS' });
     }
     if (admission.kind === 'stored') {
       const pair = getStoredPair(db, conversationId, clientMessageId);
-      if (pair) return res.json({ reply: pair.reply, messageId: pair.assistantMessageId, conversationId, messageCount: countAgentMessages(db, u.id, a.id), deduplicated: true });
+      if (pair) {
+        releaseAgentExecution(db, u.id); // a deduplicated replay is not a new execution
+        return res.json({ reply: pair.reply, messageId: pair.assistantMessageId, conversationId, messageCount: countAgentMessages(db, u.id, a.id), deduplicated: true });
+      }
     }
     if (admission.kind !== 'generate') return res.status(500).json({ error: 'Server error' });
     const requestId = admission.requestId;
@@ -1188,6 +1235,7 @@ export function createApp(db: Db) {
         result = { ...second, attempts: [...(result.attempts ?? []), ...(second.attempts ?? [])] };
       }
     } catch (e) {
+      releaseAgentExecution(db, u.id); // provider failure never eats the customer's quota
       const ae = e instanceof AiError ? e : null;
       finalize(db, requestId, 'error', {
         provider: ae?.provider, attempts: toAttemptRecords(ae?.attempts ?? []),
@@ -1935,6 +1983,76 @@ export function createApp(db: Db) {
     }
   });
 
+  /* Onno Agents — 30-day Free Trial & Subscription Billing
+   * (2026-12-02). LIVE PAYMENTS STAY OFF: plans are configurable,
+   * prices are owner-set (NULL until then), and a subscription can
+   * be activated ONLY by an authorized owner action — never by a
+   * claimed or simulated payment. */
+  /** Explicit trial activation (the "Start free trial" action). The
+   *  trial ALSO starts implicitly on first agent creation/chat/team
+   *  run. One trial per account, ever — repeat calls return the
+   *  original trial unchanged. */
+  app.post('/api/agents/trial/activate', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    startTrialIfEligible(db, u.id);
+    return res.json(agentBillingStatus(db, u));
+  });
+
+  app.get('/api/owner/agent-plans', ownerOnly, (_req, res) => {
+    return res.json({ plans: listAgentPlans(db) });
+  });
+
+  app.put('/api/owner/agent-plans/:id', ownerOnly, (req, res) => {
+    try {
+      const plan = updateAgentPlan(db, String(req.params.id), {
+        name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+        priceMonthlyPaisa: req.body?.priceMonthlyPaisa,
+        priceYearlyPaisa: req.body?.priceYearlyPaisa,
+        quotas: req.body?.quotas && typeof req.body.quotas === 'object' ? req.body.quotas : undefined,
+        features: Array.isArray(req.body?.features) ? req.body.features.map(String) : undefined,
+        active: typeof req.body?.active === 'boolean' ? req.body.active : undefined,
+      });
+      if (!plan) return res.status(404).json({ error: 'Plan not found.' });
+      return res.json({ plan });
+    } catch (e) {
+      return res.status(400).json({ error: e instanceof Error ? e.message : 'Invalid plan update.' });
+    }
+  });
+
+  /** Owner-authorized subscription activation (no payment involved —
+   *  the ONLY activation path while live payments are OFF). */
+  app.post('/api/owner/agent-subscriptions/grant', ownerOnly, (req, res) => {
+    const userId = Number(req.body?.userId);
+    const planId = String(req.body?.planId ?? '');
+    const period = req.body?.period === 'yearly' ? 'yearly' : 'monthly';
+    if (!Number.isInteger(userId) || userId < 1) return res.status(400).json({ error: 'A valid userId is required.' });
+    const target = db.prepare('SELECT id FROM users WHERE id = ?').get(userId);
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    try {
+      const sub = grantAgentSubscription(db, userId, planId, period, 'owner');
+      return res.status(201).json({ subscription: sub });
+    } catch (e) {
+      return res.status(400).json({ error: e instanceof Error ? e.message : 'Grant failed.' });
+    }
+  });
+
+  app.post('/api/owner/agent-subscriptions/cancel', ownerOnly, (req, res) => {
+    const userId = Number(req.body?.userId);
+    if (!Number.isInteger(userId) || userId < 1) return res.status(400).json({ error: 'A valid userId is required.' });
+    const sub = cancelAgentSubscription(db, userId, 'owner');
+    if (!sub) return res.status(404).json({ error: 'No subscription found for that user.' });
+    return res.json({ subscription: sub });
+  });
+
+  app.get('/api/owner/agent-subscriptions', ownerOnly, (req, res) => {
+    const userId = Number(req.query.userId);
+    if (!Number.isInteger(userId) || userId < 1) return res.status(400).json({ error: 'A valid userId query is required.' });
+    const target = db.prepare('SELECT id, telegram_id FROM users WHERE id = ?').get(userId) as unknown as { id: number; telegram_id: number | null } | undefined;
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    return res.json({ subscription: getAgentSubscription(db, userId), status: agentBillingStatus(db, target) });
+  });
+
   /* External AI Tool Gateway: Onno AI launches the user to a
    * verified external platform (processing happens THERE — every
    * surface says so). One shared daily quota across all four tools,
@@ -2016,6 +2134,16 @@ export function createApp(db: Db) {
     const agents = ids.map((id) => getAgent(db, Number(id))).filter((a) => a && canAccessAgent(a, u.id) && !isSystemAgent(a)) as Agent[];
     if (agents.length < 2) return res.status(400).json({ error: 'Those agents are not available to you.' });
     if (!chatRateOk(req, res, u.id)) return;
+    // Agents billing: a team run is one metered execution (activation
+    // point too — first use starts the trial).
+    startTrialIfEligible(db, u.id);
+    const teamGate = consumeAgentExecution(db, u);
+    if (!teamGate.ok) {
+      if (teamGate.reason === 'limit') {
+        return res.status(429).json({ error: `You have used all ${teamGate.limit} agent executions for this month on your current plan.`, code: 'AGENT_USAGE_LIMIT' });
+      }
+      return res.status(403).json({ error: 'Your Onno Agents free trial has ended. Subscribe to a plan to keep using agents — your agents and data are safe.', code: 'AGENT_TRIAL_EXPIRED' });
+    }
     try {
       const answers = [];
       for (const a of agents) {
@@ -2034,6 +2162,7 @@ export function createApp(db: Db) {
       recordDirect(db, { userId: u.id, taskType: 'chat', status: 'ok', provider: synth.provider, model: synth.model, promptTokens: synth.usage?.promptTokens ?? null, completionTokens: synth.usage?.completionTokens ?? null, routingReason: 'team_synthesis' });
       return res.json({ answers, synthesis: synth.text });
     } catch {
+      releaseAgentExecution(db, u.id);
       return res.status(502).json({ error: 'The team could not complete the task just now. Please try again.' });
     }
   });

@@ -244,6 +244,47 @@ export function migrate(db: Db): void {
     auto_renew INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  -- Onno Agents plans / trials / subscriptions (2026-12-02). Separate
+  -- from hosting plans/subscriptions on purpose: the subscriptions
+  -- table is consumed as THE hosting subscription by effectivePlan()
+  -- and the External Gateway quotas; overloading it with agent plans
+  -- would corrupt both. Same shapes, status vocabulary and patterns;
+  -- wallet, invoices, coupons and audit_log stay shared.
+  CREATE TABLE IF NOT EXISTS agent_plans (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    price_monthly_paisa INTEGER,
+    price_yearly_paisa INTEGER,
+    quotas_json TEXT NOT NULL DEFAULT '{}',
+    features_json TEXT NOT NULL DEFAULT '[]',
+    active INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS agent_trials (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    started_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS agent_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    plan_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'grace', 'expired', 'cancelled')),
+    period TEXT NOT NULL DEFAULT 'monthly' CHECK (period IN ('monthly', 'yearly')),
+    source TEXT NOT NULL DEFAULT 'owner_grant',
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    current_period_end TEXT,
+    grace_end TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_agent_subs_user ON agent_subscriptions(user_id, id);
+  CREATE TABLE IF NOT EXISTS agent_usage (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    month_key TEXT NOT NULL,
+    executions INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, month_key)
+  );
   CREATE TABLE IF NOT EXISTS wallet_accounts (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
     balance_paisa INTEGER NOT NULL DEFAULT 0,

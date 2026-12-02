@@ -76,6 +76,23 @@ textarea{min-height:84px;resize:vertical}
     </div>
 
     <div class="card">
+      <h2>🤖 Onno Agents — Trial & Subscription Plans</h2>
+      <p class="sub">Every new Agents customer gets ONE 30-day Free Trial, starting at their first agent creation/chat — not at signup. Prices stay unset until YOU type them. Live payments are OFF: subscriptions can only be activated by your grant below (an authorized owner action — no payment is faked or claimed).</p>
+      <div id="agbPlanRows">Loading…</div>
+      <h3 style="margin:14px 0 6px">Grant / cancel a subscription (owner action, audited)</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input id="agbUserId" type="number" placeholder="User ID" style="width:110px">
+        <select id="agbPlanSel" style="width:auto"><option value="starter">Starter</option><option value="pro">Pro</option><option value="business">Business</option></select>
+        <select id="agbPeriodSel" style="width:auto"><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select>
+        <button class="btn" id="agbGrantBtn" style="width:auto">Grant subscription</button>
+        <button class="btn" id="agbCancelBtn" style="width:auto;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">Cancel subscription</button>
+        <button class="btn" id="agbCheckBtn" style="width:auto;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">Check user</button>
+      </div>
+      <p class="msg" id="agbMsg"></p>
+      <pre id="agbUserOut" style="white-space:pre-wrap;font-size:12px;color:var(--muted)"></pre>
+    </div>
+
+    <div class="card">
       <h2>🌐 External AI Tools — Providers</h2>
       <p class="sub">These four tools launch users to an external platform — processing happens there, never inside Onno AI. One shared daily quota per user: Free 3 • Pro 10 • Business 20. Destination URLs are restricted to the safety allowlist.</p>
       <div id="extRows">Loading…</div>
@@ -318,7 +335,7 @@ async function load() {
     PRODUCTS = d.products;
     $('main').classList.remove('hidden');
     $('loginMsg').textContent = '✅ Dashboard loaded.'; $('loginMsg').className = 'msg ok';
-    fillCategories(); render(); loadReferral(); loadAiModels(); loadAiLimits(); loadAiProviders(); loadAiAnalytics(); loadExtProviders();
+    fillCategories(); render(); loadReferral(); loadAgentPlans(); loadAiModels(); loadAiLimits(); loadAiProviders(); loadAiAnalytics(); loadExtProviders();
   } catch (e) { $('loginMsg').textContent = '❌ ' + e.message + ' — check the secret and try again.'; $('loginMsg').className = 'msg err'; }
 }
 
@@ -340,6 +357,55 @@ $('refSave').addEventListener('click', async () => {
     loadReferral();
   } catch (e) { $('refMsg').textContent = '❌ ' + e.message; $('refMsg').className = 'msg err'; }
 });
+
+async function loadAgentPlans() {
+  try {
+    const d = await api('/api/owner/agent-plans', { headers: headers() });
+    const q = (p, k) => p.quotas[k];
+    $('agbPlanRows').innerHTML = d.plans.map((p) => `
+      <div style="border-top:1px solid var(--border);padding:10px 0">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <b style="min-width:90px">${esc(p.name)}</b><span style="color:var(--muted);font-size:12px">${esc(p.id)}</span>
+          <label style="font-size:12px">Agents <input type="number" id="agb-q-agents-${p.id}" value="${q(p, 'agents')}" style="width:64px"></label>
+          <label style="font-size:12px">Exec/mo <input type="number" id="agb-q-executions_monthly-${p.id}" value="${q(p, 'executions_monthly')}" style="width:80px"></label>
+          <label style="font-size:12px">KB <input type="number" id="agb-q-kb_docs-${p.id}" value="${q(p, 'kb_docs')}" style="width:64px"></label>
+          <label style="font-size:12px">Flows <input type="number" id="agb-q-automations-${p.id}" value="${q(p, 'automations')}" style="width:64px"></label>
+          <label style="font-size:12px">Stores <input type="number" id="agb-q-stores-${p.id}" value="${q(p, 'stores')}" style="width:64px"></label>
+          <label style="font-size:12px">Team <input type="number" id="agb-q-team_members-${p.id}" value="${q(p, 'team_members')}" style="width:64px"></label>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">
+          <label style="font-size:12px">Monthly ৳ <input type="number" id="agb-pm-${p.id}" value="${p.priceMonthlyPaisa == null ? '' : p.priceMonthlyPaisa / 100}" placeholder="not set" style="width:90px"></label>
+          <label style="font-size:12px">Yearly ৳ <input type="number" id="agb-py-${p.id}" value="${p.priceYearlyPaisa == null ? '' : p.priceYearlyPaisa / 100}" placeholder="not set" style="width:90px"></label>
+          <button class="btn" data-agb-save="${p.id}" style="width:auto">Save plan</button>
+        </div>
+      </div>`).join('');
+    $('agbPlanRows').querySelectorAll('[data-agb-save]').forEach((b) => b.addEventListener('click', async () => {
+      const id = b.getAttribute('data-agb-save');
+      const taka = (v) => v === '' ? null : Math.round(Number(v) * 100);
+      try {
+        await api('/api/owner/agent-plans/' + encodeURIComponent(id), { method: 'PUT', headers: headers(), body: JSON.stringify({
+          quotas: { agents: Number($('agb-q-agents-' + id).value), executions_monthly: Number($('agb-q-executions_monthly-' + id).value), kb_docs: Number($('agb-q-kb_docs-' + id).value), automations: Number($('agb-q-automations-' + id).value), stores: Number($('agb-q-stores-' + id).value), team_members: Number($('agb-q-team_members-' + id).value) },
+          priceMonthlyPaisa: taka($('agb-pm-' + id).value), priceYearlyPaisa: taka($('agb-py-' + id).value) }) });
+        $('agbMsg').textContent = '✅ Saved ' + id + '.'; $('agbMsg').className = 'msg ok';
+      } catch (e) { $('agbMsg').textContent = '❌ ' + e.message; $('agbMsg').className = 'msg err'; }
+    }));
+    const act = async (path, body, okText) => {
+      try {
+        const r = await api(path, { method: 'POST', headers: headers(), body: JSON.stringify(body) });
+        $('agbMsg').textContent = '✅ ' + okText; $('agbMsg').className = 'msg ok';
+        $('agbUserOut').textContent = JSON.stringify(r.subscription, null, 1);
+      } catch (e) { $('agbMsg').textContent = '❌ ' + e.message; $('agbMsg').className = 'msg err'; }
+    };
+    $('agbGrantBtn').onclick = () => act('/api/owner/agent-subscriptions/grant', { userId: Number($('agbUserId').value), planId: $('agbPlanSel').value, period: $('agbPeriodSel').value }, 'Subscription granted (owner action — no payment taken).');
+    $('agbCancelBtn').onclick = () => act('/api/owner/agent-subscriptions/cancel', { userId: Number($('agbUserId').value) }, 'Subscription cancelled — access continues until the period ends.');
+    $('agbCheckBtn').onclick = async () => {
+      try {
+        const r = await api('/api/owner/agent-subscriptions?userId=' + encodeURIComponent($('agbUserId').value), { headers: headers() });
+        $('agbUserOut').textContent = JSON.stringify(r.status, null, 1);
+      } catch (e) { $('agbMsg').textContent = '❌ ' + e.message; $('agbMsg').className = 'msg err'; }
+    };
+  } catch (e) { $('agbPlanRows').textContent = 'Could not load agent plans: ' + e.message; }
+}
 
 async function loadExtProviders() {
   try {

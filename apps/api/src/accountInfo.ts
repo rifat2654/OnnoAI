@@ -2,6 +2,7 @@ import type { Db, User } from './db.js';
 import { getAccountByUserId, publicAccount } from './auth.js';
 import { isOwner } from './config.js';
 import { getReferralSummary, activePremiumExpiry } from './referrals.js';
+import { agentBillingStatus } from './agentBilling.js';
 
 /**
  * THE canonical My Account summary — the Telegram bot and the Mini App both read
@@ -81,6 +82,10 @@ export function getAccountSummary(db: Db, u: User) {
         : { tier: 'Free' as const, status: 'Active', expiresAt: null as string | null, premiumAvailable: false };
     })(),
     referral: getReferralSummary(db, u),
+    // Onno Agents trial/subscription status — the SAME source the
+    // Mini App and Website read (agentBillingStatus), so the bot's
+    // My Account can never disagree with them.
+    agentsBilling: agentBillingStatus(db, u),
     purchases: orders.map((o) => ({
       id: o.id, productId: o.product_id, productTitle: o.product_title, section: o.product_section,
       amountTaka: o.amount_taka, status: o.status, createdAt: o.created_at, paidAt: o.paid_at,

@@ -494,6 +494,50 @@ async function openAgents() {
   }
   agentsView();
 }
+/** Agents trial/subscription card (2026-12-02): one status source —
+ *  GET /api/agents/subscription — the same payload the bot's My
+ *  Account and the website read. While payments are OFF there is NO
+ *  checkout button anywhere; plans show "Price not set" until the
+ *  owner sets prices. */
+async function loadAgentBillingCard() {
+  const host = document.getElementById('agentBillingCard');
+  if (!host) return;
+  try {
+    const [sub, plansRes] = await Promise.all([apiGet('/api/agents/subscription'), apiGet('/api/agents/plans')]);
+    if (!sub || !sub.ok) return;
+    const s = sub.data;
+    const plans = (plansRes && plansRes.ok && plansRes.data.plans) || [];
+    const fmtDate = (isoStr) => { try { return new Date(isoStr).toISOString().slice(0, 10); } catch { return ''; } };
+    let head = '';
+    if (s.state === 'owner') head = `<b>${t('agbOwner')}</b>`;
+    else if (s.state === 'trial') head = `<b>🎁 ${t('agbTrial')}</b> • ${t('agbDaysLeft', { days: s.trial.daysRemaining })} • ${t('agbEnds', { date: fmtDate(s.trial.expiresAt) })}`;
+    else if (s.state === 'subscribed') head = `<b>${t('agbCurrent')}: ${esc(s.plan ? s.plan.name : '')}</b>${s.subscription && s.subscription.currentPeriodEnd ? ' • ' + t('agbEnds', { date: fmtDate(s.subscription.currentPeriodEnd) }) : ''}`;
+    else if (s.state === 'trial_expired') head = `<b>⏰ ${t('agbExpired')}</b>`;
+    else head = `<b>🎁 ${t('agbTrial')}</b> • 30 days`;
+    const price = (p) => p.priceMonthlyPaisa == null ? t('agbPriceNotSet') : '৳' + (p.priceMonthlyPaisa / 100).toLocaleString() + '/mo';
+    host.innerHTML = `
+    <div class="prod" style="cursor:default;margin-bottom:14px">
+      <div class="info" style="width:100%">
+        <h3 style="margin-bottom:6px">🤖 ${t('agbTitle')}</h3>
+        <p style="margin:0 0 6px">${head}</p>
+        ${s.plan ? `<p style="margin:0 0 6px;color:var(--muted);font-size:12.5px">${t('agbUsage', { used: s.usage.executionsUsed, limit: s.usage.executionsLimit })} • ${t('agbAgents', { n: s.plan.quotas.agents })}</p>` : ''}
+        ${s.state === 'none' ? `<button class="btn" id="agbStart" style="width:100%;margin:4px 0 8px">🎁 ${t('agbStart')}</button>` : ''}
+        <div style="display:flex;gap:7px;flex-wrap:wrap;margin:6px 0">
+          ${plans.filter((p) => p.id !== 'trial').map((p) => `<span class="chip" style="cursor:default">${esc(p.name)} — ${t('agbAgents', { n: p.quotas.agents })}, ${t('agbExec', { n: p.quotas.executions_monthly })} • ${price(p)}</span>`).join('')}
+        </div>
+        <p style="margin:0;color:var(--muted);font-size:12px">💳 ${t('agbPayOff')}</p>
+      </div>
+    </div>`;
+    const startBtn = document.getElementById('agbStart');
+    if (startBtn) startBtn.onclick = async () => {
+      startBtn.disabled = true;
+      const r = await apiSend('/api/agents/trial/activate', 'POST', {});
+      if (r.ok) loadAgentBillingCard();
+      else startBtn.disabled = false;
+    };
+  } catch { /* the card is informational; the agents UI works without it */ }
+}
+
 function agentsView() {
   const meta = state.config.sections.find((x) => x.id === 'agents');
   const tab = state.agentTab;
@@ -542,11 +586,13 @@ function agentsView() {
   }
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>${esc(meta.title)}</h2><span>${(state.agents || []).length}</span></div>
+    <div id="agentBillingCard"></div>
     <div class="seg" role="group" style="margin-bottom:14px">
       <button data-atab="explore" aria-pressed="${tab === 'explore'}">${t('exploreAgents')}</button>
       <button data-atab="mine" aria-pressed="${tab === 'mine'}">${t('myAgents')}</button>
     </div>
     ${body}`;
+  loadAgentBillingCard();
   $app.querySelectorAll('[data-atab]').forEach((b) => b.addEventListener('click', () => { state.agentTab = b.dataset.atab; haptic('select'); agentsView(); }));
   $app.querySelectorAll('[data-acat]').forEach((b) => b.addEventListener('click', () => { state.agentCategory = b.dataset.acat; haptic('select'); agentsView(); }));
   const input = document.getElementById('aq');
