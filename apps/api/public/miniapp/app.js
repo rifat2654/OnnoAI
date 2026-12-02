@@ -3136,6 +3136,7 @@ function mediaToolBody(tool) {
     <button class="btn" id="mPick" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-bottom:8px">📎 ${t('chooseFile')}</button>
     <input id="mFile" type="file" accept="${accept}" ${multi ? 'multiple' : ''} hidden>
     <div class="chip" id="mFileChip" style="margin:0 0 8px;display:none"></div>
+    ${tool.engine === 'onnx' ? `<p style="color:var(--muted);font-size:12px;margin:0 2px 8px">${t('onnxNote')}</p>` : ''}
     ${mediaControlsHtml(tool)}
     <button class="btn" id="mRun" style="width:100%;margin-top:4px">▶ ${t('procBtn')}</button>
     <button class="btn" id="mCancel" hidden style="width:100%;margin-top:8px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">✕ ${t('mediaCancel')}</button>
@@ -3532,6 +3533,87 @@ async function runPdfTool(tool, files) {
   throw new Error('unsupported pdf op');
 }
 /* ================= Stage 7: data tools (CSV + charts) ================= */
+/* Stage 9B: on-device AI models via ONNX Runtime Web (MIT) — the
+ * runtime + models are vendored; photos never leave the phone.
+ * Providers: WebGPU when the device exposes it, WASM otherwise. */
+function loadOrt() {
+  if (!window.__ortP) {
+    window.__ortP = import('./vendor/ort/ort.webgpu.min.mjs').then((ort) => {
+      ort.env.wasm.wasmPaths = new URL('./vendor/ort/', document.baseURI).href;
+      ort.env.wasm.numThreads = 1;
+      return ort;
+    });
+  }
+  return window.__ortP;
+}
+const __ortSessions = {};
+async function ortSession(name) {
+  if (!__ortSessions[name]) {
+    const ort = await loadOrt();
+    const providers = (typeof navigator !== 'undefined' && 'gpu' in navigator) ? ['webgpu', 'wasm'] : ['wasm'];
+    const sess = await ort.InferenceSession.create(new URL('./vendor/models/' + name, document.baseURI).href, { executionProviders: providers });
+    sess.__ort = ort;
+    __ortSessions[name] = sess;
+  }
+  return __ortSessions[name];
+}
+
+async function runOnnxTool(tool, files) {
+  const O = window.ONNO_ONNX;
+  const loaded = await loadImgEl(files[0]);
+  const img = loaded.img;
+  const W = img.naturalWidth, H = img.naturalHeight;
+  if (tool.op === 'bgrm') {
+    const S = 320;
+    const small = document.createElement('canvas');
+    small.width = S; small.height = S;
+    const sctx = small.getContext('2d', { willReadFrequently: true });
+    sctx.drawImage(img, 0, 0, S, S);
+    const px = sctx.getImageData(0, 0, S, S).data;
+    const sess = await ortSession('u2netp.onnx');
+    const ort = sess.__ort;
+    const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', O.u2netInput(px, S), [1, 3, S, S]) });
+    const alpha = O.maskAlpha(out[sess.outputNames[0]].data);
+    const maskCv = document.createElement('canvas');
+    maskCv.width = S; maskCv.height = S;
+    const mctx = maskCv.getContext('2d');
+    const mImg = mctx.createImageData(S, S);
+    for (let i = 0; i < S * S; i++) { mImg.data[i * 4] = 255; mImg.data[i * 4 + 1] = 255; mImg.data[i * 4 + 2] = 255; mImg.data[i * 4 + 3] = alpha[i]; }
+    mctx.putImageData(mImg, 0, 0);
+    const full = document.createElement('canvas');
+    full.width = W; full.height = H;
+    const fctx = full.getContext('2d');
+    fctx.drawImage(img, 0, 0);
+    fctx.globalCompositeOperation = 'destination-in';
+    fctx.drawImage(maskCv, 0, 0, W, H);
+    URL.revokeObjectURL(loaded.url);
+    const blob = await new Promise((r) => full.toBlob(r, 'image/png'));
+    return { blob, mime: 'image/png', name: 'onno-nobg.png' };
+  }
+  const MAXW = 512;
+  const scale = Math.min(1, MAXW / W);
+  const iw = Math.max(1, Math.round(W * scale)), ih = Math.max(1, Math.round(H * scale));
+  const cv = document.createElement('canvas');
+  cv.width = iw; cv.height = ih;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, iw, ih);
+  URL.revokeObjectURL(loaded.url);
+  const px = ctx.getImageData(0, 0, iw, ih).data;
+  const sess = await ortSession('realesr-general-x4v3.onnx');
+  const ort = sess.__ort;
+  const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', O.esrganInput(px, iw, ih), [1, 3, ih, iw]) });
+  const o = out[sess.outputNames[0]];
+  const ow = o.dims[3], oh = o.dims[2];
+  const ocv = document.createElement('canvas');
+  ocv.width = ow; ocv.height = oh;
+  const octx = ocv.getContext('2d');
+  const oImg = octx.createImageData(ow, oh);
+  oImg.data.set(O.esrganOutput(o.data, ow, oh));
+  octx.putImageData(oImg, 0, 0);
+  const blob = await new Promise((r) => ocv.toBlob(r, 'image/png'));
+  return { blob, mime: 'image/png', name: 'onno-upscaled.png' };
+}
+
 async function runDataTool(tool, files) {
   const D = window.ONNO_DATA;
   if (tool.op === 'csv') {
@@ -3673,6 +3755,9 @@ function wireMediaTool(tool) {
         if (result.name) outName = result.name;
       } else if (tool.engine === 'data') {
         result = await runDataTool(tool, files);
+        if (result.name) outName = result.name;
+      } else if (tool.engine === 'onnx') {
+        result = await runOnnxTool(tool, files);
         if (result.name) outName = result.name;
       } else {
         if (pw) pw.hidden = false;
@@ -3873,7 +3958,7 @@ function openToolSheet(id) {
           <button class="btn" id="toolDownload" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('downloadBtn')}</button>
         </div>
       </div>`;
-  } else if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf' || tool.engine === 'data') && tool.status === 'active') {
+  } else if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf' || tool.engine === 'data' || tool.engine === 'onnx') && tool.status === 'active') {
     body = mediaToolBody(tool);
   } else if (tool.engine === 'pptx' && tool.status === 'active') {
     body = `
@@ -3927,7 +4012,7 @@ function openToolSheet(id) {
   ov.addEventListener('click', (e) => { if (e.target === ov) closeToolSheet(); });
   document.getElementById('toolClose').onclick = () => closeToolSheet();
   document.getElementById('toolFav').onclick = (e) => { const on = toolToggleFav(id); e.currentTarget.textContent = on ? '⭐' : '☆'; haptic('select'); };
-  if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf' || tool.engine === 'data') && tool.status === 'active') wireMediaTool(tool);
+  if ((tool.engine === 'canvas' || tool.engine === 'ffmpeg' || tool.engine === 'pdf' || tool.engine === 'data' || tool.engine === 'onnx') && tool.status === 'active') wireMediaTool(tool);
   if (tool.engine === 'pptx' && tool.status === 'active') {
     const genBtn = document.getElementById('pGen');
     if (genBtn) genBtn.onclick = async () => {
