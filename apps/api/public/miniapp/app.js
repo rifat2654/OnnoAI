@@ -945,6 +945,30 @@ function showShopify(credId, label, tab) {
   paint();
 }
 
+/* TikTok view (Stage 2 step 8): the owner's own account —
+ * profile + videos, read-only (Display API). Posting is not
+ * offered: it needs TikTok's app audit, which has not been sought. */
+function showTikTok(credId, label) {
+  state.view = 'tiktok';
+  navRegister('tiktok:' + credId, () => showTikTok(credId, label));
+  $app.innerHTML = `
+    <button class="link-btn" id="ttBack">← ${t('back')}</button>
+    <div class="section-title"><h2>🎵 ${esc(label || 'TikTok')}</h2></div>
+    <div id="ttBody"><p class="sub" style="text-align:left">…</p></div>`;
+  document.getElementById('ttBack').onclick = () => { if (!navBack()) showView('account'); };
+  const body = document.getElementById('ttBody');
+  const paint = async () => {
+    const [pr, vr] = await Promise.all([apiGet(`/api/stores/tiktok/${credId}/profile`), apiGet(`/api/stores/tiktok/${credId}/videos`)]);
+    if (state.view !== 'tiktok' || !document.getElementById('ttBody')) return;
+    if (!pr.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(pr.data.error) || t('storeLoadFailed'))}</p>`; return; }
+    const p = pr.data.profile;
+    const vs = vr.ok ? (vr.data.videos || []) : [];
+    body.innerHTML = `<div class="item" style="margin-bottom:12px"><span class="k"><b>${esc(p.displayName)}</b>${p.verified ? ' ✓' : ''}<br><small style="color:var(--muted)">${p.followers ?? '—'} ${t('socialFollowers')} · ${p.following ?? '—'} ${t('ttFollowing')} · ♥ ${p.likes ?? '—'} · ${p.videoCount ?? '—'} ${t('ttVideos')}${p.bio ? '<br>' + esc(p.bio) : ''}</small></span></div>`
+      + (vs.length ? `<div class="list">${vs.map((v) => `<div class="item"><span class="k">${esc((v.title || v.description || '').slice(0, 120))}<br><small style="color:var(--muted)">▶ ${v.views} ${t('ttViews')} · ♥ ${v.likes} · 💬 ${v.comments} · ↗ ${v.shares} · ${v.duration}s</small></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('ttNoVideos')}</p>`);
+  };
+  paint();
+}
+
 /* WooCommerce store view (Stage 2 step 5): the owner's own store —
  * products + orders read live through the vault connection; the one
  * write (order status) is confirmed here before it is sent. */
@@ -2037,7 +2061,7 @@ function renderAccount(s) {
     const creds = lr.ok ? lr.data.credentials : [];
     const providers = st.data.providers || [];
     box.innerHTML = `
-      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'shopify' ? `<br><button class="link-btn" data-shop-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-shop-open="${c.id}" data-shop-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-shop-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
+      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'shopify' ? `<br><button class="link-btn" data-shop-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-shop-open="${c.id}" data-shop-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-shop-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'tiktok' ? `<br><button class="link-btn" data-tt-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-tt-open="${c.id}" data-tt-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-tt-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
       ${st.data.configured ? `
       <div class="form-card" style="margin-top:12px;max-width:none">
         <div class="field" style="margin-top:0"><label>${t('vaultProvider')}</label>
@@ -2081,6 +2105,16 @@ function renderAccount(s) {
     }));
     box.querySelectorAll('[data-shop-open]').forEach((b) => b.addEventListener('click', () => {
       showShopify(Number(b.getAttribute('data-shop-open')), b.getAttribute('data-shop-label') || 'Shopify', 'products');
+    }));
+    box.querySelectorAll('[data-tt-test]').forEach((b) => b.addEventListener('click', async () => {
+      const id = Number(b.getAttribute('data-tt-test'));
+      const msg = box.querySelector(`[data-tt-test-msg="${id}"]`);
+      if (msg) msg.textContent = t('storeTesting');
+      const r = await apiSend(`/api/stores/tiktok/${id}/test`, 'POST', {});
+      if (msg) msg.textContent = r.ok ? t('socialConnectedOk') + (r.data.profile ? ' — ' + r.data.profile.displayName : '') : (et(r.data.error) || t('storeLoadFailed'));
+    }));
+    box.querySelectorAll('[data-tt-open]').forEach((b) => b.addEventListener('click', () => {
+      showTikTok(Number(b.getAttribute('data-tt-open')), b.getAttribute('data-tt-label') || 'TikTok');
     }));
     const provSel = document.getElementById('vaultProvider');
     if (provSel) {

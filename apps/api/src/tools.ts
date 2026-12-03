@@ -20,6 +20,7 @@ import { findCredential, getCredentialPayload } from './vault.js';
 import { wooListProducts, wooListOrders, wooGetOrder, WooError } from './woocommerce.js';
 import { metaGetPage, metaListPosts, metaGetInstagram, metaListIgMedia, MetaError } from './meta.js';
 import { shopifyListProducts, shopifyListOrders, shopifyGetOrder, ShopifyError } from './shopify.js';
+import { tiktokGetProfile, tiktokListVideos, TikTokError } from './tiktok.js';
 
 export interface ToolDef { id: string; name: string; description: string; argsHint: string }
 export const TOOL_CATALOG: ToolDef[] = [
@@ -31,6 +32,7 @@ export const TOOL_CATALOG: ToolDef[] = [
   { id: 'code_check', name: 'Code check', description: 'Static syntax check for JavaScript / TypeScript / JSON / HTML snippets.', argsHint: '{"path": "main.js", "content": "...code..."}' },
   { id: 'store_lookup', name: 'Store lookup (WooCommerce / Shopify)', description: 'Look up products and orders in the store (WooCommerce or Shopify) connected by the agent\'s owner. Read-only.', argsHint: '{"type": "products", "query": "t-shirt"} or {"type": "orders"} or {"type": "order", "orderId": 123}' },
   { id: 'social_lookup', name: 'Social lookup (Facebook / Instagram)', description: 'Read the Facebook Page and Instagram content connected by the agent\'s owner: type=page (profile), type=posts (recent Page posts with engagement), type=instagram (profile), type=media (recent Instagram media). Read-only; customer conversations are never exposed.', argsHint: '{"type": "posts"}' },
+  { id: 'social_lookup_tiktok', name: 'TikTok lookup', description: 'Read the TikTok profile and recent videos of the account connected by the agent\'s owner. Read-only.', argsHint: '{}' },
 ];
 export const TOOL_IDS = new Set(TOOL_CATALOG.map((t) => t.id));
 export function validTools(input: unknown): string[] {
@@ -221,6 +223,27 @@ export async function runTool(db: Db, toolId: string, args: Record<string, unkno
           return { ok: true, text: posts.map((p) => `${p.createdTime.slice(0, 10)} — "${p.message.slice(0, 160)}" — ♥ ${p.likes}, 💬 ${p.comments}, ↗ ${p.shares}`).join('\n') };
         } catch (e: any) {
           if (e instanceof MetaError) return { ok: false, text: `Social lookup failed: ${e.message} Tell the user the connected account could not be read right now.` };
+          throw e;
+        }
+      }
+      case 'social_lookup_tiktok': {
+        // TikTok (Stage 2 step 8): the agent owner's own account
+        // profile + recent videos, read-only (Display API).
+        const ownerId = ctx.storeOwnerId ?? ctx.userId;
+        const tt = findCredential(db, ownerId, 'tiktok');
+        if (!tt) return { ok: false, text: 'No TikTok account is connected for this agent. Tell the user TikTok lookup is unavailable until they connect TikTok in My Account.' };
+        let payload: Record<string, string> | null;
+        try { payload = getCredentialPayload(db, ownerId, tt.id); } catch { return { ok: false, text: 'The TikTok credentials could not be read (secure storage unavailable). Tell the user TikTok lookup is unavailable right now.' }; }
+        if (!payload) return { ok: false, text: 'No TikTok account is connected for this agent.' };
+        const cred = { accessToken: payload.accessToken, refreshToken: payload.refreshToken || undefined, openId: payload.openId || undefined };
+        try {
+          const profile = await tiktokGetProfile(cred);
+          const { videos } = await tiktokListVideos(cred, 5);
+          const head = `TikTok "${profile.displayName}" — ${profile.followers ?? '?'} followers, ${profile.likes ?? '?'} total likes, ${profile.videoCount ?? '?'} videos.`;
+          if (!videos.length) return { ok: true, text: head + ' No videos found.' };
+          return { ok: true, text: head + '\nRecent videos:\n' + videos.map((v) => `"${(v.title || v.description).slice(0, 100)}" — ▶ ${v.views}, ♥ ${v.likes}, 💬 ${v.comments}`).join('\n') };
+        } catch (e: any) {
+          if (e instanceof TikTokError) return { ok: false, text: `TikTok lookup failed: ${e.message} Tell the user the connected account could not be read right now.` };
           throw e;
         }
       }

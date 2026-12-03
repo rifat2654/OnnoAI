@@ -229,6 +229,7 @@ faq: [
     storeOpenBtn: 'Open store', storeTestBtn: 'Test connection', storeTesting: 'Testing…', storeConnectedOk: 'Connected ✓ — WooCommerce {v}', storeTitle: 'My Store', storeProductsTab: 'Products', storeOrdersTab: 'Orders', storeSearchPh: 'Search products…', storeNoProducts: 'No products found.', storeNoOrders: 'No orders yet.', storeOrderItems: 'items', storeChangeStatus: 'Change status', storeStatusUpdated: 'Status updated ✓', storeLoadFailed: 'Could not load the store data.',
     socialOpenBtn: 'Open', socialConnectedOk: 'Connected ✓', socialTitle: 'Social', socialPageTab: 'Page', socialPostsTab: 'Posts', socialInboxTab: 'Inbox', socialIgTab: 'Instagram', socialFollowers: 'followers', socialPublishPh: 'Write a post for your Page…', socialPublishBtn: 'Publish', socialPublished: 'Published ✓', socialReplyPh: 'Write a reply…', socialSendBtn: 'Send', socialReplySent: 'Reply sent ✓', socialNoPosts: 'No posts yet.', socialNoConvs: 'No conversations yet.', socialNoMedia: 'No media yet.', socialUnread: 'unread',
     shopTagsPh: 'Tags (comma separated)', shopNotePh: 'Order note…', shopSaveDetailsBtn: 'Save details', shopDetailsSaved: 'Saved ✓',
+    ttFollowing: 'following', ttVideos: 'videos', ttNoVideos: 'No videos yet.', ttViews: 'views',
   },
   bn: {
     navHome: 'হোম', navExplore: 'এক্সপ্লোর', navAccount: 'আমার অ্যাকাউন্ট', navSettings: 'সেটিংস',
@@ -456,6 +457,7 @@ faq: [
     storeOpenBtn: 'স্টোর খুলুন', storeTestBtn: 'সংযোগ পরীক্ষা', storeTesting: 'পরীক্ষা চলছে…', storeConnectedOk: 'সংযুক্ত ✓ — WooCommerce {v}', storeTitle: 'আমার স্টোর', storeProductsTab: 'পণ্য', storeOrdersTab: 'অর্ডার', storeSearchPh: 'পণ্য খুঁজুন…', storeNoProducts: 'কোনো পণ্য পাওয়া যায়নি।', storeNoOrders: 'এখনো কোনো অর্ডার নেই।', storeOrderItems: 'টি আইটেম', storeChangeStatus: 'স্ট্যাটাস বদলান', storeStatusUpdated: 'স্ট্যাটাস আপডেট হয়েছে ✓', storeLoadFailed: 'স্টোরের ডেটা লোড করা যায়নি।',
     socialOpenBtn: 'খুলুন', socialConnectedOk: 'সংযুক্ত ✓', socialTitle: 'সোশ্যাল', socialPageTab: 'পেজ', socialPostsTab: 'পোস্ট', socialInboxTab: 'ইনবক্স', socialIgTab: 'ইনস্টাগ্রাম', socialFollowers: 'ফলোয়ার', socialPublishPh: 'আপনার পেজের জন্য পোস্ট লিখুন…', socialPublishBtn: 'প্রকাশ করুন', socialPublished: 'প্রকাশিত হয়েছে ✓', socialReplyPh: 'উত্তর লিখুন…', socialSendBtn: 'পাঠান', socialReplySent: 'উত্তর পাঠানো হয়েছে ✓', socialNoPosts: 'এখনো কোনো পোস্ট নেই।', socialNoConvs: 'এখনো কোনো কথোপকথন নেই।', socialNoMedia: 'এখনো কোনো মিডিয়া নেই।', socialUnread: 'অপঠিত',
     shopTagsPh: 'ট্যাগ (কমা দিয়ে আলাদা)', shopNotePh: 'অর্ডারের নোট…', shopSaveDetailsBtn: 'সেভ করুন', shopDetailsSaved: 'সেভ হয়েছে ✓',
+    ttFollowing: 'ফলোয়িং', ttVideos: 'ভিডিও', ttNoVideos: 'এখনো কোনো ভিডিও নেই।', ttViews: 'ভিউ',
   },
   sections: {
     en: {},
@@ -727,6 +729,7 @@ faq: [
     storeOpenBtn: 'स्टोर खोलें', storeTestBtn: 'कनेक्शन जांचें', storeTesting: 'जांच हो रही है…', storeConnectedOk: 'कनेक्टेड ✓ — WooCommerce {v}', storeTitle: 'मेरा स्टोर', storeProductsTab: 'उत्पाद', storeOrdersTab: 'ऑर्डर', storeSearchPh: 'उत्पाद खोजें…', storeNoProducts: 'कोई उत्पाद नहीं मिला।', storeNoOrders: 'अभी कोई ऑर्डर नहीं।', storeOrderItems: 'आइटम', storeChangeStatus: 'स्थिति बदलें', storeStatusUpdated: 'स्थिति अपडेट हुई ✓', storeLoadFailed: 'स्टोर डेटा लोड नहीं हो सका।',
     socialOpenBtn: 'खोलें', socialConnectedOk: 'कनेक्टेड ✓', socialTitle: 'सोशल', socialPageTab: 'पेज', socialPostsTab: 'पोस्ट', socialInboxTab: 'इनबॉक्स', socialIgTab: 'इंस्टाग्राम', socialFollowers: 'फ़ॉलोअर्स', socialPublishPh: 'अपने पेज के लिए पोस्ट लिखें…', socialPublishBtn: 'प्रकाशित करें', socialPublished: 'प्रकाशित हुआ ✓', socialReplyPh: 'जवाब लिखें…', socialSendBtn: 'भेजें', socialReplySent: 'जवाब भेजा गया ✓', socialNoPosts: 'अभी कोई पोस्ट नहीं।', socialNoConvs: 'अभी कोई बातचीत नहीं।', socialNoMedia: 'अभी कोई मीडिया नहीं।', socialUnread: 'अपठित',
     shopTagsPh: 'टैग (कॉमा से अलग)', shopNotePh: 'ऑर्डर नोट…', shopSaveDetailsBtn: 'सेव करें', shopDetailsSaved: 'सेव हुआ ✓',
+    ttFollowing: 'फ़ॉलोइंग', ttVideos: 'वीडियो', ttNoVideos: 'अभी कोई वीडियो नहीं।', ttViews: 'व्यू',
 };
 I18N.sections.hi = {
   chat: { tagline: 'चैट, 100+ टूल और वेबसाइट बिल्डर', description: 'आपका Universal AI Workspace — चैट करें, 100+ टूल इस्तेमाल करें और Website & App Builder से वेबसाइट बनाएँ।', features: ['AI चैट और वॉइस', '100+ AI टूल', 'वेबसाइट और ऐप बिल्डर'] },
@@ -984,6 +987,7 @@ faq: [
     storeOpenBtn: 'فتح المتجر', storeTestBtn: 'اختبار الاتصال', storeTesting: 'جارٍ الاختبار…', storeConnectedOk: 'متصل ✓ — WooCommerce {v}', storeTitle: 'متجري', storeProductsTab: 'المنتجات', storeOrdersTab: 'الطلبات', storeSearchPh: 'ابحث في المنتجات…', storeNoProducts: 'لم يتم العثور على منتجات.', storeNoOrders: 'لا توجد طلبات بعد.', storeOrderItems: 'عناصر', storeChangeStatus: 'تغيير الحالة', storeStatusUpdated: 'تم تحديث الحالة ✓', storeLoadFailed: 'تعذر تحميل بيانات المتجر.',
     socialOpenBtn: 'فتح', socialConnectedOk: 'متصل ✓', socialTitle: 'التواصل', socialPageTab: 'الصفحة', socialPostsTab: 'المنشورات', socialInboxTab: 'البريد', socialIgTab: 'إنستغرام', socialFollowers: 'متابع', socialPublishPh: 'اكتب منشورًا لصفحتك…', socialPublishBtn: 'نشر', socialPublished: 'تم النشر ✓', socialReplyPh: 'اكتب ردًا…', socialSendBtn: 'إرسال', socialReplySent: 'تم إرسال الرد ✓', socialNoPosts: 'لا توجد منشورات بعد.', socialNoConvs: 'لا توجد محادثات بعد.', socialNoMedia: 'لا توجد وسائط بعد.', socialUnread: 'غير مقروء',
     shopTagsPh: 'الوسوم (مفصولة بفواصل)', shopNotePh: 'ملاحظة الطلب…', shopSaveDetailsBtn: 'حفظ', shopDetailsSaved: 'تم الحفظ ✓',
+    ttFollowing: 'يتابع', ttVideos: 'فيديوهات', ttNoVideos: 'لا توجد فيديوهات بعد.', ttViews: 'مشاهدة',
 };
 I18N.sections.ar = {
   chat: { tagline: 'محادثة و+100 أداة ومنشئ مواقع', description: 'مساحة عمل الذكاء الاصطناعي الشاملة — تحدث، استخدم أكثر من 100 أداة، وابنِ مواقع باستخدام منشئ المواقع والتطبيقات.', features: ['محادثة وصوت بالذكاء الاصطناعي', 'أكثر من 100 أداة', 'منشئ المواقع والتطبيقات'] },

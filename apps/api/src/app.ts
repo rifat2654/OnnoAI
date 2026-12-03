@@ -58,6 +58,7 @@ import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, upd
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, WooError, type WooCred } from './woocommerce.js';
 import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, MetaError, type MetaCred } from './meta.js';
 import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, ShopifyError, type ShopifyCred } from './shopify.js';
+import { tiktokTestConnection, tiktokGetProfile, tiktokListVideos, TikTokError, type TikTokCred } from './tiktok.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
@@ -897,6 +898,53 @@ export function createApp(db: Db) {
     if (typeof req.body?.note === 'string') patch.note = req.body.note;
     if (patch.tags === undefined && patch.note === undefined) return res.status(400).json({ error: 'Provide tags or a note to update.' });
     return withShopify(res, u, req.params.credId, async (cred) => ({ order: await shopifyUpdateOrderDetails(cred, Number(req.params.orderId), patch) }));
+  });
+
+  /* ---------- TikTok connector (Agents Stage 2, step 8) ----------
+   * Approval-gated by TikTok's model: tokens exist only via
+   * Login Kit OAuth through a TikTok developer app; posting and
+   * TikTok Shop need TikTok's own audit/partner approval — not
+   * built, never claimed. Read-only Display API (profile +
+   * videos) through the vault. */
+  async function withTikTok(res: any, u: any, credIdRaw: string, fn: (cred: TikTokCred) => Promise<any>): Promise<any> {
+    const credId = Number(credIdRaw);
+    const meta = Number.isInteger(credId) && credId > 0
+      ? listCredentials(db, u.id).find((c) => c.id === credId && c.provider === 'tiktok')
+      : undefined;
+    if (!meta) return res.status(404).json({ error: 'TikTok connection not found.' });
+    try {
+      const payload = getCredentialPayload(db, u.id, meta.id);
+      if (!payload) return res.status(404).json({ error: 'TikTok connection not found.' });
+      const out = await fn({ accessToken: payload.accessToken, refreshToken: payload.refreshToken || undefined, openId: payload.openId || undefined });
+      return res.json(out);
+    } catch (e) {
+      if (e instanceof VaultNotConfiguredError) return res.status(503).json({ code: e.code, error: 'Secure credential storage is not configured on the server yet.' });
+      if (e instanceof TikTokError) {
+        const status = e.code === 'NOT_FOUND' ? 404 : 502;
+        return res.status(status).json({ code: e.code, error: e.message });
+      }
+      throw e;
+    }
+  }
+  app.get('/api/stores/tiktok', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json({ connections: listCredentials(db, u.id).filter((c) => c.provider === 'tiktok') });
+  });
+  app.post('/api/stores/tiktok/:credId/test', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withTikTok(res, u, req.params.credId, async (cred) => tiktokTestConnection(cred));
+  });
+  app.get('/api/stores/tiktok/:credId/profile', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withTikTok(res, u, req.params.credId, async (cred) => ({ profile: await tiktokGetProfile(cred) }));
+  });
+  app.get('/api/stores/tiktok/:credId/videos', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withTikTok(res, u, req.params.credId, (cred) => tiktokListVideos(cred));
   });
 
   // Sign out every web login session for this account (Telegram identity is unaffected).
