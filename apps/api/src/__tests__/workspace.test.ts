@@ -522,7 +522,7 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=54');
+    expect(html).toContain('app.js?v=55');
   });
 });
 
@@ -636,5 +636,17 @@ describe('Session-expiry safety net (Button Audit #2 follow-up)', () => {
   it('a fresh login re-arms the net; the note exists in all four languages', () => {
     expect(appJs.split('sessionExpiredHandled = false; state.sessionExpired = false;').length - 1).toBe(2);
     expect(i18nJs.split('sessionExpired:').length - 1).toBe(4);
+  });
+});
+
+describe('Guest dead-end fix (Button Audit #2: signed-out visitors hit error pages)', () => {
+  const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+  const i18nJs = readFileSync(new URL('../../public/miniapp/i18n.js', import.meta.url), 'utf8');
+  it('gated views route signed-out visitors to Login instead of an error page', () => {
+    expect(appJs).toContain('function gatedFail(msg)');
+    expect(appJs).toContain("if (!state.user && !state.sessionExpired) return loginView(t('loginRequired'));");
+    // chat (list + messages + agent chat), studio, course detail, code editor
+    expect(appJs.split('return gatedFail(').length - 1).toBe(6);
+    expect(i18nJs.split('loginRequired:').length - 1).toBe(4);
   });
 });

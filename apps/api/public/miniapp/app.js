@@ -105,6 +105,15 @@ function loadingView() {
     <div class="skel" style="height:22px;width:45%;margin:24px 0 12px"></div>
     <div class="grid">${'<div class="skel" style="height:158px"></div>'.repeat(4)}</div>`;
 }
+/* A user-gated view whose load failed: a signed-out visitor gets
+ * the Login screen (not a bare error page — that was a dead end
+ * found in Button Audit #2); a signed-in user gets the error page;
+ * an expired session is handled by errorView's own guard. */
+function gatedFail(msg) {
+  $app.innerHTML = '';
+  if (!state.user && !state.sessionExpired) return loginView(t('loginRequired'));
+  return errorView(msg);
+}
 function errorView(msg) {
   // A just-expired session already routed to Login inside apiGet —
   // never paint an error page over it.
@@ -1077,14 +1086,14 @@ async function openOnnoChat() {
   $app.innerHTML = `<div class="skel" style="height:60px;margin-bottom:12px"></div><div class="skel" style="height:200px"></div>`;
   const list = await apiGet('/api/chat/conversations');
   if (state.view !== 'chat' || state.chatMode !== 'onno') return;
-  if (!list.ok) { $app.innerHTML = ''; return errorView(t('couldNotLoadChat')); }
+  if (!list.ok) return gatedFail(t('couldNotLoadChat'));
   state.aiConfigured = !!list.data.aiConfigured;
   state.chatConversationId = list.data.activeConversationId;
   const active = (list.data.conversations || []).find((c) => c.id === state.chatConversationId);
   state.chatModel = active ? (active.model || null) : null;
   const msgs = await apiGet(`/api/chat/conversations/${state.chatConversationId}/messages`);
   if (state.view !== 'chat' || state.chatMode !== 'onno') return;
-  if (!msgs.ok) { $app.innerHTML = ''; return errorView(t('couldNotLoadChat')); }
+  if (!msgs.ok) return gatedFail(t('couldNotLoadChat'));
   state.chatMessages = msgs.data.messages;
   chatView();
   loadModels();
@@ -1333,7 +1342,7 @@ async function agentChat(a) {
   $app.innerHTML = `<div class="skel" style="height:60px;margin-bottom:12px"></div><div class="skel" style="height:200px"></div>`;
   const { ok, data } = await apiGet(`/api/agents/${a.id}/messages`);
   if (state.view !== 'chat') return;
-  if (!ok) { $app.innerHTML = ''; return errorView(t('couldNotLoadChat')); }
+  if (!ok) return gatedFail(t('couldNotLoadChat'));
   state.chatMessages = data.messages; state.aiConfigured = !!data.aiConfigured;
   state.chatConversationId = data.conversationId || null;
   chatView();
@@ -2191,7 +2200,7 @@ async function codeEditorView() {
   const pid = state.codeProjectId;
   if (!pid) { navigate('code'); return; }
   const r = await apiGet('/api/code/projects/' + pid + '/files');
-  if (!r.ok) { $app.innerHTML = ''; return errorView(t('loadError')); }
+  if (!r.ok) return gatedFail(t('loadError'));
   const project = r.data.project;
   const files = r.data.files;
   if (!state.codePath || !files.some((f) => f.path === state.codePath)) state.codePath = files.length ? files[0].path : null;
@@ -2458,7 +2467,7 @@ async function courseView(id) {
   navRegister('course:' + id, () => courseView(id));
   state.view = 'course';
   const r = await apiGet('/api/courses/' + id);
-  if (!r.ok) { $app.innerHTML = ''; return errorView(t('loadError')); }
+  if (!r.ok) return gatedFail(t('loadError'));
   const c = r.data.course;
   const lessons = r.data.lessons;
   $app.innerHTML = `
@@ -2494,7 +2503,7 @@ async function studioView() {
   state.view = 'studio';
   const r = await apiGet('/api/studio/projects');
   if (state.view !== 'studio') return;
-  if (!r.ok) { $app.innerHTML = ''; return errorView(t('loadError')); }
+  if (!r.ok) return gatedFail(t('loadError'));
   const __flash = window.__studioFlash || null; window.__studioFlash = null;
   const projects = r.data.projects;
   $app.innerHTML = `

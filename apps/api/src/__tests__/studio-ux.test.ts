@@ -187,7 +187,11 @@ describe('Studio navigation regression — the button must never die silently', 
   });
   it('a failed projects request shows a visible error — never a silent dead screen', () => {
     expect(studio).toContain('if (!r.ok)');
-    expect(studio).toContain("errorView(t('loadError'))");
+    // Via gatedFail: signed-in users get the visible error page;
+    // signed-out visitors get the Login screen (Button Audit #2
+    // dead-end fix) — both are visible, actionable outcomes.
+    expect(studio).toContain("gatedFail(t('loadError'))");
+    expect(appJs).toContain('return errorView(msg);');
     expect(studio).not.toContain('r.ok ? r.data.projects : []');
   });
   it('the generic section page shows the REAL status badge, not always Coming Soon', () => {
