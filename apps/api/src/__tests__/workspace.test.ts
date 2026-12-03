@@ -522,7 +522,7 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=49');
+    expect(html).toContain('app.js?v=50');
   });
 });
 
@@ -553,5 +553,29 @@ describe('Button audit #2 fixes (live-verified failures, 2026-12-03)', () => {
     expect(appJs).toContain("msg(t('reminderNeedTextTime'), false)");
     expect(i18nJs).toContain('flowStepTextRequired');
     expect(i18nJs).toContain('reminderNeedTextTime');
+  });
+});
+
+describe('Button audit #2 fixes, round 2 (live pass 2 failures, 2026-12-03)', () => {
+  const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+  it('search matching is word-aware — "writer" finds Writing (prefix-overlap rule)', () => {
+    expect(appJs).toContain('function searchHit(hay, q)');
+    expect(appJs).toContain('searchHit((tp.name');
+    expect(appJs).toContain('i >= 4');
+  });
+  it('the hub Generate-an-image item opens the WORKING text2img tool, not the native dead end', () => {
+    expect(appJs).toContain("else if (id === 'image') { closeSheet(); openToolSheet('text2img'); }");
+  });
+  it('tool statuses sync from the server catalog — no stale Pending in the Mini App', () => {
+    expect(appJs).toContain('function syncToolStatuses()');
+    expect(appJs).toContain("apiGet('/api/tool-catalog')");
+    expect(appJs).toContain('state.toolStatusSynced = true');
+  });
+  it('the chat drawer button toggles, not only opens', () => {
+    expect(appJs).toContain('if (state.chatDrawer) closeChatDrawer(); else openChatDrawer();');
+  });
+  it('the server catalog serializes the view route (research/studio/kb/code sheets need it)', () => {
+    const appTs = readFileSync(new URL('../app.ts', import.meta.url), 'utf8');
+    expect(appTs).toContain('view: t.view ?? null');
   });
 });

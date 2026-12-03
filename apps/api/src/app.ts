@@ -1788,6 +1788,7 @@ export function createApp(db: Db) {
       tools: tools.map((t) => ({
         id: t.id, icon: t.icon, cat: t.cat, engine: t.engine, status: t.status,
         needsFile: t.needsFile ?? null, name: t.name, desc: t.desc, blocker: t.blocker ?? null,
+        view: t.view ?? null,
       })),
     });
   });

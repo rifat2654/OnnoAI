@@ -31,7 +31,7 @@ describe('diff + change computation (unit)', () => {
     const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
     const indexHtml = readFileSync(new URL('../../public/miniapp/index.html', import.meta.url), 'utf8');
     expect(indexHtml).toContain('vendor/codemirror.js');
-    expect(indexHtml).toContain('app.js?v=49');
+    expect(indexHtml).toContain('app.js?v=50');
     expect(appJs).toContain('CodeMirror.fromTextArea');
     expect(appJs).toContain("'/draft'");
     expect(appJs).toContain('data-draft-restore');

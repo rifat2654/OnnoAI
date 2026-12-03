@@ -1027,7 +1027,7 @@ function openPlusSheet() {
     else if (id === 'web') { closeSheet(); await toggleWebSearch(); }
     else if (id === 'kb') { await toggleKb(); openPlusSheet(); }
     else if (id === 'prompts') { openPromptsSheet(); }
-    else if (id === 'image') { openImageGenSheet(); }
+    else if (id === 'image') { closeSheet(); openToolSheet('text2img'); }
     else if (id === 'settings') { openChatSettings(); }
   }));
 }
@@ -1399,7 +1399,7 @@ function chatView() {
   if (chip) chip.onclick = () => { haptic('select'); openModelSheet(); };
   /* Universal Workspace: drawer + tool catalog entries (Onno mode). */
   const drawerBtn = document.getElementById('drawerBtn');
-  if (drawerBtn) drawerBtn.onclick = () => { haptic('select'); openChatDrawer(); };
+  if (drawerBtn) drawerBtn.onclick = () => { haptic('select'); if (state.chatDrawer) closeChatDrawer(); else openChatDrawer(); };
   if (state.chatMode === 'onno' && state.chatDrawer) wireDrawer();
   const attachBtn = document.getElementById('attachBtn');
   const fileInput = document.getElementById('chatFileInput');
@@ -3389,6 +3389,31 @@ function toolToggleFav(id) {
   return next.includes(id);
 }
 const findTool = (id) => (window.ONNO_TOOLS || []).find((x) => x.id === id) || null;
+/* Tool statuses are a SERVER-side truth (e.g. Web Research flips
+ * Active only after a real verified search; an external provider the
+ * owner disabled flips back to Pending). The static tools.js is the
+ * pre-verification snapshot — overlay the live catalog once per
+ * session so the Mini App never shows a stale Pending/Active or a
+ * blocker that no longer applies (live audit 2026-12-03: the app
+ * showed 103 Active and Web Research "Pending — add a Tavily key"
+ * hours after search was verified working). */
+let toolStatusSyncPromise = null;
+function syncToolStatuses() {
+  if (!toolStatusSyncPromise) {
+    toolStatusSyncPromise = apiGet('/api/tool-catalog').then((r) => {
+      if (r.ok && Array.isArray(r.data.tools)) {
+        const byId = new Map(r.data.tools.map((t) => [t.id, t]));
+        (window.ONNO_TOOLS || []).forEach((t) => {
+          const s = byId.get(t.id);
+          if (s) { t.status = s.status; t.engine = s.engine; t.view = s.view || undefined; t.blocker = s.blocker || undefined; }
+        });
+        state.toolStatusSynced = true;
+      }
+      return state.toolStatusSynced;
+    }).catch(() => false);
+  }
+  return toolStatusSyncPromise;
+}
 const toolName = (tool) => (tool.name && (tool.name[LANG] || tool.name.en)) || tool.id;
 const toolDesc = (tool) => (tool.desc && (tool.desc[LANG] || tool.desc.en)) || '';
 const toolBlocker = (tool) => (tool.blocker && (tool.blocker[LANG] || tool.blocker.en)) || '';
@@ -3416,6 +3441,7 @@ function toolsView() {
   state.view = 'tools';
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('is-active', false));
   if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => openOnnoChat()); }
+  if (!state.toolStatusSynced) syncToolStatuses().then((ok) => { if (ok && state.view === 'tools') toolsView(); });
   const tools = window.ONNO_TOOLS || [];
   const q = (state.toolQuery || '').trim().toLowerCase();
   const f = state.toolFilter || 'all';
@@ -4491,6 +4517,13 @@ function showAudioResult(prefix, blob, name) {
 function openToolSheet(id) {
   const tool = findTool(id);
   if (!tool) return;
+  if (!state.toolStatusSynced) {
+    const before = tool.status + '/' + tool.engine;
+    syncToolStatuses().then((ok) => {
+      const now = findTool(id);
+      if (ok && now && (now.status + '/' + now.engine) !== before && document.getElementById('toolOverlay')) openToolSheet(id);
+    });
+  }
   toolMarkRecent(id);
   closeToolSheet();
   const fav = toolFavIds().includes(id);
@@ -5214,13 +5247,26 @@ async function loadSearchData() {
     products: [...(mR.products || []).map((p) => ({ ...p, section: 'market' })), ...(bR.products || []).map((p) => ({ ...p, section: 'books' }))],
   };
 }
+/* Search matching: plain substring first; otherwise a query token
+ * still matches when it shares a ≥4-letter prefix with a word in the
+ * text — "writer" must find "Writing Assistant" / "write" (live
+ * audit 2026-12-03: substring-only matching missed it). */
+function searchHit(hay, q) {
+  const h = (hay || '').toLowerCase();
+  if (!q || h.includes(q)) return true;
+  const words = h.split(/[^a-z0-9\u0980-\u09FF]+/).filter(Boolean);
+  return q.split(/\s+/).filter(Boolean).every((tok) => {
+    if (h.includes(tok)) return true;
+    return words.some((w) => { let i = 0; while (i < w.length && i < tok.length && w[i] === tok[i]) i++; return i >= 4; });
+  });
+}
 function renderSearch(qRaw) {
   const box = document.getElementById('searchResults');
   const q = (qRaw || '').trim().toLowerCase();
-  const secs = navSections().filter((sec) => !q || (sec.title + ' ' + secL(sec).tagline).toLowerCase().includes(q));
-  const agents = searchData ? searchData.agents.filter((a) => !q || (a.name + ' ' + a.category + ' ' + (a.description || '')).toLowerCase().includes(q)) : [];
-  const templates = searchData ? (searchData.templates || []).filter((tp) => !q || ((tp.name || '') + ' ' + (tp.nameBn || '') + ' ' + tp.category + ' ' + (tp.description || '') + ' ' + (tp.descriptionBn || '')).toLowerCase().includes(q)) : [];
-  const products = searchData ? searchData.products.filter((p) => !q || (p.title + ' ' + (p.description || '') + ' ' + p.category).toLowerCase().includes(q)) : [];
+  const secs = navSections().filter((sec) => !q || searchHit(sec.title + ' ' + secL(sec).tagline, q));
+  const agents = searchData ? searchData.agents.filter((a) => !q || searchHit(a.name + ' ' + a.category + ' ' + (a.description || ''), q)) : [];
+  const templates = searchData ? (searchData.templates || []).filter((tp) => !q || searchHit((tp.name || '') + ' ' + (tp.nameBn || '') + ' ' + tp.category + ' ' + (tp.description || '') + ' ' + (tp.descriptionBn || ''), q)) : [];
+  const products = searchData ? searchData.products.filter((p) => !q || searchHit(p.title + ' ' + (p.description || '') + ' ' + p.category, q)) : [];
   if (q && !secs.length && !agents.length && !templates.length && !products.length) { box.innerHTML = emptyState(t('gSearchTitle'), t('gSearchEmpty')); return; }
   const group = (label, rows) => rows.length ? `<div class="section-title" style="margin:14px 2px 9px"><h2 style="font-size:14px">${esc(label)}</h2></div>${rows.join('')}` : '';
   box.innerHTML =
@@ -5327,6 +5373,7 @@ async function init() {
     // creates one first; an unverified account finishes email verification.
     if (state.user && !state.account) return registerView();
     if (state.user && state.account && !state.account.emailVerified) return verifyView(state.account.email);
+    syncToolStatuses();
     navigate('home');
     openDeepToolIfAny();
   } catch { errorView(); }
