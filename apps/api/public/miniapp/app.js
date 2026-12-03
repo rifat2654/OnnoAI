@@ -4989,8 +4989,20 @@ const __ortSessions = {};
 async function ortSession(name) {
   if (!__ortSessions[name]) {
     const ort = await loadOrt();
+    const url = new URL('./vendor/models/' + name, document.baseURI).href;
     const providers = (typeof navigator !== 'undefined' && 'gpu' in navigator) ? ['webgpu', 'wasm'] : ['wasm'];
-    const sess = await ort.InferenceSession.create(new URL('./vendor/models/' + name, document.baseURI).href, { executionProviders: providers });
+    let sess;
+    try {
+      sess = await ort.InferenceSession.create(url, { executionProviders: providers });
+    } catch (e) {
+      // WebGPU session creation fails outright on some devices
+      // (unsupported ops in its JS shape computation) instead of
+      // falling back by itself — retry once on the WASM backend,
+      // which runs everywhere. If WASM also fails, ITS error is
+      // the one the user sees.
+      if (providers.length < 2) throw e;
+      sess = await ort.InferenceSession.create(url, { executionProviders: ['wasm'] });
+    }
     sess.__ort = ort;
     __ortSessions[name] = sess;
   }
@@ -5009,7 +5021,7 @@ async function runOnnxTool(tool, files) {
     const sctx = small.getContext('2d', { willReadFrequently: true });
     sctx.drawImage(img, 0, 0, S, S);
     const px = sctx.getImageData(0, 0, S, S).data;
-    const sess = await ortSession('u2netp.onnx');
+    const sess = await ortSession('u2netp-fixed.onnx');
     const ort = sess.__ort;
     const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', O.u2netInput(px, S), [1, 3, S, S]) });
     const alpha = O.maskAlpha(out[sess.outputNames[0]].data);

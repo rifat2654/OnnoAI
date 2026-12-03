@@ -52,7 +52,7 @@ describe('Stage 9B: onnx ops math', () => {
 
 describe('Stage 9B: real inference with the VENDORED runtime + models', () => {
   it('vendored files are the real engines', () => {
-    expect(statSync(new URL('vendor/models/u2netp.onnx', MINI)).size).toBeGreaterThan(4_000_000);
+    expect(statSync(new URL('vendor/models/u2netp-fixed.onnx', MINI)).size).toBeGreaterThan(4_000_000);
     expect(statSync(new URL('vendor/models/realesr-general-x4v3.onnx', MINI)).size).toBeGreaterThan(4_000_000);
     expect(statSync(new URL('vendor/ort/ort-wasm-simd-threaded.wasm', MINI)).size).toBeGreaterThan(5_000_000);
   });
@@ -64,7 +64,7 @@ describe('Stage 9B: real inference with the VENDORED runtime + models', () => {
     const O = loadOps();
     const S = 320;
     const rgba = syntheticPhoto(S);
-    const sess = await ort.InferenceSession.create(readFileSync(new URL('vendor/models/u2netp.onnx', MINI)), { executionProviders: ['wasm'] });
+    const sess = await ort.InferenceSession.create(readFileSync(new URL('vendor/models/u2netp-fixed.onnx', MINI)), { executionProviders: ['wasm'] });
     const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', O.u2netInput(rgba, S), [1, 3, S, S]) });
     const alpha = O.maskAlpha(out[sess.outputNames[0]].data);
     const center = alpha[(S / 2) * S + S / 2];
@@ -90,7 +90,7 @@ describe('Stage 9B: real inference with the VENDORED runtime + models', () => {
     const appJs = read('app.js');
     expect(appJs).toContain('runOnnxTool');
     expect(appJs).toContain('ort.webgpu.min.mjs');
-    expect(appJs).toContain('u2netp.onnx');
+    expect(appJs).toContain('u2netp-fixed.onnx');
     expect(appJs).toContain('realesr-general-x4v3.onnx');
   });
 });
