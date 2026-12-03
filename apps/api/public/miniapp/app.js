@@ -1021,6 +1021,40 @@ function showBusiness(days = 30) {
   });
 }
 
+/* CRM view (Product Delivery #3): the owner's customers from
+ * their stores (grouped by the name the store reports — the UI
+ * says so) + inbox contacts, which open the actual thread. */
+function showCustomers() {
+  state.view = 'customers';
+  navRegister('customers', () => showCustomers());
+  $app.innerHTML = `
+    <button class="link-btn" id="crmBack">← ${t('back')}</button>
+    <div class="section-title"><h2>${t('crmTitle')}</h2></div>
+    <div class="field" style="margin-top:0"><input id="crmQ" placeholder="${t('crmSearchPh')}"></div>
+    <div id="crmBody"><p class="sub" style="text-align:left">…</p></div>`;
+  document.getElementById('crmBack').onclick = () => { if (!navBack()) showView('account'); };
+  const body = document.getElementById('crmBody');
+  apiGet('/api/business/customers').then((r) => {
+    if (state.view !== 'customers' || !document.getElementById('crmBody')) return;
+    if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+    const d = r.data;
+    const money = (t2) => t2.map((x) => `${esc(x.currency)} ${Number(x.amount).toLocaleString()}`).join(' · ');
+    const render = (q) => {
+      const cs = (d.customers || []).filter((c) => !q || c.name.toLowerCase().includes(q));
+      const ks = (d.contacts || []).filter((c) => !q || c.name.toLowerCase().includes(q));
+      body.innerHTML = `
+        ${(d.storeErrors || []).map((e) => `<p class="sub" style="text-align:left;color:#ff8fa3">${esc(e.label)}: ${esc(e.error)}</p>`).join('')}
+        ${cs.length ? `<div class="list" style="margin-bottom:12px">${cs.map((c) => `<div class="item"><span class="k"><b>${esc(c.name)}</b><br><small style="color:var(--muted)">${c.orders} ${t('ordersWord')} · ${esc(c.stores.join(', '))}${c.lastOrderAt ? ' · ' + esc(String(c.lastOrderAt).slice(0, 10)) : ''}</small></span><span class="v">${money(c.totals)}</span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('crmNoCustomers')}</p>`}
+        <p class="sub" style="text-align:left">${t('crmNameNote')}</p>
+        <div class="section-title"><h2>${t('crmContacts')}</h2></div>
+        ${ks.length ? `<div class="list">${ks.map((c) => `<div class="item" data-crm-contact="${c.conversationId}" style="cursor:pointer"><span class="k">${c.channel === 'instagram' || c.channel === 'ig_comment' ? '📸' : c.channel.includes('comment') ? '📝' : '💬'} <b>${esc(c.name)}</b>${c.followUp ? ' ⭐' : ''}${c.unreadCount ? ` <span style="background:var(--accent,#4f8cff);color:#fff;border-radius:9px;padding:0 6px;font-size:11px">${c.unreadCount}</span>` : ''}<br><small style="color:var(--muted)">${esc((c.lastMessage || '').slice(0, 80))}</small></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('crmNoContacts')}</p>`}`;
+      body.querySelectorAll('[data-crm-contact]').forEach((el) => el.addEventListener('click', () => showInboxThread(Number(el.getAttribute('data-crm-contact')))));
+    };
+    render('');
+    document.getElementById('crmQ').addEventListener('input', (e) => render(e.target.value.trim().toLowerCase()));
+  });
+}
+
 /* Unified Inbox (Social Commerce Phase C): every stored
  * customer conversation — Messenger, Instagram, FB/IG comments —
  * in one list, with human takeover and hand-back to the AI. */
@@ -2194,6 +2228,7 @@ function renderAccount(s) {
     <p class="sub" style="text-align:left;margin:0 2px 10px">${t('vaultIntro')}</p>
     <div id="oauthBox" style="margin-bottom:10px"></div>
     <button class="btn" id="bizBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-bottom:10px">${t('bizTitle')}</button>
+    <button class="btn" id="crmBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-bottom:10px">${t('crmTitle')}</button>
     <div id="vaultBox"><p class="sub" style="text-align:left">…</p></div>
 
     <div class="section-title"><h2>${t('purchasesTitle')}</h2><span>${s.purchases.length} ${s.purchases.length === 1 ? t('orderWord') : t('ordersWord')}</span></div>
@@ -2288,6 +2323,8 @@ function renderAccount(s) {
   const renderVaultBox = async () => {
     const bizBtn = document.getElementById('bizBtn');
     if (bizBtn) bizBtn.onclick = () => showBusiness();
+    const crmBtn = document.getElementById('crmBtn');
+    if (crmBtn) crmBtn.onclick = () => showCustomers();
     // Meta OAuth connect (official flow): shown only in its real
     // state — a working button when the platform Meta app is
     // configured, an honest note when it is not.

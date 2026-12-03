@@ -60,6 +60,7 @@ import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaLi
 import { registerSocialPage, findSocialPage, ingestIncoming, getSocialConfig, setSocialConfig, deleteSocialConfig, listConversationsWithPreview, getConversation as getSocialConversation, listMessages, markConversationRead, setConversationMode, setConversationFollowUp, recordOutgoing } from './social.js';
 import { processIncomingSocial } from './socialReply.js';
 import { getBusinessAnalytics, listExpenses, addExpense, deleteExpense } from './businessAnalytics.js';
+import { getCrmView } from './crm.js';
 import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, shopifyListPriceRules, shopifyCreateDiscount, validateShopifyDiscount, ShopifyError, type ShopifyCred } from './shopify.js';
 import { tiktokTestConnection, tiktokGetProfile, tiktokListVideos, TikTokError, type TikTokCred } from './tiktok.js';
 import { readFileSync } from 'node:fs';
@@ -994,6 +995,15 @@ export function createApp(db: Db) {
     if (!u) return res.status(401).json({ error: 'Not signed in.' });
     if (!deleteExpense(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Expense not found.' });
     return res.json({ ok: true });
+  });
+
+  /* CRM view (Product Delivery #3): the owner's customers from
+   * their stores + inbox contacts. Owner-only; agents never
+   * receive this data (Stage 2 PII boundary unchanged). */
+  app.get('/api/business/customers', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json(await getCrmView(db, u.id));
   });
 
   /* ---------- Unified Inbox (Phase C) ----------
