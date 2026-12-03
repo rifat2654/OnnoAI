@@ -963,6 +963,19 @@ export function migrate(db: Db): void {
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_social_msg_conv ON social_messages(conversation_id, id);
+  -- Per-agent Social Commerce configuration (Phase B): ONE agent
+  -- answers ONE Meta connection. This is a fixed pipeline's
+  -- settings — NOT a second automation system (Flow remains the
+  -- automation center, per the owner's standing decision).
+  CREATE TABLE IF NOT EXISTS agent_social_config (
+    agent_id INTEGER PRIMARY KEY REFERENCES agents(id),
+    credential_id INTEGER NOT NULL,
+    auto_messages INTEGER NOT NULL DEFAULT 0,
+    auto_comments INTEGER NOT NULL DEFAULT 0,
+    hide_spam INTEGER NOT NULL DEFAULT 0,
+    handover_keywords TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   CREATE TABLE IF NOT EXISTS user_memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -1426,6 +1439,7 @@ export function deleteAgent(db: Db, id: number): boolean {
   // Usage rows survive as accounting history; release their FK references.
   db.prepare('UPDATE ai_usage SET agent_id = NULL WHERE agent_id = ?').run(id);
   db.prepare('DELETE FROM agent_kb_documents WHERE agent_id = ?').run(id);
+  db.prepare('DELETE FROM agent_social_config WHERE agent_id = ?').run(id);
   db.prepare(`UPDATE ai_usage SET conversation_id = NULL
     WHERE conversation_id IN (SELECT id FROM agent_conversations WHERE agent_id = ?)`).run(id);
   db.prepare('DELETE FROM agent_messages WHERE agent_id = ?').run(id);

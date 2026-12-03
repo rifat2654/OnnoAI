@@ -125,3 +125,39 @@ export function setConversationMode(db: Db, userId: number, conversationId: numb
 export function markConversationRead(db: Db, userId: number, conversationId: number): void {
   db.prepare('UPDATE social_conversations SET unread_count = 0 WHERE id = ? AND user_id = ?').run(conversationId, userId);
 }
+
+/* ---------------- Per-agent social configuration ---------------- */
+
+export interface AgentSocialConfig {
+  agentId: number; credentialId: number;
+  autoMessages: boolean; autoComments: boolean; hideSpam: boolean;
+  handoverKeywords: string;
+}
+function rowToSocialConfig(r: any): AgentSocialConfig {
+  return {
+    agentId: r.agent_id, credentialId: r.credential_id,
+    autoMessages: Boolean(r.auto_messages), autoComments: Boolean(r.auto_comments),
+    hideSpam: Boolean(r.hide_spam), handoverKeywords: r.handover_keywords ?? '',
+  };
+}
+export function getSocialConfig(db: Db, agentId: number): AgentSocialConfig | null {
+  const row = db.prepare('SELECT * FROM agent_social_config WHERE agent_id = ?').get(agentId) as any;
+  return row ? rowToSocialConfig(row) : null;
+}
+/** The config answering a given Meta connection, if any. */
+export function getSocialConfigByCredential(db: Db, credentialId: number): AgentSocialConfig | null {
+  const row = db.prepare('SELECT * FROM agent_social_config WHERE credential_id = ?').get(credentialId) as any;
+  return row ? rowToSocialConfig(row) : null;
+}
+export function setSocialConfig(db: Db, agentId: number, patch: Omit<AgentSocialConfig, 'agentId'>): AgentSocialConfig {
+  db.prepare(`INSERT INTO agent_social_config (agent_id, credential_id, auto_messages, auto_comments, hide_spam, handover_keywords)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(agent_id) DO UPDATE SET credential_id = excluded.credential_id, auto_messages = excluded.auto_messages,
+      auto_comments = excluded.auto_comments, hide_spam = excluded.hide_spam, handover_keywords = excluded.handover_keywords,
+      updated_at = datetime('now')`)
+    .run(agentId, patch.credentialId, patch.autoMessages ? 1 : 0, patch.autoComments ? 1 : 0, patch.hideSpam ? 1 : 0, patch.handoverKeywords.slice(0, 500));
+  return getSocialConfig(db, agentId)!;
+}
+export function deleteSocialConfig(db: Db, agentId: number): void {
+  db.prepare('DELETE FROM agent_social_config WHERE agent_id = ?').run(agentId);
+}

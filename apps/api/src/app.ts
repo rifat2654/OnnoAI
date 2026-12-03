@@ -57,7 +57,8 @@ import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, WooError, type WooCred } from './woocommerce.js';
 import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, verifyMetaSignature, parseMetaWebhook, MetaError, type MetaCred } from './meta.js';
-import { registerSocialPage, findSocialPage, ingestIncoming } from './social.js';
+import { registerSocialPage, findSocialPage, ingestIncoming, getSocialConfig, setSocialConfig, deleteSocialConfig } from './social.js';
+import { processIncomingSocial } from './socialReply.js';
 import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, ShopifyError, type ShopifyCred } from './shopify.js';
 import { tiktokTestConnection, tiktokGetProfile, tiktokListVideos, TikTokError, type TikTokCred } from './tiktok.js';
 import { readFileSync } from 'node:fs';
@@ -774,7 +775,7 @@ export function createApp(db: Db) {
     }
     return res.status(403).json({ error: 'Verification failed.' });
   });
-  app.post('/api/webhooks/meta', (req: any, res) => {
+  app.post('/api/webhooks/meta', async (req: any, res) => {
     const appSecret = (process.env.META_APP_SECRET || '').trim();
     if (!appSecret) return res.status(503).json({ error: 'Meta webhooks are not configured on this server yet.' });
     const raw: Buffer = req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
@@ -788,21 +789,67 @@ export function createApp(db: Db) {
         if (!page) continue; // a Page we do not serve — accept and ignore
         if (ev.kind === 'message') {
           if (ev.isEcho) continue; // our own sends echo back — never store/answer them
-          ingestIncoming(db, {
+          const ing = ingestIncoming(db, {
             page, channel: ev.channel, threadKey: ev.senderId, peerId: ev.senderId,
             body: ev.text, externalId: ev.mid,
             atIso: ev.timestamp ? new Date(ev.timestamp).toISOString() : undefined,
           });
+          // Phase B: only a FRESHLY stored event can trigger a
+          // reply — dedupe is what makes double replies impossible.
+          if (ing.stored) {
+            await processIncomingSocial(db, page, ing.conversation, { channel: ev.channel, text: ev.text });
+          }
         } else {
-          ingestIncoming(db, {
+          const ing = ingestIncoming(db, {
             page, channel: ev.channel, threadKey: ev.commentId, peerId: ev.fromId, peerName: ev.fromName,
             postId: ev.postId, body: ev.text, externalId: ev.commentId,
             atIso: ev.timestamp ? new Date(ev.timestamp).toISOString() : undefined,
           });
+          if (ing.stored) {
+            await processIncomingSocial(db, page, ing.conversation, { channel: ev.channel, text: ev.text, commentId: ev.commentId });
+          }
         }
       }
     } catch { /* a malformed event must never break Meta's delivery retries */ }
     return res.status(200).json({ ok: true });
+  });
+
+  /* ---------- Agent social configuration (Phase B) ---------- */
+  app.get('/api/me/agents/:id/social', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || isSystemAgent(a) || a.owner_user_id !== u.id) return res.status(404).json({ error: 'Agent not found.' });
+    return res.json({ config: getSocialConfig(db, a.id) });
+  });
+  app.put('/api/me/agents/:id/social', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || isSystemAgent(a) || a.owner_user_id !== u.id) return res.status(404).json({ error: 'Agent not found.' });
+    const b = (req.body ?? {}) as any;
+    const credId = Number(b.credentialId);
+    const cred = Number.isInteger(credId) && credId > 0
+      ? listCredentials(db, u.id).find((c) => c.id === credId && c.provider === 'meta')
+      : undefined;
+    if (!cred) return res.status(400).json({ error: 'Choose one of your connected Facebook/Instagram accounts.' });
+    const config = setSocialConfig(db, a.id, {
+      credentialId: cred.id,
+      autoMessages: Boolean(b.autoMessages), autoComments: Boolean(b.autoComments),
+      hideSpam: Boolean(b.hideSpam), handoverKeywords: String(b.handoverKeywords ?? ''),
+    });
+    // Make sure the Page routes to this business for webhooks.
+    const payload = (() => { try { return getCredentialPayload(db, u.id, cred.id); } catch { return null; } })();
+    if (payload?.pageId) registerSocialPage(db, u.id, cred.id, payload.pageId, payload.igUserId || null, '');
+    return res.json({ config });
+  });
+  app.delete('/api/me/agents/:id/social', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || isSystemAgent(a) || a.owner_user_id !== u.id) return res.status(404).json({ error: 'Agent not found.' });
+    deleteSocialConfig(db, a.id);
+    return res.json({ ok: true });
   });
 
   /* ---------- Meta connector (Agents Stage 2, step 6) ----------
