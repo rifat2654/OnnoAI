@@ -55,12 +55,12 @@ import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkfl
 import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
-import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, WooError, type WooCred } from './woocommerce.js';
+import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, wooListCoupons, wooCreateCoupon, validateWooCoupon, WooError, type WooCred } from './woocommerce.js';
 import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, verifyMetaSignature, parseMetaWebhook, metaSendMessage, metaReplyToComment, metaOAuthConfigured, metaOAuthUrl, metaExchangeCode, metaListUserPages, MetaError, type MetaCred } from './meta.js';
 import { registerSocialPage, findSocialPage, ingestIncoming, getSocialConfig, setSocialConfig, deleteSocialConfig, listConversationsWithPreview, getConversation as getSocialConversation, listMessages, markConversationRead, setConversationMode, setConversationFollowUp, recordOutgoing } from './social.js';
 import { processIncomingSocial } from './socialReply.js';
 import { getBusinessAnalytics, listExpenses, addExpense, deleteExpense } from './businessAnalytics.js';
-import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, ShopifyError, type ShopifyCred } from './shopify.js';
+import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, shopifyListPriceRules, shopifyCreateDiscount, validateShopifyDiscount, ShopifyError, type ShopifyCred } from './shopify.js';
 import { tiktokTestConnection, tiktokGetProfile, tiktokListVideos, TikTokError, type TikTokCred } from './tiktok.js';
 import { readFileSync } from 'node:fs';
 import {
@@ -759,6 +759,35 @@ export function createApp(db: Db) {
     if (!(WOO_ORDER_STATUSES as readonly string[]).includes(status)) return res.status(400).json({ error: 'Unknown order status.' });
     return withWoo(res, u, req.params.credId, async (cred) => ({ order: await wooUpdateOrderStatus(cred, Number(req.params.orderId), status) }));
   });
+  /* Promotions (Product Delivery #2): coupons are the owner's
+   * own store data; creation is an owner-confirmed write,
+   * validated in the connector and audit-logged here. */
+  app.get('/api/stores/woocommerce/:credId/coupons', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withWoo(res, u, req.params.credId, (cred) => wooListCoupons(cred));
+  });
+  app.post('/api/stores/woocommerce/:credId/coupons', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const b = (req.body ?? {}) as any;
+    const input = {
+      code: String(b.code ?? ''), discountType: String(b.discountType ?? ''),
+      amount: Number(b.amount),
+      description: typeof b.description === 'string' ? b.description : undefined,
+      dateExpires: typeof b.dateExpires === 'string' && b.dateExpires ? b.dateExpires : undefined,
+      usageLimit: b.usageLimit === undefined || b.usageLimit === '' ? undefined : Number(b.usageLimit),
+      minimumAmount: b.minimumAmount === undefined || b.minimumAmount === '' ? undefined : Number(b.minimumAmount),
+      maximumAmount: b.maximumAmount === undefined || b.maximumAmount === '' ? undefined : Number(b.maximumAmount),
+    };
+    // Pre-validate: bad input is a 400 here, never a store call.
+    try { validateWooCoupon(input); } catch (e) { return res.status(400).json({ error: e instanceof Error ? e.message : 'Invalid coupon.' }); }
+    return withWoo(res, u, req.params.credId, async (cred) => {
+      const coupon = await wooCreateCoupon(cred, input);
+      writeAudit(db, 'user', 'store_coupon_created', { actorUserId: u.id, target: `credential:${req.params.credId}`, detail: { provider: 'woocommerce', code: coupon.code } });
+      return { coupon };
+    });
+  });
 
   /* ---------- Meta OAuth (official Connect flow) ----------
    * Honest gating: without the platform Meta app
@@ -1184,6 +1213,30 @@ export function createApp(db: Db) {
     if (typeof req.body?.note === 'string') patch.note = req.body.note;
     if (patch.tags === undefined && patch.note === undefined) return res.status(400).json({ error: 'Provide tags or a note to update.' });
     return withShopify(res, u, req.params.credId, async (cred) => ({ order: await shopifyUpdateOrderDetails(cred, Number(req.params.orderId), patch) }));
+  });
+  /* Promotions (Product Delivery #2): Shopify discounts are a
+   * price rule + code, created as one owner-confirmed write. */
+  app.get('/api/stores/shopify/:credId/discounts', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withShopify(res, u, req.params.credId, (cred) => shopifyListPriceRules(cred));
+  });
+  app.post('/api/stores/shopify/:credId/discounts', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const b = (req.body ?? {}) as any;
+    const input = {
+      code: String(b.code ?? ''),
+      valueType: (b.valueType === 'fixed_amount' ? 'fixed_amount' : 'percentage') as 'percentage' | 'fixed_amount',
+      value: Number(b.value),
+      endsAt: typeof b.endsAt === 'string' && b.endsAt ? b.endsAt : undefined,
+    };
+    try { validateShopifyDiscount(input); } catch (e) { return res.status(400).json({ error: e instanceof Error ? e.message : 'Invalid discount.' }); }
+    return withShopify(res, u, req.params.credId, async (cred) => {
+      const created = await shopifyCreateDiscount(cred, input);
+      writeAudit(db, 'user', 'store_discount_created', { actorUserId: u.id, target: `credential:${req.params.credId}`, detail: { provider: 'shopify', code: created.code } });
+      return created;
+    });
   });
 
   /* ---------- TikTok connector (Agents Stage 2, step 8) ----------

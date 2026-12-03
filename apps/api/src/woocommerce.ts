@@ -125,8 +125,9 @@ export async function wooGetOrder(cred: WooCred, id: number): Promise<WooOrder> 
   return shapeOrder(data);
 }
 
-/** The ONLY write in this connector: an order-status change,
- *  invoked exclusively from the store owner's confirmed UI action. */
+/** Writes in this connector (each invoked exclusively from the
+ *  store owner's own confirmed UI action): order-status changes
+ *  and coupon creation (Product Delivery build #2). */
 export const WOO_ORDER_STATUSES = ['pending', 'processing', 'on-hold', 'completed', 'cancelled', 'refunded', 'failed'] as const;
 export async function wooUpdateOrderStatus(cred: WooCred, id: number, status: string): Promise<WooOrder> {
   if (!(WOO_ORDER_STATUSES as readonly string[]).includes(status)) {
@@ -134,4 +135,66 @@ export async function wooUpdateOrderStatus(cred: WooCred, id: number, status: st
   }
   const { data } = await wooFetch(cred, `/orders/${id}`, {}, { method: 'PUT', body: JSON.stringify({ status }) });
   return shapeOrder(data);
+}
+
+/* ---------- Coupons (Product Delivery build #2: Promotions) ---------- */
+export interface WooCoupon {
+  id: number; code: string; amount: string; discountType: string; description: string;
+  dateExpires: string | null; usageCount: number; usageLimit: number | null;
+  minimumAmount: string; maximumAmount: string;
+}
+function shapeCoupon(c: any): WooCoupon {
+  return {
+    id: Number(c?.id ?? 0), code: String(c?.code ?? ''), amount: String(c?.amount ?? ''),
+    discountType: String(c?.discount_type ?? ''), description: String(c?.description ?? ''),
+    dateExpires: c?.date_expires ? String(c.date_expires) : null,
+    usageCount: Number(c?.usage_count ?? 0),
+    usageLimit: c?.usage_limit === null || c?.usage_limit === undefined ? null : Number(c.usage_limit),
+    minimumAmount: String(c?.minimum_amount ?? ''), maximumAmount: String(c?.maximum_amount ?? ''),
+  };
+}
+export async function wooListCoupons(cred: WooCred): Promise<{ coupons: WooCoupon[]; total: number | null }> {
+  const { data, total } = await wooFetch(cred, '/coupons', { per_page: 50, page: 1, orderby: 'date', order: 'desc' });
+  if (!Array.isArray(data)) throw new WooError('BAD_RESPONSE', 'The store returned an unexpected coupon list.');
+  return { coupons: data.map(shapeCoupon), total };
+}
+
+export const WOO_DISCOUNT_TYPES = ['percent', 'fixed_cart', 'fixed_product'] as const;
+export interface WooCouponInput {
+  code: string; discountType: string; amount: number;
+  description?: string; dateExpires?: string; usageLimit?: number;
+  minimumAmount?: number; maximumAmount?: number;
+}
+export function validateWooCoupon(input: WooCouponInput): { code: string; discount_type: string; amount: string; description?: string; date_expires?: string; usage_limit?: number; minimum_amount?: string; maximum_amount?: string } {
+  const code = String(input.code ?? '').trim().toUpperCase();
+  if (!/^[A-Z0-9_-]{3,50}$/.test(code)) throw new WooError('BAD_RESPONSE', 'Coupon code must be 3–50 characters: letters, numbers, dash or underscore.');
+  if (!(WOO_DISCOUNT_TYPES as readonly string[]).includes(input.discountType)) throw new WooError('BAD_RESPONSE', 'Discount type must be percent, fixed_cart or fixed_product.');
+  const amount = Number(input.amount);
+  if (!Number.isFinite(amount) || amount <= 0) throw new WooError('BAD_RESPONSE', 'Discount amount must be a positive number.');
+  if (input.discountType === 'percent' && amount > 100) throw new WooError('BAD_RESPONSE', 'A percent discount cannot exceed 100.');
+  const body: Record<string, unknown> = { code, discount_type: input.discountType, amount: String(amount) };
+  if (input.description) body.description = String(input.description).slice(0, 200);
+  if (input.dateExpires) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.dateExpires)) throw new WooError('BAD_RESPONSE', 'Expiry must be a date (YYYY-MM-DD).');
+    body.date_expires = `${input.dateExpires}T23:59:59`;
+  }
+  if (input.usageLimit !== undefined) {
+    if (!Number.isInteger(input.usageLimit) || input.usageLimit < 1) throw new WooError('BAD_RESPONSE', 'Usage limit must be a positive whole number.');
+    body.usage_limit = input.usageLimit;
+  }
+  if (input.minimumAmount !== undefined) {
+    if (!Number.isFinite(input.minimumAmount) || input.minimumAmount < 0) throw new WooError('BAD_RESPONSE', 'Minimum amount cannot be negative.');
+    body.minimum_amount = String(input.minimumAmount);
+  }
+  if (input.maximumAmount !== undefined) {
+    if (!Number.isFinite(input.maximumAmount) || input.maximumAmount < 0) throw new WooError('BAD_RESPONSE', 'Maximum amount cannot be negative.');
+    body.maximum_amount = String(input.maximumAmount);
+  }
+  return body as any;
+}
+/** Owner-confirmed write #2: create a coupon in the owner's store. */
+export async function wooCreateCoupon(cred: WooCred, input: WooCouponInput): Promise<WooCoupon> {
+  const body = validateWooCoupon(input);
+  const { data } = await wooFetch(cred, '/coupons', {}, { method: 'POST', body: JSON.stringify(body) });
+  return shapeCoupon(data);
 }

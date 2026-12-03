@@ -125,9 +125,58 @@ export async function shopifyGetOrder(cred: ShopifyCred, id: number): Promise<Sh
   return shapeOrder(data?.order ?? {});
 }
 
-/** The ONLY write in this connector: update an order's tags
- *  and/or note — invoked exclusively from the store owner's
- *  confirmed UI action. */
+/** Writes in this connector (each invoked exclusively from the
+ *  store owner's own confirmed UI action): order tags/note and
+ *  discount creation (Product Delivery build #2). */
+/* ---------- Discounts (Product Delivery build #2: Promotions) ----------
+ * Shopify models a discount as a price rule + a code on it. */
+export interface ShopifyPriceRule {
+  id: number; title: string; valueType: string; value: string;
+  startsAt: string; endsAt: string | null; targetType: string;
+}
+function shapePriceRule(r: any): ShopifyPriceRule {
+  return {
+    id: Number(r?.id ?? 0), title: String(r?.title ?? ''), valueType: String(r?.value_type ?? ''),
+    value: String(r?.value ?? ''), startsAt: String(r?.starts_at ?? ''),
+    endsAt: r?.ends_at ? String(r.ends_at) : null, targetType: String(r?.target_type ?? ''),
+  };
+}
+export async function shopifyListPriceRules(cred: ShopifyCred): Promise<{ priceRules: ShopifyPriceRule[] }> {
+  const data = await shopifyFetch(cred, '/price_rules.json', { limit: 50 });
+  if (!Array.isArray(data?.price_rules)) throw new ShopifyError('BAD_RESPONSE', 'Shopify returned an unexpected price-rule list.');
+  return { priceRules: data.price_rules.map(shapePriceRule) };
+}
+
+export interface ShopifyDiscountInput { code: string; valueType: 'percentage' | 'fixed_amount'; value: number; endsAt?: string }
+/** Pure validation + payload shaping (routes pre-validate with
+ *  this so bad input is a 400 before the store is ever called). */
+export function validateShopifyDiscount(input: ShopifyDiscountInput): { code: string; rule: Record<string, unknown> } {
+  const code = String(input.code ?? '').trim().toUpperCase();
+  if (!/^[A-Z0-9_-]{3,50}$/.test(code)) throw new ShopifyError('BAD_RESPONSE', 'Discount code must be 3–50 characters: letters, numbers, dash or underscore.');
+  if (input.valueType !== 'percentage' && input.valueType !== 'fixed_amount') throw new ShopifyError('BAD_RESPONSE', 'Discount type must be percentage or fixed_amount.');
+  const value = Number(input.value);
+  if (!Number.isFinite(value) || value <= 0) throw new ShopifyError('BAD_RESPONSE', 'Discount value must be a positive number.');
+  if (input.valueType === 'percentage' && value > 100) throw new ShopifyError('BAD_RESPONSE', 'A percentage discount cannot exceed 100.');
+  const rule: Record<string, unknown> = {
+    title: code, target_type: 'line_item', target_selection: 'all', allocation_method: 'across',
+    value_type: input.valueType, value: String(-value), customer_selection: 'all',
+    starts_at: new Date().toISOString(),
+  };
+  if (input.endsAt) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.endsAt)) throw new ShopifyError('BAD_RESPONSE', 'End date must be a date (YYYY-MM-DD).');
+    rule.ends_at = `${input.endsAt}T23:59:59Z`;
+  }
+  return { code, rule };
+}
+export async function shopifyCreateDiscount(cred: ShopifyCred, input: ShopifyDiscountInput): Promise<{ priceRule: ShopifyPriceRule; code: string }> {
+  const { code, rule } = validateShopifyDiscount(input);
+  const created = await shopifyFetch(cred, '/price_rules.json', {}, { method: 'POST', body: JSON.stringify({ price_rule: rule }) });
+  const priceRule = shapePriceRule(created?.price_rule ?? {});
+  if (!priceRule.id) throw new ShopifyError('BAD_RESPONSE', 'Shopify did not return the created price rule.');
+  await shopifyFetch(cred, `/price_rules/${priceRule.id}/discount_codes.json`, {}, { method: 'POST', body: JSON.stringify({ discount_code: { code } }) });
+  return { priceRule, code };
+}
+
 export async function shopifyUpdateOrderDetails(cred: ShopifyCred, id: number, patch: { tags?: string; note?: string }): Promise<ShopifyOrder> {
   const order: Record<string, unknown> = { id };
   if (patch.tags !== undefined) order.tags = String(patch.tags).slice(0, 255);

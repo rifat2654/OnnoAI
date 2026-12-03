@@ -903,6 +903,7 @@ function showShopify(credId, label, tab) {
     <div class="chip-row" style="margin-bottom:12px">
       <button class="chip ${state.shopTab === 'products' ? 'chip-on' : ''}" data-shtab="products">${t('storeProductsTab')}</button>
       <button class="chip ${state.shopTab === 'orders' ? 'chip-on' : ''}" data-shtab="orders">${t('storeOrdersTab')}</button>
+      <button class="chip ${state.shopTab === 'promotions' ? 'chip-on' : ''}" data-shtab="promotions">${t('promoTab')}</button>
     </div>
     <div id="shopBody"><p class="sub" style="text-align:left">…</p></div>`;
   document.getElementById('shopBack').onclick = () => { if (!navBack()) showView('account'); };
@@ -922,6 +923,29 @@ function showShopify(credId, label, tab) {
       let deb = null;
       document.getElementById('shopQ').addEventListener('input', (e) => { clearTimeout(deb); deb = setTimeout(() => load(e.target.value.trim()), 400); });
       load('');
+    } else if (state.shopTab === 'promotions') {
+      const r = await apiGet(`/api/stores/shopify/${credId}/discounts`);
+      if (state.view !== 'shopify' || !document.getElementById('shopBody')) return;
+      if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+      const rs = r.data.priceRules || [];
+      const val = (x) => x.valueType === 'percentage' ? `${Math.abs(Number(x.value))}%` : `${Math.abs(Number(x.value))}`;
+      body.innerHTML = (rs.length ? `<div class="list" style="margin-bottom:12px">${rs.map((x) => `<div class="item"><span class="k"><b>${esc(x.title)}</b><br><small style="color:var(--muted)">${val(x)} · ${esc(String(x.startsAt).slice(0, 10))}${x.endsAt ? ' → ' + esc(String(x.endsAt).slice(0, 10)) : ''}</small></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('promoNone')}</p>`) + `
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="discCode" type="text" placeholder="${t('couponCodePh')}" style="flex:2;min-width:130px;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <select id="discType" style="padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="percentage">%</option><option value="fixed_amount">${t('couponFixed')}</option></select>
+          <input id="discValue" type="number" min="0" step="any" placeholder="${t('couponAmountPh')}" style="flex:1;min-width:80px;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <input id="discEnds" type="date" style="padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <button class="btn" id="discCreate" style="width:auto;padding:0 16px">${t('couponCreateBtn')}</button>
+        </div><p class="form-msg" id="discMsg"></p>`;
+      document.getElementById('discCreate').onclick = () => {
+        const payload = { code: document.getElementById('discCode').value.trim(), valueType: document.getElementById('discType').value, value: Number(document.getElementById('discValue').value), endsAt: document.getElementById('discEnds').value || undefined };
+        openConfirm({ title: t('couponCreateBtn'), text: payload.code, okLabel: t('couponCreateBtn'), onOk: async () => {
+          const rr = await apiSend(`/api/stores/shopify/${credId}/discounts`, 'POST', payload);
+          const msg = document.getElementById('discMsg');
+          if (!rr.ok) { if (msg) formMsg(msg, et(rr.data.error) || t('storeLoadFailed')); return; }
+          showShopify(credId, label, 'promotions');
+        } });
+      };
     } else {
       const r = await apiGet(`/api/stores/shopify/${credId}/orders`);
       if (state.view !== 'shopify' || !document.getElementById('shopBody')) return;
@@ -1109,6 +1133,7 @@ function showStore(credId, label, tab) {
     <div class="chip-row" style="margin-bottom:12px">
       <button class="chip ${state.storeTab === 'products' ? 'chip-on' : ''}" data-stab="products">${t('storeProductsTab')}</button>
       <button class="chip ${state.storeTab === 'orders' ? 'chip-on' : ''}" data-stab="orders">${t('storeOrdersTab')}</button>
+      <button class="chip ${state.storeTab === 'promotions' ? 'chip-on' : ''}" data-stab="promotions">${t('promoTab')}</button>
     </div>
     <div id="storeBody"><p class="sub" style="text-align:left">…</p></div>`;
   document.getElementById('storeBack').onclick = () => { if (!navBack()) showView('account'); };
@@ -1128,6 +1153,29 @@ function showStore(credId, label, tab) {
       let deb = null;
       document.getElementById('storeQ').addEventListener('input', (e) => { clearTimeout(deb); deb = setTimeout(() => load(e.target.value.trim()), 400); });
       load('');
+    } else if (state.storeTab === 'promotions') {
+      const r = await apiGet(`/api/stores/woocommerce/${credId}/coupons`);
+      if (state.view !== 'store' || !document.getElementById('storeBody')) return;
+      if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+      const cs = r.data.coupons || [];
+      const val = (c) => c.discountType === 'percent' ? `${c.amount}%` : `${c.amount}`;
+      body.innerHTML = (cs.length ? `<div class="list" style="margin-bottom:12px">${cs.map((c) => `<div class="item"><span class="k"><b>${esc(c.code)}</b><br><small style="color:var(--muted)">${val(c)} · ${t('couponUsed')} ${c.usageCount}${c.usageLimit ? '/' + c.usageLimit : ''}${c.dateExpires ? ' · → ' + esc(String(c.dateExpires).slice(0, 10)) : ''}${c.description ? ' · ' + esc(c.description) : ''}</small></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('promoNone')}</p>`) + `
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="cpnCode" type="text" placeholder="${t('couponCodePh')}" style="flex:2;min-width:130px;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <select id="cpnType" style="padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="percent">%</option><option value="fixed_cart">${t('couponFixed')}</option><option value="fixed_product">${t('couponFixed')}</option></select>
+          <input id="cpnAmount" type="number" min="0" step="any" placeholder="${t('couponAmountPh')}" style="flex:1;min-width:80px;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <input id="cpnExpires" type="date" style="padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <button class="btn" id="cpnCreate" style="width:auto;padding:0 16px">${t('couponCreateBtn')}</button>
+        </div><p class="form-msg" id="cpnMsg"></p>`;
+      document.getElementById('cpnCreate').onclick = () => {
+        const payload = { code: document.getElementById('cpnCode').value.trim(), discountType: document.getElementById('cpnType').value, amount: Number(document.getElementById('cpnAmount').value), dateExpires: document.getElementById('cpnExpires').value || undefined };
+        openConfirm({ title: t('couponCreateBtn'), text: payload.code, okLabel: t('couponCreateBtn'), onOk: async () => {
+          const rr = await apiSend(`/api/stores/woocommerce/${credId}/coupons`, 'POST', payload);
+          const msg = document.getElementById('cpnMsg');
+          if (!rr.ok) { if (msg) formMsg(msg, et(rr.data.error) || t('storeLoadFailed')); return; }
+          showStore(credId, label, 'promotions');
+        } });
+      };
     } else {
       const r = await apiGet(`/api/stores/woocommerce/${credId}/orders`);
       if (state.view !== 'store' || !document.getElementById('storeBody')) return;
