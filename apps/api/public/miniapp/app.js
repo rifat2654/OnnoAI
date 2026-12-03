@@ -106,6 +106,9 @@ function loadingView() {
     <div class="grid">${'<div class="skel" style="height:158px"></div>'.repeat(4)}</div>`;
 }
 function errorView(msg) {
+  // A just-expired session already routed to Login inside apiGet —
+  // never paint an error page over it.
+  if (state.sessionExpired) { loginView(t('sessionExpired')); return; }
   $app.innerHTML = `<div class="state"><div class="big">${ICONS.empty}</div>
     <h3>${t('wentWrong')}</h3><p>${esc(msg || t('loadError'))}</p>
     <button class="btn" id="retryBtn">${t('retry')}</button></div>`;
@@ -327,7 +330,7 @@ function verifyView(email, note, webMode) {
     // The server issues a session on verification (like login) —
     // store it, or a web user lands home with no token and every
     // authenticated screen (chat included) fails to load.
-    if (data.token) { state.sessionToken = data.token; localStorage.setItem('onno-session', data.token); }
+    if (data.token) { state.sessionToken = data.token; localStorage.setItem('onno-session', data.token); sessionExpiredHandled = false; state.sessionExpired = false; }
     state.account = data.account;
     haptic(); navigate('home');
     openDeepSectionIfAny();
@@ -358,6 +361,7 @@ function loginView(note) {
     if (state.user && data.telegramId && data.telegramId !== state.user.telegram_id)
       return formMsg(msg, t('differentTelegram'));
     state.sessionToken = data.token; localStorage.setItem('onno-session', data.token);
+    sessionExpiredHandled = false; state.sessionExpired = false;
     state.account = data.account;
     // Post-launch P1: a website account (no Telegram linked yet) that
     // logs in inside the Mini App gets ONE clear offer to unify the
@@ -500,17 +504,36 @@ function exploreView() {
   const teamRow = document.getElementById('teamRow');
   if (teamRow) teamRow.onclick = () => { haptic(); navigate('team'); };
 }
+/* Session-expiry safety net (found in Button Audit #2, 2026-12-03):
+ * a web session token that dies mid-visit used to leave every
+ * user-gated view on a bare error page — a dead end. Now the first
+ * 401 with a stored token clears it and routes to Login with a
+ * clear note. Telegram users carry no token (initData per request),
+ * so this can never fire for them; auth endpoints use apiPost, so
+ * it cannot loop. */
+let sessionExpiredHandled = false;
+function handleSessionExpired() {
+  if (sessionExpiredHandled) return;
+  sessionExpiredHandled = true;
+  state.sessionExpired = true;
+  state.sessionToken = null;
+  state.user = null; state.account = null; state.isOwner = false;
+  try { localStorage.removeItem('onno-session'); } catch (e) {}
+  loginView(t('sessionExpired'));
+}
 async function apiGet(path) {
   const headers = {};
   if (tg) headers['x-init-data'] = tg.initData;
   if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
   const r = await fetch(path, { headers });
+  if (r.status === 401 && state.sessionToken) handleSessionExpired();
   return { ok: r.ok, data: await r.json().catch(() => ({})) };
 }
 async function apiSend(path, method, body) {
   const headers = { 'Content-Type': 'application/json' };
   if (state.sessionToken) headers.Authorization = 'Bearer ' + state.sessionToken;
   const r = await fetch(path, { method, headers, body: JSON.stringify({ initData: tg ? tg.initData : '', ...(body || {}) }) });
+  if (r.status === 401 && state.sessionToken) handleSessionExpired();
   return { ok: r.ok, data: await r.json().catch(() => ({})) };
 }
 

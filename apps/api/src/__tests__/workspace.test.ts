@@ -522,7 +522,7 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=53');
+    expect(html).toContain('app.js?v=54');
   });
 });
 
@@ -621,5 +621,20 @@ describe('View-stack navigation (owner report 2026-12-03: back dumped users on H
     expect(appJs).toContain('const TAB_VIEWS =');
     expect(appJs).toContain('state.chatDraftKey === draftKey');
     expect(appJs).toContain('state.builderDraft');
+  });
+});
+
+describe('Session-expiry safety net (Button Audit #2 follow-up)', () => {
+  const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+  const i18nJs = readFileSync(new URL('../../public/miniapp/i18n.js', import.meta.url), 'utf8');
+  it('a 401 with a stored token routes to Login instead of dead-ending on error pages', () => {
+    expect(appJs).toContain('function handleSessionExpired()');
+    expect(appJs).toContain('if (r.status === 401 && state.sessionToken) handleSessionExpired();');
+    expect(appJs).toContain("if (state.sessionExpired) { loginView(t('sessionExpired')); return; }");
+    expect(appJs).toContain("localStorage.removeItem('onno-session')");
+  });
+  it('a fresh login re-arms the net; the note exists in all four languages', () => {
+    expect(appJs.split('sessionExpiredHandled = false; state.sessionExpired = false;').length - 1).toBe(2);
+    expect(i18nJs.split('sessionExpired:').length - 1).toBe(4);
   });
 });
