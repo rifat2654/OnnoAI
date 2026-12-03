@@ -962,7 +962,7 @@ function showInbox() {
     if (state.view !== 'inbox' || !document.getElementById('inboxBody')) return;
     if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
     const cs = r.data.conversations || [];
-    body.innerHTML = cs.length ? `<div class="list">${cs.map((c) => `<div class="item" data-inbox-conv="${c.id}" style="cursor:pointer"><span class="k">${INBOX_ICONS[c.channel] || '💬'} <b>${esc(c.peerName || c.peerId || '')}</b> ${c.mode === 'human' ? '🙋' : '🤖'}${c.unreadCount ? ` <span style="background:var(--accent,#4f8cff);color:#fff;border-radius:9px;padding:0 6px;font-size:11px">${c.unreadCount}</span>` : ''}<br><small style="color:var(--muted)">${esc((c.lastMessage || '').slice(0, 90))}</small></span></div>`).join('')}</div>`
+    body.innerHTML = cs.length ? `<div class="list">${cs.map((c) => `<div class="item" data-inbox-conv="${c.id}" style="cursor:pointer"><span class="k">${INBOX_ICONS[c.channel] || '💬'} <b>${esc(c.peerName || c.peerId || '')}</b> ${c.mode === 'human' ? '🙋' : '🤖'}${c.followUp ? ' ⭐' : ''}${c.unreadCount ? ` <span style="background:var(--accent,#4f8cff);color:#fff;border-radius:9px;padding:0 6px;font-size:11px">${c.unreadCount}</span>` : ''}<br><small style="color:var(--muted)">${esc((c.lastMessage || '').slice(0, 90))}${c.agentName ? '<br>🤖 ' + esc(c.agentName) : ''}</small></span></div>`).join('')}</div>`
       : `<p class="sub" style="text-align:left">${t('inboxEmpty')}</p>`;
     body.querySelectorAll('[data-inbox-conv]').forEach((el) => el.addEventListener('click', () => showInboxThread(Number(el.getAttribute('data-inbox-conv')))));
   });
@@ -980,6 +980,7 @@ function showInboxThread(convId) {
       <button class="btn" id="inboxSend" style="width:auto;padding:0 18px">${t('inboxSendBtn')}</button>
     </div>
     <button class="btn" id="inboxModeBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:10px"></button>
+    <button class="btn" id="inboxFollowBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px"></button>
     <p class="form-msg" id="inboxMsg"></p>`;
   document.getElementById('inboxThBack').onclick = () => { if (!navBack()) showInbox(); };
   const paint = async () => {
@@ -995,9 +996,15 @@ function showInboxThread(convId) {
       const rr = await apiSend(`/api/inbox/conversations/${convId}/mode`, 'POST', { mode: c.mode === 'human' ? 'ai' : 'human' });
       if (rr.ok) paint();
     };
+    const followBtn = document.getElementById('inboxFollowBtn');
+    followBtn.textContent = (c.followUp ? '⭐ ' : '☆ ') + t('inboxFollowUp');
+    followBtn.onclick = async () => {
+      const rr = await apiSend(`/api/inbox/conversations/${convId}/follow-up`, 'POST', { followUp: !c.followUp });
+      if (rr.ok) paint();
+    };
     document.getElementById('inboxThBody').innerHTML = `<div style="display:flex;flex-direction:column;gap:8px">${(r.data.messages || []).map((m) => m.direction === 'in'
       ? `<div style="align-self:flex-start;max-width:85%;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:9px 12px">${esc(m.body)}</div>`
-      : `<div style="align-self:flex-end;max-width:85%;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:9px 12px">${esc(m.body)}<br><small style="color:var(--muted)">${m.origin === 'ai' ? '🤖 AI' : '🙋 ' + t('inboxYou')}</small></div>`).join('')}</div>`;
+      : `<div style="align-self:flex-end;max-width:85%;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:9px 12px">${esc(m.body)}<br><small style="color:var(--muted)">${m.origin === 'ai' ? '🤖 AI' : '🙋 ' + t('inboxYou')}${m.status === 'failed' ? ' · ⚠️ ' + t('inboxFailed') : ''}</small></div>`).join('')}</div>`;
   };
   document.getElementById('inboxSend').onclick = async () => {
     const input = document.getElementById('inboxReply');
@@ -1223,6 +1230,14 @@ function builderView(existing, prefill) {
       <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="bSocialMsg"> <span>${t('socialAutoMsg')}</span></label>
       <label style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" id="bSocialCmt"> <span>${t('socialAutoCmt')}</span></label>
       <label style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" id="bSocialSpam"> <span>${t('socialHideSpam')}</span></label>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <select id="bSocialTone" style="flex:1;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <option value="friendly">${t('toneFriendly')}</option><option value="formal">${t('toneFormal')}</option><option value="casual">${t('toneCasual')}</option>
+        </select>
+        <select id="bSocialLang" style="flex:1;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <option value="auto">${t('langAuto')}</option><option value="bn">${t('langBn')}</option><option value="en">${t('langEn')}</option>
+        </select>
+      </div>
       <input id="bSocialKw" type="text" placeholder="${t('socialKwPh')}" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border);margin-top:8px">
       <button class="btn" id="bSocialSave" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px">${t('socialSaveBtn')}</button>
       <p class="sub" style="margin:6px 2px 0">${t('socialCfgHint')}</p>
@@ -1286,6 +1301,8 @@ function builderView(existing, prefill) {
         const cm = document.getElementById('bSocialCmt'); if (cm) cm.checked = !!cfg.autoComments;
         const sp = document.getElementById('bSocialSpam'); if (sp) sp.checked = !!cfg.hideSpam;
         const kw = document.getElementById('bSocialKw'); if (kw) kw.value = cfg.handoverKeywords || '';
+        const tn = document.getElementById('bSocialTone'); if (tn) tn.value = cfg.tone || 'friendly';
+        const lg = document.getElementById('bSocialLang'); if (lg) lg.value = cfg.language || 'auto';
       }
     }
     const saveBtn = document.getElementById('bSocialSave');
@@ -1300,6 +1317,8 @@ function builderView(existing, prefill) {
         autoComments: document.getElementById('bSocialCmt').checked,
         hideSpam: document.getElementById('bSocialSpam').checked,
         handoverKeywords: document.getElementById('bSocialKw').value,
+        tone: document.getElementById('bSocialTone').value,
+        language: document.getElementById('bSocialLang').value,
       });
       if (msg) msg.textContent = rr.ok ? t('socialSavedMsg') : (et(rr.data.error) || t('loadError'));
     };
@@ -2073,6 +2092,7 @@ function renderAccount(s) {
 
     <div class="section-title"><h2>${t('vaultTitle')}</h2></div>
     <p class="sub" style="text-align:left;margin:0 2px 10px">${t('vaultIntro')}</p>
+    <div id="oauthBox" style="margin-bottom:10px"></div>
     <div id="vaultBox"><p class="sub" style="text-align:left">…</p></div>
 
     <div class="section-title"><h2>${t('purchasesTitle')}</h2><span>${s.purchases.length} ${s.purchases.length === 1 ? t('orderWord') : t('ordersWord')}</span></div>
@@ -2165,6 +2185,27 @@ function renderAccount(s) {
   const VAULT_ICONS = { woocommerce: '🛒', meta: '📘', shopify: '🛍️', tiktok: '🎵' };
   const VAULT_SECRET_FIELDS = new Set(['consumerKey', 'consumerSecret', 'accessToken', 'refreshToken']);
   const renderVaultBox = async () => {
+    // Meta OAuth connect (official flow): shown only in its real
+    // state — a working button when the platform Meta app is
+    // configured, an honest note when it is not.
+    const oauthBox = document.getElementById('oauthBox');
+    if (oauthBox) {
+      apiGet('/api/meta/oauth/status').then((r) => {
+        if (!document.getElementById('oauthBox')) return;
+        if (r.ok && r.data.configured) {
+          oauthBox.innerHTML = `<button class="btn" id="oauthBtn" style="width:100%">${t('oauthConnectBtn')}</button>`;
+          document.getElementById('oauthBtn').onclick = async () => {
+            const s = await apiSend('/api/meta/oauth/start-url', 'POST', {});
+            if (s.ok && s.data.url) {
+              if (window.Telegram?.WebApp?.openLink) window.Telegram.WebApp.openLink(s.data.url);
+              else window.open(s.data.url, '_blank');
+            }
+          };
+        } else {
+          oauthBox.innerHTML = `<p class="sub" style="text-align:left">${t('oauthNotReady')}</p>`;
+        }
+      });
+    }
     const box = document.getElementById('vaultBox');
     if (!box) return;
     const [st, lr] = await Promise.all([apiGet('/api/vault/status'), apiGet('/api/vault/credentials')]);

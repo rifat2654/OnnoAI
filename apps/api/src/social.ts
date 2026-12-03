@@ -43,14 +43,18 @@ export function findSocialPage(db: Db, externalId: string): SocialPage | null {
 export interface SocialConversation {
   id: number; userId: number; credentialId: number; channel: SocialChannel;
   threadKey: string; peerId: string; peerName: string; postId: string | null;
-  mode: 'ai' | 'human'; unreadCount: number; lastMessageAt: string | null;
+  mode: 'ai' | 'human'; followUp: boolean; unreadCount: number; lastMessageAt: string | null;
 }
 function rowToConv(r: any): SocialConversation {
   return {
     id: r.id, userId: r.user_id, credentialId: r.credential_id, channel: r.channel,
     threadKey: r.thread_key, peerId: r.peer_id ?? '', peerName: r.peer_name ?? '', postId: r.post_id ?? null,
-    mode: r.mode, unreadCount: r.unread_count, lastMessageAt: r.last_message_at ?? null,
+    mode: r.mode, followUp: Boolean(r.follow_up), unreadCount: r.unread_count, lastMessageAt: r.last_message_at ?? null,
   };
+}
+export function setConversationFollowUp(db: Db, userId: number, conversationId: number, followUp: boolean): boolean {
+  const r = db.prepare('UPDATE social_conversations SET follow_up = ? WHERE id = ? AND user_id = ?').run(followUp ? 1 : 0, conversationId, userId);
+  return r.changes > 0;
 }
 
 export function getOrCreateConversation(db: Db, input: {
@@ -90,10 +94,12 @@ export function ingestIncoming(db: Db, input: {
   return { stored: true, conversation: { ...conv, unreadCount: conv.unreadCount + 1 }, messageId: Number(ins.lastInsertRowid) };
 }
 
-/** Store an outgoing message (AI or human) we sent. */
-export function recordOutgoing(db: Db, conversationId: number, origin: 'ai' | 'human' | 'page', body: string, externalId: string | null): number {
-  const ins = db.prepare(`INSERT OR IGNORE INTO social_messages (conversation_id, direction, origin, body, external_id)
-    VALUES (?, 'out', ?, ?, ?)`).run(conversationId, origin, body, externalId);
+/** Store an outgoing message (AI or human). status 'failed'
+ *  records a send the platform rejected/never confirmed, so the
+ *  inbox can show the failure instead of pretending it sent. */
+export function recordOutgoing(db: Db, conversationId: number, origin: 'ai' | 'human' | 'page', body: string, externalId: string | null, status: 'sent' | 'failed' = 'sent'): number {
+  const ins = db.prepare(`INSERT OR IGNORE INTO social_messages (conversation_id, direction, origin, body, external_id, status)
+    VALUES (?, 'out', ?, ?, ?, ?)`).run(conversationId, origin, body, externalId, status);
   db.prepare('UPDATE social_conversations SET last_message_at = ? WHERE id = ?').run(new Date().toISOString(), conversationId);
   return Number(ins.lastInsertRowid);
 }
@@ -104,21 +110,22 @@ export function listConversations(db: Db, userId: number, limit = 50): SocialCon
   return rows.map(rowToConv);
 }
 
-export interface SocialMessage { id: number; direction: 'in' | 'out'; origin: string; body: string; externalId: string | null; createdAt: string }
+export interface SocialMessage { id: number; direction: 'in' | 'out'; origin: string; body: string; externalId: string | null; status: string; createdAt: string }
 export function listMessages(db: Db, userId: number, conversationId: number, limit = 100): SocialMessage[] | null {
   const conv = db.prepare('SELECT * FROM social_conversations WHERE id = ? AND user_id = ?').get(conversationId, userId) as any;
   if (!conv) return null;
   const rows = db.prepare('SELECT * FROM social_messages WHERE conversation_id = ? ORDER BY id ASC LIMIT ?').all(conversationId, limit) as any[];
-  return rows.map((r) => ({ id: r.id, direction: r.direction, origin: r.origin, body: r.body, externalId: r.external_id ?? null, createdAt: r.created_at }));
+  return rows.map((r) => ({ id: r.id, direction: r.direction, origin: r.origin, body: r.body, externalId: r.external_id ?? null, status: r.status ?? 'sent', createdAt: r.created_at }));
 }
 
-export interface ConversationWithPreview extends SocialConversation { lastMessage: string }
+export interface ConversationWithPreview extends SocialConversation { lastMessage: string; agentName: string | null }
 export function listConversationsWithPreview(db: Db, userId: number, limit = 50): ConversationWithPreview[] {
   const rows = db.prepare(
-    `SELECT c.*, (SELECT body FROM social_messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body
+    `SELECT c.*, (SELECT body FROM social_messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
+       (SELECT a.name FROM agent_social_config sc JOIN agents a ON a.id = sc.agent_id WHERE sc.credential_id = c.credential_id) AS agent_name
      FROM social_conversations c WHERE c.user_id = ? ORDER BY COALESCE(c.last_message_at, c.created_at) DESC LIMIT ?`,
   ).all(userId, limit) as any[];
-  return rows.map((r) => ({ ...rowToConv(r), lastMessage: r.last_body ?? '' }));
+  return rows.map((r) => ({ ...rowToConv(r), lastMessage: r.last_body ?? '', agentName: r.agent_name ?? null }));
 }
 
 export function getConversation(db: Db, userId: number, conversationId: number): SocialConversation | null {
@@ -141,12 +148,16 @@ export interface AgentSocialConfig {
   agentId: number; credentialId: number;
   autoMessages: boolean; autoComments: boolean; hideSpam: boolean;
   handoverKeywords: string;
+  tone: 'friendly' | 'formal' | 'casual';
+  language: 'auto' | 'bn' | 'en';
 }
 function rowToSocialConfig(r: any): AgentSocialConfig {
   return {
     agentId: r.agent_id, credentialId: r.credential_id,
     autoMessages: Boolean(r.auto_messages), autoComments: Boolean(r.auto_comments),
     hideSpam: Boolean(r.hide_spam), handoverKeywords: r.handover_keywords ?? '',
+    tone: (['friendly', 'formal', 'casual'].includes(r.tone) ? r.tone : 'friendly') as AgentSocialConfig['tone'],
+    language: (['auto', 'bn', 'en'].includes(r.language) ? r.language : 'auto') as AgentSocialConfig['language'],
   };
 }
 export function getSocialConfig(db: Db, agentId: number): AgentSocialConfig | null {
@@ -159,12 +170,17 @@ export function getSocialConfigByCredential(db: Db, credentialId: number): Agent
   return row ? rowToSocialConfig(row) : null;
 }
 export function setSocialConfig(db: Db, agentId: number, patch: Omit<AgentSocialConfig, 'agentId'>): AgentSocialConfig {
-  db.prepare(`INSERT INTO agent_social_config (agent_id, credential_id, auto_messages, auto_comments, hide_spam, handover_keywords)
-    VALUES (?, ?, ?, ?, ?, ?)
+  // One agent per connected account: assigning an account to
+  // this agent unassigns it from any other agent, so it is
+  // always unambiguous which agent answers a Page.
+  db.prepare('DELETE FROM agent_social_config WHERE credential_id = ? AND agent_id != ?').run(patch.credentialId, agentId);
+  db.prepare(`INSERT INTO agent_social_config (agent_id, credential_id, auto_messages, auto_comments, hide_spam, handover_keywords, tone, language)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(agent_id) DO UPDATE SET credential_id = excluded.credential_id, auto_messages = excluded.auto_messages,
       auto_comments = excluded.auto_comments, hide_spam = excluded.hide_spam, handover_keywords = excluded.handover_keywords,
-      updated_at = datetime('now')`)
-    .run(agentId, patch.credentialId, patch.autoMessages ? 1 : 0, patch.autoComments ? 1 : 0, patch.hideSpam ? 1 : 0, patch.handoverKeywords.slice(0, 500));
+      tone = excluded.tone, language = excluded.language, updated_at = datetime('now')`)
+    .run(agentId, patch.credentialId, patch.autoMessages ? 1 : 0, patch.autoComments ? 1 : 0, patch.hideSpam ? 1 : 0,
+      patch.handoverKeywords.slice(0, 500), patch.tone, patch.language);
   return getSocialConfig(db, agentId)!;
 }
 export function deleteSocialConfig(db: Db, agentId: number): void {

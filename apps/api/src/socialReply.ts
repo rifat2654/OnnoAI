@@ -30,7 +30,7 @@ import { validTools, toolInstruction, extractToolCall, runTool, logToolRun } fro
 import { listAgentKbDocIds, retrieveKbScoped, kbContextBlock } from './kb.js';
 import { consumeAgentExecution, releaseAgentExecution } from './agentBilling.js';
 import { notifyUser } from './flow.js';
-import { metaSendMessage, metaReplyToComment, metaSetCommentHidden, type MetaCred } from './meta.js';
+import { metaSendMessage, metaReplyToComment, metaSetCommentHidden, MetaError, type MetaCred } from './meta.js';
 import {
   getSocialConfigByCredential, setConversationMode, recordOutgoing, listMessages,
   type SocialPage, type SocialConversation,
@@ -109,13 +109,15 @@ export async function processIncomingSocial(
     // §8 handover: sensitive requests are never AI-executed.
     if (isSensitive(incoming.text, config.handoverKeywords)) {
       setConversationMode(db, page.userId, conversation.id, 'human');
-      if (isComment && incoming.commentId) {
-        const r = await metaReplyToComment(cred, incoming.commentId, HOLDING_MESSAGE);
-        recordOutgoing(db, conversation.id, 'ai', HOLDING_MESSAGE, r.id);
-      } else {
-        const r = await metaSendMessage(cred, conversation.peerId, HOLDING_MESSAGE);
-        recordOutgoing(db, conversation.id, 'ai', HOLDING_MESSAGE, r.messageId);
-      }
+      try {
+        if (isComment && incoming.commentId) {
+          const r = await metaReplyToComment(cred, incoming.commentId, HOLDING_MESSAGE);
+          recordOutgoing(db, conversation.id, 'ai', HOLDING_MESSAGE, r.id);
+        } else {
+          const r = await metaSendMessage(cred, conversation.peerId, HOLDING_MESSAGE);
+          recordOutgoing(db, conversation.id, 'ai', HOLDING_MESSAGE, r.messageId);
+        }
+      } catch { /* the handover + owner alert below matter more than the holding message */ }
       notifyUser(db, page.userId, {
         kind: 'social_handover',
         title: '🙋 A customer needs human help',
@@ -138,11 +140,16 @@ export async function processIncomingSocial(
     try {
       const agentTools = validTools((() => { try { return JSON.parse(agent.tools_json ?? '[]'); } catch { return []; } })());
       const kbDocIds = listAgentKbDocIds(db, agent.id);
+      const toneLine = config.tone === 'formal' ? 'Use a formal, respectful tone. '
+        : config.tone === 'casual' ? 'Use a casual, relaxed tone. ' : 'Use a warm, friendly tone. ';
+      const langLine = config.language === 'bn' ? 'Always reply in Bengali (বাংলা).'
+        : config.language === 'en' ? 'Always reply in English.'
+        : 'Reply in the language the customer used.';
       let systemPrompt = agent.system_prompt
         + '\n\nYou are answering a customer of this business on Facebook/Instagram. '
         + 'Use ONLY facts from the tools and the knowledge excerpts provided. NEVER invent a price, stock level, delivery time or order status. '
         + 'If the needed fact is not available, say clearly that you do not have it and that the team can help — do not guess. '
-        + 'Keep replies short and friendly. Reply in the language the customer used.';
+        + 'Keep replies short. ' + toneLine + langLine;
       if (kbDocIds.length) {
         const hits = retrieveKbScoped(db, page.userId, kbDocIds, incoming.text, 4);
         systemPrompt += kbContextBlock(hits);
@@ -168,13 +175,35 @@ export async function processIncomingSocial(
       const reply = (result.text ?? '').trim();
       if (!reply) { releaseAgentExecution(db, page.userId); return { action: 'none_empty' }; }
 
-      if (isComment && incoming.commentId) {
-        const r = await metaReplyToComment(cred, incoming.commentId, reply);
-        recordOutgoing(db, conversation.id, 'ai', reply, r.id);
-      } else {
+      // Send with ONE retry on transient failures (network /
+      // rate-limit class). Auth/permission errors are not
+      // retried — retrying them cannot help. A final failure is
+      // recorded as a FAILED outgoing message so the owner sees
+      // it in the inbox instead of the reply silently vanishing.
+      const sendOnce = async (): Promise<string | null> => {
+        if (isComment && incoming.commentId) {
+          const r = await metaReplyToComment(cred, incoming.commentId, reply);
+          return r.id;
+        }
         const r = await metaSendMessage(cred, conversation.peerId, reply);
-        recordOutgoing(db, conversation.id, 'ai', reply, r.messageId);
+        return r.messageId;
+      };
+      let sentId: string | null = null;
+      let sendErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try { sentId = await sendOnce(); sendErr = null; break; }
+        catch (e) {
+          sendErr = e;
+          const transient = e instanceof MetaError && (e.code === 'UNREACHABLE' || e.code === 'BAD_RESPONSE');
+          if (!transient) break;
+        }
       }
+      if (sendErr) {
+        recordOutgoing(db, conversation.id, 'ai', reply, null, 'failed');
+        writeAudit(db, 'system', 'social_send_failed', { target: `conversation:${conversation.id}`, detail: { error: sendErr instanceof Error ? sendErr.message.slice(0, 200) : 'unknown' } });
+        return { action: 'none_send_error' };
+      }
+      recordOutgoing(db, conversation.id, 'ai', reply, sentId);
       return { action: 'replied' };
     } catch (e) {
       releaseAgentExecution(db, page.userId); // provider failure never eats the business's quota

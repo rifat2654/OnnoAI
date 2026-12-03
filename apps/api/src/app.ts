@@ -5,7 +5,7 @@ import multer from 'multer';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, extname, resolve } from 'node:path';
 import { mkdirSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { config, isOwner } from './config.js';
 import { SECTIONS } from './sections.js';
 import { PRODUCT_SECTIONS, PRODUCT_CATEGORIES, isValidCategory } from './categories.js';
@@ -56,8 +56,8 @@ import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, g
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, WooError, type WooCred } from './woocommerce.js';
-import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, verifyMetaSignature, parseMetaWebhook, metaSendMessage, metaReplyToComment, MetaError, type MetaCred } from './meta.js';
-import { registerSocialPage, findSocialPage, ingestIncoming, getSocialConfig, setSocialConfig, deleteSocialConfig, listConversationsWithPreview, getConversation as getSocialConversation, listMessages, markConversationRead, setConversationMode, recordOutgoing } from './social.js';
+import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, verifyMetaSignature, parseMetaWebhook, metaSendMessage, metaReplyToComment, metaOAuthConfigured, metaOAuthUrl, metaExchangeCode, metaListUserPages, MetaError, type MetaCred } from './meta.js';
+import { registerSocialPage, findSocialPage, ingestIncoming, getSocialConfig, setSocialConfig, deleteSocialConfig, listConversationsWithPreview, getConversation as getSocialConversation, listMessages, markConversationRead, setConversationMode, setConversationFollowUp, recordOutgoing } from './social.js';
 import { processIncomingSocial } from './socialReply.js';
 import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, ShopifyError, type ShopifyCred } from './shopify.js';
 import { tiktokTestConnection, tiktokGetProfile, tiktokListVideos, TikTokError, type TikTokCred } from './tiktok.js';
@@ -759,6 +759,84 @@ export function createApp(db: Db) {
     return withWoo(res, u, req.params.credId, async (cred) => ({ order: await wooUpdateOrderStatus(cred, Number(req.params.orderId), status) }));
   });
 
+  /* ---------- Meta OAuth (official Connect flow) ----------
+   * Honest gating: without the platform Meta app
+   * (META_APP_ID / META_APP_SECRET) every route says so —
+   * the token-paste connection in the Vault remains the
+   * working path until the owner creates the app. */
+  const oauthBase = () => (process.env.PUBLIC_BASE_URL || 'https://onnoai-production.up.railway.app').replace(/\/$/, '');
+  const oauthRedirectUri = () => `${oauthBase()}/api/meta/oauth/callback`;
+  const signOAuthState = (userId: number): string => {
+    const payload = Buffer.from(JSON.stringify({ uid: userId, exp: Date.now() + 10 * 60 * 1000 })).toString('base64url');
+    const sig = createHmac('sha256', process.env.ADMIN_SECRET || '').update(payload).digest('base64url');
+    return `${payload}.${sig}`;
+  };
+  const verifyOAuthState = (state: string): number | null => {
+    const [payload, sig] = String(state || '').split('.');
+    if (!payload || !sig) return null;
+    const expected = createHmac('sha256', process.env.ADMIN_SECRET || '').update(payload).digest('base64url');
+    if (sig.length !== expected.length) return null;
+    try { if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null; } catch { return null; }
+    try {
+      const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      if (!data.uid || !data.exp || Date.now() > data.exp) return null;
+      return Number(data.uid);
+    } catch { return null; }
+  };
+  app.get('/api/meta/oauth/status', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json({ configured: metaOAuthConfigured() });
+  });
+  app.post('/api/meta/oauth/start-url', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    if (!metaOAuthConfigured()) return res.status(503).json({ error: 'Meta OAuth is not configured yet: the platform Meta app (META_APP_ID / META_APP_SECRET) has not been set up by the owner.', code: 'META_OAUTH_NOT_CONFIGURED' });
+    if (!vaultConfigured()) return res.status(503).json({ error: 'Secure credential storage is not configured on the server yet.' });
+    return res.json({ url: metaOAuthUrl(signOAuthState(u.id), oauthRedirectUri()) });
+  });
+  app.get('/api/meta/oauth/callback', async (req, res) => {
+    const fail = (msg: string) => res.status(400).type('text/plain').send(`Facebook connection failed: ${msg} You can close this tab and try again from Onno AI → My Account → Connected accounts.`);
+    if (!metaOAuthConfigured()) return fail('Meta OAuth is not configured on this server yet.');
+    const userId = verifyOAuthState(String(req.query.state ?? ''));
+    if (!userId) return fail('the authorization link expired or is invalid.');
+    const code = String(req.query.code ?? '');
+    if (!code) return fail('Meta did not return an authorization code.');
+    try {
+      // Same plan gate as the manual connection path.
+      const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as any;
+      if (!userRow) return fail('the account was not found.');
+      startTrialIfEligible(db, userId);
+      const ent = agentEntitlement(db, userRow);
+      if (!ent.canUse) return fail('your Agents plan is not active right now, so a Page cannot be connected.');
+      const userToken = await metaExchangeCode(code, oauthRedirectUri());
+      const pages = await metaListUserPages(userToken);
+      if (!pages.length) return fail('no Facebook Page was shared with the app. Make sure you select at least one Page during authorization.');
+      let connected = 0;
+      for (const p of pages) {
+        // One connection per Page: refresh the existing one
+        // instead of piling up duplicates on reconnect.
+        const existing = listCredentials(db, userId).find((c) => {
+          if (c.provider !== 'meta') return false;
+          try { return getCredentialPayload(db, userId, c.id)?.pageId === p.pageId; } catch { return false; }
+        });
+        const fields = { accessToken: p.pageAccessToken, pageId: p.pageId, ...(p.igUserId ? { igUserId: p.igUserId } : {}) };
+        if (existing) updateCredential(db, userId, existing.id, { label: p.name || existing.label, fields });
+        else storeCredential(db, userId, 'meta', p.name || 'Facebook Page', fields);
+        const cred = existing ?? listCredentials(db, userId).find((c) => {
+          if (c.provider !== 'meta') return false;
+          try { return getCredentialPayload(db, userId, c.id)?.pageId === p.pageId; } catch { return false; }
+        });
+        if (cred) registerSocialPage(db, userId, cred.id, p.pageId, p.igUserId, p.name);
+        connected++;
+      }
+      return res.redirect(`${oauthBase()}/app?meta_connected=${connected}`);
+    } catch (e) {
+      if (e instanceof MetaError) return fail(e.message);
+      throw e;
+    }
+  });
+
   /* ---------- Meta webhooks (Social Commerce Phase A) ----------
    * Public endpoints Meta calls. Honest gating: without
    * META_WEBHOOK_VERIFY_TOKEN / META_APP_SECRET in the server
@@ -837,6 +915,8 @@ export function createApp(db: Db) {
       credentialId: cred.id,
       autoMessages: Boolean(b.autoMessages), autoComments: Boolean(b.autoComments),
       hideSpam: Boolean(b.hideSpam), handoverKeywords: String(b.handoverKeywords ?? ''),
+      tone: (['friendly', 'formal', 'casual'].includes(b.tone) ? b.tone : 'friendly') as 'friendly' | 'formal' | 'casual',
+      language: (['auto', 'bn', 'en'].includes(b.language) ? b.language : 'auto') as 'auto' | 'bn' | 'en',
     });
     // Make sure the Page routes to this business for webhooks.
     const payload = (() => { try { return getCredentialPayload(db, u.id, cred.id); } catch { return null; } })();
@@ -871,6 +951,15 @@ export function createApp(db: Db) {
     const messages = listMessages(db, u.id, conv.id) ?? [];
     markConversationRead(db, u.id, conv.id);
     return res.json({ conversation: conv, messages });
+  });
+  app.post('/api/inbox/conversations/:id/follow-up', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const conv = getSocialConversation(db, u.id, Number(req.params.id));
+    if (!conv) return res.status(404).json({ error: 'Conversation not found.' });
+    const followUp = Boolean((req.body as any)?.followUp);
+    setConversationFollowUp(db, u.id, conv.id, followUp);
+    return res.json({ ok: true, followUp });
   });
   app.post('/api/inbox/conversations/:id/mode', (req, res) => {
     const u = anyUser(req);

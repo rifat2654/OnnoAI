@@ -947,6 +947,7 @@ export function migrate(db: Db): void {
     peer_name TEXT NOT NULL DEFAULT '',
     post_id TEXT,
     mode TEXT NOT NULL DEFAULT 'ai' CHECK (mode IN ('ai','human')),
+    follow_up INTEGER NOT NULL DEFAULT 0,
     unread_count INTEGER NOT NULL DEFAULT 0,
     last_message_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -960,6 +961,7 @@ export function migrate(db: Db): void {
     origin TEXT NOT NULL CHECK (origin IN ('customer','ai','human','page')),
     body TEXT NOT NULL DEFAULT '',
     external_id TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'sent',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_social_msg_conv ON social_messages(conversation_id, id);
@@ -974,6 +976,8 @@ export function migrate(db: Db): void {
     auto_comments INTEGER NOT NULL DEFAULT 0,
     hide_spam INTEGER NOT NULL DEFAULT 0,
     handover_keywords TEXT NOT NULL DEFAULT '',
+    tone TEXT NOT NULL DEFAULT 'friendly',
+    language TEXT NOT NULL DEFAULT 'auto',
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE TABLE IF NOT EXISTS user_memories (
@@ -1133,6 +1137,23 @@ export function migrate(db: Db): void {
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   `);
+  // Social Commerce upgrades (2026-12-03): reply tone/language on
+  // the agent social config, a send status on social messages
+  // (sent/failed — reply status visibility), and a follow-up
+  // flag on conversations.
+  const sccols = db.prepare('PRAGMA table_info(agent_social_config)').all() as unknown as Array<{ name: string }>;
+  if (sccols.length && !sccols.some((c) => c.name === 'tone')) {
+    db.exec("ALTER TABLE agent_social_config ADD COLUMN tone TEXT NOT NULL DEFAULT 'friendly'");
+    db.exec("ALTER TABLE agent_social_config ADD COLUMN language TEXT NOT NULL DEFAULT 'auto'");
+  }
+  const smcols = db.prepare('PRAGMA table_info(social_messages)').all() as unknown as Array<{ name: string }>;
+  if (smcols.length && !smcols.some((c) => c.name === 'status')) {
+    db.exec("ALTER TABLE social_messages ADD COLUMN status TEXT NOT NULL DEFAULT 'sent'");
+  }
+  const svcols = db.prepare('PRAGMA table_info(social_conversations)').all() as unknown as Array<{ name: string }>;
+  if (svcols.length && !svcols.some((c) => c.name === 'follow_up')) {
+    db.exec('ALTER TABLE social_conversations ADD COLUMN follow_up INTEGER NOT NULL DEFAULT 0');
+  }
   const agcols = db.prepare('PRAGMA table_info(agents)').all() as unknown as Array<{ name: string }>;
   if (!agcols.some((c) => c.name === 'tier')) {
     db.exec("ALTER TABLE agents ADD COLUMN tier TEXT NOT NULL DEFAULT 'starter'");
@@ -1339,10 +1360,27 @@ export interface Agent {
  *  stack — but it is NOT a catalog agent: never listed, never editable or
  *  deletable through owner/user agent routes (guards live in app.ts). */
 export const SYSTEM_AGENT_SLUG = 'onno';
-export const ONNO_CHAT_PROMPT = `You are Onno, the general AI assistant of Onno AI — a friendly, capable assistant for everyone, especially users in Bangladesh. Answer questions, explain topics, write and translate, help with study, work, business and everyday problems. Be clear, practical and honest: if you are unsure, say so instead of inventing facts. Keep answers as short as the question allows, and use simple formatting that reads well in a chat. You are fluent in Bengali (বাংলা), English and Banglish (Bengali written in Latin letters, and Bengali-English mixing) — understand all three naturally.`;
+export const ONNO_CHAT_PROMPT = `You are Onno, the general AI assistant of Onno AI — a friendly, capable assistant for everyone, especially users in Bangladesh. Answer questions, explain topics, write and translate, help with study, work, business and everyday problems. Be clear, practical and honest: if you are unsure, say so instead of inventing facts. Keep answers as short as the question allows, and use simple formatting that reads well in a chat. You are fluent in Bengali (বাংলা), English and Banglish (Bengali written in Latin letters, and Bengali-English mixing) — understand all three naturally.
+
+FACTS ABOUT ONNO AI (use these exactly; never invent buttons, menus or steps that are not listed here):
+- Onno AI has six sections: Onno Agents, Onno Flow, Onno AI Chat (which contains the Website & App Builder), Market, Books and Academy. Users open it from Telegram (@OnnoAI_bot) or the website.
+- Connecting a Facebook Page or Instagram account (for a business's AI assistant): in the Onno AI app, open My Account → "Connected accounts" → choose Meta (Facebook / Instagram) → paste a Page access token (the business owner gets it from their own Meta app / Meta for Developers) → save → press "Test connection". There is NO generic "Connect Facebook Page" login button unless Meta OAuth has been configured by the platform owner; if it is not available, say the token method above is the way, honestly.
+- Connecting a store (WooCommerce / Shopify) works the same way: My Account → Connected accounts → WooCommerce (store URL + consumer key/secret from WooCommerce → Settings → Advanced → REST API) or Shopify (shop domain + custom-app access token).
+- To make an AI assistant answer a Page's messages and comments automatically: Onno Agents → create or open an agent → in the builder's "Facebook / Instagram auto-reply" section choose the connected account, turn on message and/or comment auto-reply, and save. The agent answers from the connected store's real products/prices/stock and the agent's Knowledge Base; refunds, cancellations and payment issues are always handed to a human.
+- Customer conversations from Facebook/Instagram appear in the Unified Inbox (My Account → Connected accounts → Meta → Inbox), where the owner can reply personally or hand a conversation back to the AI.
+- If a feature needs something that is not set up yet (for example a Meta app approval), say so plainly instead of giving generic steps from other platforms.`;
 export function seedSystemAgent(db: Db): Agent {
   const existing = db.prepare('SELECT * FROM agents WHERE slug = ?').get(SYSTEM_AGENT_SLUG) as unknown as Agent | undefined;
-  if (existing) return existing;
+  if (existing) {
+    // The system agent's prompt is platform-owned (it carries the
+    // product facts the assistant must answer from); keep the
+    // stored row in step with the shipped constant.
+    if (existing.system_prompt !== ONNO_CHAT_PROMPT) {
+      db.prepare('UPDATE agents SET system_prompt = ? WHERE id = ?').run(ONNO_CHAT_PROMPT, existing.id);
+      return db.prepare('SELECT * FROM agents WHERE id = ?').get(existing.id) as unknown as Agent;
+    }
+    return existing;
+  }
   const r = db.prepare(`INSERT INTO agents (name, icon, category, description, system_prompt, model, status, owner_user_id, visibility, approval, slug)
     VALUES ('Onno AI', '✦', 'General', 'Chat with Onno — your general AI assistant', ?, NULL, 'published', NULL, 'private', 'approved', ?)`)
     .run(ONNO_CHAT_PROMPT, SYSTEM_AGENT_SLUG);

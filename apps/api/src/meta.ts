@@ -300,6 +300,68 @@ export async function metaPrivateReplyToComment(cred: MetaCred, commentId: strin
   return { messageId: data?.message_id ? String(data.message_id) : null };
 }
 
+/* ---------- Meta OAuth (official connection flow) ----------
+ * The real "Connect Facebook Page" experience. It exists only
+ * when the platform's own Meta app is configured
+ * (META_APP_ID + META_APP_SECRET in the server environment) —
+ * until then the routes answer an honest 503 and the UI shows
+ * the blocker; no fake connected state is ever produced. With
+ * the app configured: dialog → code → user token → long-lived
+ * token → the user's Pages (with Page tokens + linked IG
+ * business accounts), each stored in the Vault as its own
+ * connection. Serving OTHER businesses at scale additionally
+ * needs Meta App Review + Advanced Access (external approval). */
+export const META_OAUTH_SCOPES = [
+  'pages_show_list', 'pages_read_engagement', 'pages_messaging', 'pages_manage_engagement',
+  'instagram_basic', 'instagram_manage_messages', 'instagram_manage_comments',
+].join(',');
+
+export function metaOAuthConfigured(): boolean {
+  return Boolean((process.env.META_APP_ID || '').trim() && (process.env.META_APP_SECRET || '').trim());
+}
+export function metaOAuthUrl(state: string, redirectUri: string): string {
+  const appId = (process.env.META_APP_ID || '').trim();
+  const q = new URLSearchParams({ client_id: appId, redirect_uri: redirectUri, state, scope: META_OAUTH_SCOPES, response_type: 'code' });
+  return `https://www.facebook.com/v21.0/dialog/oauth?${q.toString()}`;
+}
+
+async function oauthCall(path: string, params: Record<string, string>): Promise<any> {
+  let res: any;
+  try {
+    res = await fetchImpl(`${GRAPH}${path}?${new URLSearchParams(params).toString()}`, { signal: AbortSignal.timeout(20_000) });
+  } catch {
+    throw new MetaError('UNREACHABLE', 'Could not reach Meta (graph.facebook.com). Please try again.');
+  }
+  let data: any = null;
+  try { data = await res.json(); } catch { /* handled below */ }
+  if (!res.ok || data?.error) {
+    const e = data?.error ?? {};
+    throw new MetaError(e.code === 190 ? 'AUTH_FAILED' : 'BAD_RESPONSE', `Meta OAuth failed: ${String(e.message ?? `HTTP ${res.status}`)}`);
+  }
+  return data;
+}
+
+/** code → short-lived user token → long-lived user token. */
+export async function metaExchangeCode(code: string, redirectUri: string): Promise<string> {
+  const appId = (process.env.META_APP_ID || '').trim();
+  const appSecret = (process.env.META_APP_SECRET || '').trim();
+  const short = await oauthCall('/oauth/access_token', { client_id: appId, client_secret: appSecret, redirect_uri: redirectUri, code });
+  if (!short?.access_token) throw new MetaError('BAD_RESPONSE', 'Meta did not return an access token for the authorization code.');
+  const long = await oauthCall('/oauth/access_token', { grant_type: 'fb_exchange_token', client_id: appId, client_secret: appSecret, fb_exchange_token: short.access_token });
+  return String(long?.access_token ?? short.access_token);
+}
+
+export interface MetaUserPage { pageId: string; name: string; pageAccessToken: string; igUserId: string | null; igUsername: string | null }
+export async function metaListUserPages(userToken: string): Promise<MetaUserPage[]> {
+  const data = await oauthCall('/me/accounts', { access_token: userToken, fields: 'name,access_token,instagram_business_account{id,username}', limit: '100' });
+  const rows = Array.isArray(data?.data) ? data.data : [];
+  return rows.filter((r: any) => r?.id && r?.access_token).map((r: any) => ({
+    pageId: String(r.id), name: String(r.name ?? ''), pageAccessToken: String(r.access_token),
+    igUserId: r.instagram_business_account?.id ? String(r.instagram_business_account.id) : null,
+    igUsername: r.instagram_business_account?.username ? String(r.instagram_business_account.username) : null,
+  }));
+}
+
 export interface MetaIgProfile { id: string; username: string; followers: number | null; mediaCount: number | null }
 export async function metaGetInstagram(cred: MetaCred): Promise<MetaIgProfile> {
   const igId = requireIg(cred);
