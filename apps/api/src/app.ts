@@ -3034,13 +3034,34 @@ export function createApp(db: Db) {
     if (!deleteMilestone(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Milestone not found.' });
     return res.json({ ok: true });
   });
-  /* AI plan: PROPOSE steps; create tasks only on apply. */
+  /* AI plan: PROPOSE steps; create tasks only on apply.
+   * Apply MUST carry the exact steps the user was shown and
+   * approved (the client sends them back) — regenerating at
+   * apply time would create a different plan than the one
+   * approved (found in the 2026-12-03 production E2E). */
   app.post('/api/planner/goals/:id/ai-plan', async (req, res) => {
     const u = plannerUser(req, res); if (!u) return;
     const goal = getGoal(db, u.id, Number(req.params.id));
     if (!goal) return res.status(404).json({ error: 'Goal not found.' });
     const apply = Boolean((req.body as any)?.apply);
     let steps: { title: string; dueDays: number | null; priority: 'low' | 'medium' | 'high' }[] = [];
+    if (apply) {
+      const given = (req.body as any)?.steps;
+      if (!Array.isArray(given) || !given.length) return res.status(400).json({ error: 'Apply needs the approved steps.' });
+      steps = given.slice(0, 10).map((s: any) => ({
+        title: String(s?.title ?? '').slice(0, 300),
+        dueDays: Number.isFinite(Number(s?.dueDays)) ? Math.max(0, Math.min(365, Number(s.dueDays))) : null,
+        priority: isPriority(s?.priority) ? s.priority : 'medium',
+      })).filter((s: any) => s.title);
+      if (!steps.length) return res.status(400).json({ error: 'The approved steps were empty.' });
+      const created = [];
+      for (const s of steps) {
+        const due = s.dueDays !== null ? new Date(Date.now() + s.dueDays * 86400_000).toISOString().slice(0, 10) : null;
+        const t = createTask(db, u.id, goal.id, { title: s.title, dueDate: due, priority: s.priority });
+        if (t) created.push(t);
+      }
+      return res.json({ steps, applied: true, tasks: created });
+    }
     try {
       const r = await engineComplete(db, {
         history: [],
@@ -3058,14 +3079,7 @@ export function createApp(db: Db) {
     } catch {
       return res.status(502).json({ error: 'The action plan could not be generated right now. Please try again.' });
     }
-    if (!apply) return res.json({ steps, applied: false });
-    const created = [];
-    for (const s of steps) {
-      const due = s.dueDays !== null ? new Date(Date.now() + s.dueDays * 86400_000).toISOString().slice(0, 10) : null;
-      const t = createTask(db, u.id, goal.id, { title: s.title, dueDate: due, priority: s.priority });
-      if (t) created.push(t);
-    }
-    return res.json({ steps, applied: true, tasks: created });
+    return res.json({ steps, applied: false });
   });
   /* AI next-step: advice from the goal's REAL progress. */
   app.post('/api/planner/goals/:id/ai-next', async (req, res) => {

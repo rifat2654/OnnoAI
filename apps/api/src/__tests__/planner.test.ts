@@ -144,7 +144,10 @@ describe('AI proposes — the user decides', () => {
     expect(proposal.body.applied).toBe(false);
     expect(proposal.body.steps).toHaveLength(3);
     expect((await request(app).get(`/api/planner/goals/${g.id}`).set(A)).body.tasks).toHaveLength(0);
-    const applied = await request(app).post(`/api/planner/goals/${g.id}/ai-plan`).set(A).send({ apply: true });
+    // Apply without the approved steps is refused — the plan
+    // created must be the plan the user saw (E2E finding).
+    expect((await request(app).post(`/api/planner/goals/${g.id}/ai-plan`).set(A).send({ apply: true })).status).toBe(400);
+    const applied = await request(app).post(`/api/planner/goals/${g.id}/ai-plan`).set(A).send({ apply: true, steps: proposal.body.steps });
     expect(applied.body.tasks).toHaveLength(3);
     expect(applied.body.tasks[0]).toMatchObject({ title: 'Research the topic', priority: 'high' });
     expect(applied.body.tasks[0].dueDate).toBeTruthy();

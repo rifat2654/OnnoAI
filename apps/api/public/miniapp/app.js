@@ -1069,6 +1069,7 @@ function plannerView() {
     <button class="link-btn" id="plBack">← ${t('back')}</button>
     <div class="section-title"><h2>🎯 ${t('plTitle')}</h2></div>
     <div id="plDash"><p class="sub" style="text-align:left">…</p></div>
+    <p class="sub" style="text-align:left">🔔 ${t('plNotifHint')}</p>
     <div class="section-title"><h2>${t('plNewGoal')}</h2></div>
     <input id="plGoalTitle" type="text" placeholder="${t('plGoalTitlePh')}" style="${PL_INP}">
     <input id="plGoalDate" type="date" style="${PL_INP}">
@@ -1218,10 +1219,13 @@ function goalView(goalId) {
       box.innerHTML = `<p class="sub" style="text-align:left">✨ …</p>`;
       const r = await apiSend(`/api/planner/goals/${goalId}/ai-plan`, 'POST', {});
       if (!r.ok) { box.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
-      box.innerHTML = `<div class="list">${r.data.steps.map((s) => `<div class="item"><span class="k">• ${esc(s.title)}<br><small style="color:var(--muted)">${esc(s.priority)}${s.dueDays !== null ? ' · ' + s.dueDays + 'd' : ''}</small></span></div>`).join('')}</div>
+      const proposedSteps = r.data.steps;
+      box.innerHTML = `<div class="list">${proposedSteps.map((s) => `<div class="item"><span class="k">• ${esc(s.title)}<br><small style="color:var(--muted)">${esc(s.priority)}${s.dueDays !== null ? ' · ' + s.dueDays + 'd' : ''}</small></span></div>`).join('')}</div>
         <button class="btn" id="gAiApply" style="width:100%;margin-top:8px">${t('plAiApply')}</button>`;
       document.getElementById('gAiApply').onclick = async () => {
-        const rr = await apiSend(`/api/planner/goals/${goalId}/ai-plan`, 'POST', { apply: true });
+        // Apply sends back the EXACT steps shown — the server
+        // creates those, never a regenerated plan.
+        const rr = await apiSend(`/api/planner/goals/${goalId}/ai-plan`, 'POST', { apply: true, steps: proposedSteps });
         if (rr.ok) paint();
       };
     };
