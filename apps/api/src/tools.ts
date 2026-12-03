@@ -16,6 +16,8 @@ import { retrieveKb, retrieveKbScoped } from './kb.js';
 import { webSearch } from './search.js';
 import { tavilyExtract } from './tavily.js';
 import { staticCheck } from './code.js';
+import { findCredential, getCredentialPayload } from './vault.js';
+import { wooListProducts, wooListOrders, wooGetOrder, WooError } from './woocommerce.js';
 
 export interface ToolDef { id: string; name: string; description: string; argsHint: string }
 export const TOOL_CATALOG: ToolDef[] = [
@@ -25,6 +27,7 @@ export const TOOL_CATALOG: ToolDef[] = [
   { id: 'web_search', name: 'Web search', description: 'Search the live web (only works when a search provider is configured on the server).', argsHint: '{"query": "Dhaka metro rail new schedule"}' },
   { id: 'extract_url', name: 'Extract URL content', description: 'Extract the clean readable content of one web page via Tavily (only works when Tavily is configured on the server).', argsHint: '{"url": "https://example.com/article"}' },
   { id: 'code_check', name: 'Code check', description: 'Static syntax check for JavaScript / TypeScript / JSON / HTML snippets.', argsHint: '{"path": "main.js", "content": "...code..."}' },
+  { id: 'store_lookup', name: 'Store lookup (WooCommerce)', description: 'Look up products and orders in the WooCommerce store connected by the agent\'s owner. Read-only.', argsHint: '{"type": "products", "query": "t-shirt"} or {"type": "orders"} or {"type": "order", "orderId": 123}' },
 ];
 export const TOOL_IDS = new Set(TOOL_CATALOG.map((t) => t.id));
 export function validTools(input: unknown): string[] {
@@ -102,7 +105,7 @@ export function extractToolCall(text: string): { tool: string; args: Record<stri
 
 /* ---- Execution ---- */
 export interface ToolRunResult { ok: boolean; text: string }
-export async function runTool(db: Db, toolId: string, args: Record<string, unknown>, ctx: { userId: number; kbDocIds?: number[]; kbUserId?: number }): Promise<ToolRunResult> {
+export async function runTool(db: Db, toolId: string, args: Record<string, unknown>, ctx: { userId: number; kbDocIds?: number[]; kbUserId?: number; storeOwnerId?: number }): Promise<ToolRunResult> {
   try {
     switch (toolId) {
       case 'calculator': {
@@ -123,6 +126,38 @@ export async function runTool(db: Db, toolId: string, args: Record<string, unkno
           : retrieveKb(db, ctx.userId, String(args.query ?? ''), 4);
         if (!hits.length) return { ok: true, text: ctx.kbDocIds ? 'No matching passages were found in this agent\'s Knowledge Base documents.' : 'No matching passages were found in the Knowledge Base.' };
         return { ok: true, text: hits.map((h, i) => `[${i + 1}] (from "${h.title}", part ${h.chunkIndex + 1}) ${h.text}`).join('\n\n') };
+      }
+      case 'store_lookup': {
+        // WooCommerce (Stage 2 step 5): reads the AGENT OWNER's
+        // connected store (like the agent's KB — the store belongs
+        // to the agent, not to whoever is chatting). Read-only.
+        const ownerId = ctx.storeOwnerId ?? ctx.userId;
+        const meta = findCredential(db, ownerId, 'woocommerce');
+        if (!meta) return { ok: false, text: 'No WooCommerce store is connected for this agent. Tell the user the store is not connected, so you cannot look up products or orders.' };
+        let payload: Record<string, string> | null;
+        try { payload = getCredentialPayload(db, ownerId, meta.id); } catch { return { ok: false, text: 'The store credentials could not be read (secure storage unavailable). Tell the user store lookup is unavailable right now.' }; }
+        if (!payload) return { ok: false, text: 'No WooCommerce store is connected for this agent.' };
+        const cred = { storeUrl: payload.storeUrl, consumerKey: payload.consumerKey, consumerSecret: payload.consumerSecret };
+        const type = String(args.type ?? 'products');
+        try {
+          if (type === 'orders') {
+            const { orders } = await wooListOrders(cred, { status: args.status ? String(args.status) : undefined, search: args.query ? String(args.query) : undefined, perPage: 10 });
+            if (!orders.length) return { ok: true, text: 'The store has no orders matching that.' };
+            return { ok: true, text: orders.map((o) => `Order #${o.number} — ${o.status} — ${o.currency} ${o.total} — ${o.customerName} — ${o.items.map((i) => `${i.name} ×${i.quantity}`).join(', ')} (${o.dateCreated.slice(0, 10)})`).join('\n') };
+          }
+          if (type === 'order') {
+            const id = Number(args.orderId ?? args.query);
+            if (!Number.isInteger(id) || id <= 0) return { ok: false, text: 'For a single order lookup, provide its numeric order id as orderId.' };
+            const o = await wooGetOrder(cred, id);
+            return { ok: true, text: `Order #${o.number} — status: ${o.status} — total: ${o.currency} ${o.total} (shipping ${o.shippingTotal}, ${o.paymentMethod}) — customer: ${o.customerName} — items: ${o.items.map((i) => `${i.name} ×${i.quantity} (${o.currency} ${i.total})`).join(', ')} — placed ${o.dateCreated.slice(0, 10)}` };
+          }
+          const { products } = await wooListProducts(cred, { search: args.query ? String(args.query) : undefined, perPage: 10 });
+          if (!products.length) return { ok: true, text: 'No products matched that in the store.' };
+          return { ok: true, text: products.map((p) => `${p.name} — price ${p.price}${p.salePrice ? ` (sale ${p.salePrice}, regular ${p.regularPrice})` : ''} — stock: ${p.stockStatus}${p.stockQuantity != null ? ` (${p.stockQuantity})` : ''}${p.sku ? ` — SKU ${p.sku}` : ''}`).join('\n') };
+        } catch (e: any) {
+          if (e instanceof WooError) return { ok: false, text: `Store lookup failed: ${e.message} Tell the user the store could not be reached or answered.` };
+          throw e;
+        }
       }
       case 'web_search': {
         try {

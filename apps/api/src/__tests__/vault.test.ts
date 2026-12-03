@@ -40,6 +40,13 @@ beforeAll(async () => {
   vault = await import('../vault.js');
   db = openDb(':memory:');
   app = createApp(db);
+  // These tests exercise the vault itself; the Agents-plan stores
+  // gate (Stage 2 step 5) is covered by woo.test.ts — lift the
+  // trial stores quota here so vault behaviour is tested directly.
+  const { getAgentPlan } = await import('../agentBilling.js');
+  const trial = getAgentPlan(db, 'trial')!;
+  db.prepare('UPDATE agent_plans SET quotas_json = ? WHERE id = ?')
+    .run(JSON.stringify({ ...trial.quotas, stores: 99 }), 'trial');
   process.env.VAULT_MASTER_KEY = KEY1;
   userA = await makeUser('vault-a@example.com');
   userB = await makeUser('vault-b@example.com');

@@ -223,7 +223,7 @@ export async function executeWorkflowRun(db: Db, runId: number): Promise<Workflo
       } else if (step.type === 'tool') {
         const args: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(step.args ?? {})) args[k] = typeof v === 'string' ? renderTemplate(v, ctx) : v;
-        const r = await runTool(db, step.tool, args, { userId: w.user_id });
+        const r = await runTool(db, step.tool, args, { userId: w.user_id, storeOwnerId: w.user_id });
         ctx.steps[i] = r.text.slice(0, 4000);
       } else if (step.type === 'condition') {
         const hay = (step.inStep ? ctx.steps[step.inStep - 1] ?? '' : ctx.input + '\n' + ctx.steps.join('\n')).toLowerCase();

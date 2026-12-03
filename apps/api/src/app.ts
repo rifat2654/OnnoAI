@@ -54,7 +54,8 @@ import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './age
 import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, executeWorkflowRun, getRun, listRuns, decideRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig } from './flow.js';
 import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
-import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, VaultNotConfiguredError, VaultValidationError } from './vault.js';
+import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
+import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, WooError, type WooCred } from './woocommerce.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
@@ -627,8 +628,26 @@ export function createApp(db: Db) {
   app.post('/api/vault/credentials', (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    // Store connections (woocommerce/shopify) are an Agents-plan
+    // resource (Stage 2 step 4/5): the plan's stores quota counts
+    // them, and connecting one is an Agents activation point.
+    const providerId = String(req.body?.provider ?? '');
+    if (providerId === 'woocommerce' || providerId === 'shopify') {
+      startTrialIfEligible(db, u.id);
+      const ent = agentEntitlement(db, u);
+      if (!ent.canUse) {
+        return res.status(403).json({ error: 'Your Onno Agents free trial has ended. Subscribe to a plan to connect a store — your existing connections and data are safe.', code: 'AGENT_TRIAL_EXPIRED' });
+      }
+      if (ent.state !== 'owner') {
+        const quota = ent.plan?.quotas.stores ?? 0;
+        const connected = listCredentials(db, u.id).filter((c) => c.provider === 'woocommerce' || c.provider === 'shopify').length;
+        if (connected >= quota) {
+          return res.status(403).json({ error: quota === 0 ? 'Your current plan does not include store connections. Upgrade to connect your store.' : `Your current plan allows ${quota} connected store${quota === 1 ? '' : 's'}.`, code: 'AGENT_STORE_LIMIT' });
+        }
+      }
+    }
     try {
-      const meta = storeCredential(db, u.id, String(req.body?.provider ?? ''), String(req.body?.label ?? ''), req.body?.fields);
+      const meta = storeCredential(db, u.id, providerId, String(req.body?.label ?? ''), req.body?.fields);
       return res.status(201).json({ credential: meta });
     } catch (e) {
       if (e instanceof VaultNotConfiguredError) return res.status(503).json({ code: e.code, error: e.message });
@@ -658,6 +677,72 @@ export function createApp(db: Db) {
     if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: 'Credential not found.' });
     if (!deleteCredential(db, u.id, id)) return res.status(404).json({ error: 'Credential not found.' });
     return res.json({ ok: true });
+  });
+
+  /* ---------- WooCommerce connector (Agents Stage 2, step 5) ----------
+   * Read-first store access for the credential's owner, through the
+   * vault. The single write (order status) is owner-initiated and
+   * confirmed in the UI; agents get read-only lookups via the
+   * store_lookup tool. No route ever returns a credential value. */
+  async function withWoo(res: any, u: any, credIdRaw: string, fn: (cred: WooCred) => Promise<any>): Promise<any> {
+    const credId = Number(credIdRaw);
+    const meta = Number.isInteger(credId) && credId > 0
+      ? listCredentials(db, u.id).find((c) => c.id === credId && c.provider === 'woocommerce')
+      : undefined;
+    if (!meta) return res.status(404).json({ error: 'WooCommerce connection not found.' });
+    try {
+      const payload = getCredentialPayload(db, u.id, meta.id);
+      if (!payload) return res.status(404).json({ error: 'WooCommerce connection not found.' });
+      const out = await fn({ storeUrl: payload.storeUrl, consumerKey: payload.consumerKey, consumerSecret: payload.consumerSecret });
+      return res.json(out);
+    } catch (e) {
+      if (e instanceof VaultNotConfiguredError) return res.status(503).json({ code: e.code, error: 'Secure credential storage is not configured on the server yet.' });
+      if (e instanceof WooError) {
+        const status = e.code === 'NOT_FOUND' ? 404 : 502;
+        return res.status(status).json({ code: e.code, error: e.message });
+      }
+      throw e;
+    }
+  }
+  app.get('/api/stores/woocommerce', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json({ connections: listCredentials(db, u.id).filter((c) => c.provider === 'woocommerce') });
+  });
+  app.post('/api/stores/woocommerce/:credId/test', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withWoo(res, u, req.params.credId, async (cred) => ({ connection: await wooTestConnection(cred) }));
+  });
+  app.get('/api/stores/woocommerce/:credId/products', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withWoo(res, u, req.params.credId, (cred) => wooListProducts(cred, { search: String(req.query.search ?? '') || undefined, page: Number(req.query.page ?? 1) || 1 }));
+  });
+  app.get('/api/stores/woocommerce/:credId/products/:productId', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withWoo(res, u, req.params.credId, async (cred) => ({ product: await wooGetProduct(cred, Number(req.params.productId)) }));
+  });
+  app.get('/api/stores/woocommerce/:credId/orders', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withWoo(res, u, req.params.credId, (cred) => wooListOrders(cred, { status: String(req.query.status ?? '') || undefined, search: String(req.query.search ?? '') || undefined, page: Number(req.query.page ?? 1) || 1 }));
+  });
+  app.get('/api/stores/woocommerce/:credId/orders/:orderId', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withWoo(res, u, req.params.credId, async (cred) => ({ order: await wooGetOrder(cred, Number(req.params.orderId)) }));
+  });
+  /** The approved write: the store owner changes an order's status
+   *  from their own UI (confirmed there). Status whitelist enforced
+   *  in the connector. */
+  app.put('/api/stores/woocommerce/:credId/orders/:orderId/status', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const status = String(req.body?.status ?? '');
+    if (!(WOO_ORDER_STATUSES as readonly string[]).includes(status)) return res.status(400).json({ error: 'Unknown order status.' });
+    return withWoo(res, u, req.params.credId, async (cred) => ({ order: await wooUpdateOrderStatus(cred, Number(req.params.orderId), status) }));
   });
 
   // Sign out every web login session for this account (Telegram identity is unaffected).
@@ -1131,7 +1216,7 @@ export function createApp(db: Db) {
     if (ent.state !== 'owner') {
       const quota = ent.plan?.quotas.kb_docs ?? 0;
       const ownedIds = new Set(listKbDocuments(db, u.id).map((d) => d.id));
-      const validNew = new Set(ids.filter((id) => ownedIds.has(id)));
+      const validNew = new Set(ids.filter((id: number) => ownedIds.has(id)));
       const totalAfter = agentKbDocsUsed(db, u.id) - listAgentKbDocIds(db, a.id).length + validNew.size;
       if (totalAfter > quota) {
         return res.status(403).json({ error: `Your current plan allows ${quota} knowledge-base documents across your agents.`, code: 'AGENT_KB_LIMIT' });
@@ -1404,7 +1489,7 @@ export function createApp(db: Db) {
       // model answer with the actual result (one tool round per send).
       const call = agentTools.length ? extractToolCall(result.text) : null;
       if (call && agentTools.includes(call.tool)) {
-        const toolResult = await runTool(db, call.tool, call.args, { userId: u.id, kbDocIds: agentKb?.docIds, kbUserId: agentKb?.ownerId });
+        const toolResult = await runTool(db, call.tool, call.args, { userId: u.id, kbDocIds: agentKb?.docIds, kbUserId: agentKb?.ownerId, storeOwnerId: a.owner_user_id ?? undefined });
         logToolRun(db, a.id, u.id, call.tool, call.args, toolResult);
         const second = await engineComplete(db, {
           systemPrompt: fullPrompt, history,

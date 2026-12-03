@@ -226,6 +226,7 @@ faq: [
       ['Is my account free?', 'Yes. Registration is free, and this foundation has no payments or sales.'],
       ['How do I change the theme?', 'Go to Settings and choose Auto, Dark or Light. Auto follows your Telegram theme.'],
     ],
+    storeOpenBtn: 'Open store', storeTestBtn: 'Test connection', storeTesting: 'Testing…', storeConnectedOk: 'Connected ✓ — WooCommerce {v}', storeTitle: 'My Store', storeProductsTab: 'Products', storeOrdersTab: 'Orders', storeSearchPh: 'Search products…', storeNoProducts: 'No products found.', storeNoOrders: 'No orders yet.', storeOrderItems: 'items', storeChangeStatus: 'Change status', storeStatusUpdated: 'Status updated ✓', storeLoadFailed: 'Could not load the store data.',
   },
   bn: {
     navHome: 'হোম', navExplore: 'এক্সপ্লোর', navAccount: 'আমার অ্যাকাউন্ট', navSettings: 'সেটিংস',
@@ -450,6 +451,7 @@ faq: [
       ['আমার অ্যাকাউন্ট কি ফ্রি?', 'হ্যাঁ। রেজিস্ট্রেশন ফ্রি, আর এই ফাউন্ডেশনে কোনো পেমেন্ট বা বিক্রি নেই।'],
       ['থিম কীভাবে বদলাবো?', 'Settings-এ গিয়ে Auto, Dark বা Light বেছে নিন। Auto আপনার Telegram থিম অনুসরণ করে।'],
     ],
+    storeOpenBtn: 'স্টোর খুলুন', storeTestBtn: 'সংযোগ পরীক্ষা', storeTesting: 'পরীক্ষা চলছে…', storeConnectedOk: 'সংযুক্ত ✓ — WooCommerce {v}', storeTitle: 'আমার স্টোর', storeProductsTab: 'পণ্য', storeOrdersTab: 'অর্ডার', storeSearchPh: 'পণ্য খুঁজুন…', storeNoProducts: 'কোনো পণ্য পাওয়া যায়নি।', storeNoOrders: 'এখনো কোনো অর্ডার নেই।', storeOrderItems: 'টি আইটেম', storeChangeStatus: 'স্ট্যাটাস বদলান', storeStatusUpdated: 'স্ট্যাটাস আপডেট হয়েছে ✓', storeLoadFailed: 'স্টোরের ডেটা লোড করা যায়নি।',
   },
   sections: {
     en: {},
@@ -718,6 +720,7 @@ faq: [
     ['क्या मेरा अकाउंट मुफ़्त है?', 'हां। रजिस्ट्रेशन मुफ़्त है, और इस फ़ाउंडेशन में कोई पेमेंट या बिक्री नहीं है।'],
     ['थीम कैसे बदलूं?', 'Settings में जाकर Auto, Dark या Light चुनें। Auto आपकी Telegram थीम का पालन करता है।'],
   ],
+    storeOpenBtn: 'स्टोर खोलें', storeTestBtn: 'कनेक्शन जांचें', storeTesting: 'जांच हो रही है…', storeConnectedOk: 'कनेक्टेड ✓ — WooCommerce {v}', storeTitle: 'मेरा स्टोर', storeProductsTab: 'उत्पाद', storeOrdersTab: 'ऑर्डर', storeSearchPh: 'उत्पाद खोजें…', storeNoProducts: 'कोई उत्पाद नहीं मिला।', storeNoOrders: 'अभी कोई ऑर्डर नहीं।', storeOrderItems: 'आइटम', storeChangeStatus: 'स्थिति बदलें', storeStatusUpdated: 'स्थिति अपडेट हुई ✓', storeLoadFailed: 'स्टोर डेटा लोड नहीं हो सका।',
 };
 I18N.sections.hi = {
   chat: { tagline: 'चैट, 100+ टूल और वेबसाइट बिल्डर', description: 'आपका Universal AI Workspace — चैट करें, 100+ टूल इस्तेमाल करें और Website & App Builder से वेबसाइट बनाएँ।', features: ['AI चैट और वॉइस', '100+ AI टूल', 'वेबसाइट और ऐप बिल्डर'] },
@@ -972,6 +975,7 @@ faq: [
     ['هل حسابي مجاني؟', 'نعم. التسجيل مجاني، وهذا الأساس لا يحتوي مدفوعات أو مبيعات.'],
     ['كيف أغيّر المظهر؟', 'اذهب إلى الإعدادات واختر تلقائي أو داكن أو فاتح. التلقائي يتبع مظهر Telegram الخاص بك.'],
   ],
+    storeOpenBtn: 'فتح المتجر', storeTestBtn: 'اختبار الاتصال', storeTesting: 'جارٍ الاختبار…', storeConnectedOk: 'متصل ✓ — WooCommerce {v}', storeTitle: 'متجري', storeProductsTab: 'المنتجات', storeOrdersTab: 'الطلبات', storeSearchPh: 'ابحث في المنتجات…', storeNoProducts: 'لم يتم العثور على منتجات.', storeNoOrders: 'لا توجد طلبات بعد.', storeOrderItems: 'عناصر', storeChangeStatus: 'تغيير الحالة', storeStatusUpdated: 'تم تحديث الحالة ✓', storeLoadFailed: 'تعذر تحميل بيانات المتجر.',
 };
 I18N.sections.ar = {
   chat: { tagline: 'محادثة و+100 أداة ومنشئ مواقع', description: 'مساحة عمل الذكاء الاصطناعي الشاملة — تحدث، استخدم أكثر من 100 أداة، وابنِ مواقع باستخدام منشئ المواقع والتطبيقات.', features: ['محادثة وصوت بالذكاء الاصطناعي', 'أكثر من 100 أداة', 'منشئ المواقع والتطبيقات'] },

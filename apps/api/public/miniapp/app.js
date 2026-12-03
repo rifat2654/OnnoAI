@@ -807,6 +807,62 @@ function chatSideHtml(msgs) {
   </aside>`;
 }
 
+/* WooCommerce store view (Stage 2 step 5): the owner's own store —
+ * products + orders read live through the vault connection; the one
+ * write (order status) is confirmed here before it is sent. */
+function showStore(credId, label, tab) {
+  state.view = 'store';
+  state.storeCredId = credId; state.storeLabel = label; state.storeTab = tab || state.storeTab || 'products';
+  navRegister('store:' + credId, () => showStore(credId, label, state.storeTab));
+  const STATUSES = ['pending', 'processing', 'on-hold', 'completed', 'cancelled', 'refunded', 'failed'];
+  $app.innerHTML = `
+    <button class="link-btn" id="storeBack">← ${t('back')}</button>
+    <div class="section-title"><h2>🛒 ${esc(label || t('storeTitle'))}</h2></div>
+    <div class="chip-row" style="margin-bottom:12px">
+      <button class="chip ${state.storeTab === 'products' ? 'chip-on' : ''}" data-stab="products">${t('storeProductsTab')}</button>
+      <button class="chip ${state.storeTab === 'orders' ? 'chip-on' : ''}" data-stab="orders">${t('storeOrdersTab')}</button>
+    </div>
+    <div id="storeBody"><p class="sub" style="text-align:left">…</p></div>`;
+  document.getElementById('storeBack').onclick = () => { if (!navBack()) showView('account'); };
+  $app.querySelectorAll('[data-stab]').forEach((b) => b.addEventListener('click', () => showStore(credId, label, b.getAttribute('data-stab'))));
+  const body = document.getElementById('storeBody');
+  const paint = async () => {
+    if (state.storeTab === 'products') {
+      body.innerHTML = `<div class="field" style="margin-top:0"><input id="storeQ" placeholder="${t('storeSearchPh')}"></div><div id="storeList"><p class="sub" style="text-align:left">…</p></div>`;
+      const listEl = document.getElementById('storeList');
+      const load = async (q) => {
+        const r = await apiGet(`/api/stores/woocommerce/${credId}/products${q ? '?search=' + encodeURIComponent(q) : ''}`);
+        if (state.view !== 'store' || !document.getElementById('storeList')) return;
+        if (!r.ok) { listEl.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+        const ps = r.data.products || [];
+        listEl.innerHTML = ps.length ? `<div class="list">${ps.map((p) => `<div class="item"><span class="k">${esc(p.name)}<br><small style="color:var(--muted)">${p.salePrice ? `<s>${esc(p.regularPrice)}</s> ` : ''}${esc(p.price)} · ${esc(p.stockStatus)}${p.stockQuantity != null ? ' · ' + p.stockQuantity : ''}${p.sku ? ' · ' + esc(p.sku) : ''}</small></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('storeNoProducts')}</p>`;
+      };
+      let deb = null;
+      document.getElementById('storeQ').addEventListener('input', (e) => { clearTimeout(deb); deb = setTimeout(() => load(e.target.value.trim()), 400); });
+      load('');
+    } else {
+      const r = await apiGet(`/api/stores/woocommerce/${credId}/orders`);
+      if (state.view !== 'store' || !document.getElementById('storeBody')) return;
+      if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+      const os = r.data.orders || [];
+      body.innerHTML = (os.length ? `<div class="list">${os.map((o) => `<div class="item"><span class="k">#${esc(o.number)} — ${esc(o.customerName)}<br><small style="color:var(--muted)">${esc(String(o.dateCreated).slice(0, 10))} · ${o.itemCount} ${t('storeOrderItems')} · ${esc(o.currency)} ${esc(o.total)}</small></span><span class="v"><span class="chip">${esc(o.status)}</span><br><select data-ostatus="${o.id}" style="margin-top:6px;padding:6px;border-radius:8px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${STATUSES.map((s) => `<option value="${s}" ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}</select></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('storeNoOrders')}</p>`) + `<p class="form-msg" id="storeMsg"></p>`;
+      body.querySelectorAll('[data-ostatus]').forEach((sel) => sel.addEventListener('change', () => {
+        const oid = Number(sel.getAttribute('data-ostatus')); const next = sel.value;
+        const ord = os.find((x) => x.id === oid);
+        if (!ord || next === ord.status) return;
+        openConfirm({ title: t('storeChangeStatus'), text: `#${ord.number}: ${ord.status} → ${next}`, okLabel: t('storeChangeStatus'), onOk: async () => {
+          const msg = document.getElementById('storeMsg');
+          const rr = await apiSend(`/api/stores/woocommerce/${credId}/orders/${oid}/status`, 'PUT', { status: next });
+          if (!rr.ok) { if (msg) formMsg(msg, et(rr.data.error) || t('storeLoadFailed')); showStore(credId, label, 'orders'); return; }
+          if (msg) formMsg(msg, t('storeStatusUpdated'), true);
+          showStore(credId, label, 'orders');
+        }, onCancel: () => { sel.value = ord.status; } });
+      }));
+    }
+  };
+  paint();
+}
+
 function agentsView() {
   navRegister('agents', () => agentsView());
   const meta = state.config.sections.find((x) => x.id === 'agents');
@@ -1843,7 +1899,7 @@ function renderAccount(s) {
     const creds = lr.ok ? lr.data.credentials : [];
     const providers = st.data.providers || [];
     box.innerHTML = `
-      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small></span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
+      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
       ${st.data.configured ? `
       <div class="form-card" style="margin-top:12px;max-width:none">
         <div class="field" style="margin-top:0"><label>${t('vaultProvider')}</label>
@@ -1857,6 +1913,16 @@ function renderAccount(s) {
       const id = Number(b.getAttribute('data-vault-del'));
       const c = creds.find((x) => x.id === id);
       openConfirm({ title: t('vaultDisconnect'), text: t('vaultDisconnectConfirm', { name: c ? c.providerName : '' }), okLabel: t('vaultDisconnect'), onOk: async () => { await apiSend('/api/vault/credentials/' + id, 'DELETE', {}); renderVaultBox(); } });
+    }));
+    box.querySelectorAll('[data-store-test]').forEach((b) => b.addEventListener('click', async () => {
+      const id = Number(b.getAttribute('data-store-test'));
+      const msg = box.querySelector(`[data-store-test-msg="${id}"]`);
+      if (msg) msg.textContent = t('storeTesting');
+      const r = await apiSend(`/api/stores/woocommerce/${id}/test`, 'POST', {});
+      if (msg) msg.textContent = r.ok ? t('storeConnectedOk', { v: (r.data.connection && r.data.connection.wooVersion) || '' }) : (et(r.data.error) || t('storeLoadFailed'));
+    }));
+    box.querySelectorAll('[data-store-open]').forEach((b) => b.addEventListener('click', () => {
+      showStore(Number(b.getAttribute('data-store-open')), b.getAttribute('data-store-label') || 'WooCommerce', 'products');
     }));
     const provSel = document.getElementById('vaultProvider');
     if (provSel) {
