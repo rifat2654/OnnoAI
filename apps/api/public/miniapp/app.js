@@ -330,6 +330,7 @@ function verifyView(email, note, webMode) {
     if (data.token) { state.sessionToken = data.token; localStorage.setItem('onno-session', data.token); }
     state.account = data.account;
     haptic(); navigate('home');
+    openDeepSectionIfAny();
     openDeepToolIfAny();
   };
 }
@@ -5350,6 +5351,18 @@ document.getElementById('gq').addEventListener('input', (e) => {
   clearTimeout(searchDebounce);
   searchDebounce = setTimeout(() => renderSearch(e.target.value), 110);
 });
+/* The ONE section-routing table: global search results and the
+ * bot's section deep links (?section=<id>) both land through here,
+ * so a section can never open at Home by mistake. */
+function routeToSection(id) {
+  if (id === 'market' || id === 'books') openShop(id);
+  else if (id === 'agents') openAgents();
+  else if (id === 'chat') openOnnoChat();
+  else if (id === 'flow') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; flowView(); }
+  else if (id === 'academy') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; academyView(); }
+  else if (id === 'studio') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; studioView(); }
+  else openSection(id);
+}
 document.getElementById('searchResults').addEventListener('click', (e) => {
   const secBtn = e.target.closest('[data-sr-section]');
   const agBtn = e.target.closest('[data-sr-agent]');
@@ -5357,12 +5370,7 @@ document.getElementById('searchResults').addEventListener('click', (e) => {
   const prBtn = e.target.closest('[data-sr-product]');
   if (secBtn) {
     const id = secBtn.dataset.srSection; closeSearch(); haptic();
-    if (id === 'market' || id === 'books') openShop(id);
-    else if (id === 'agents') openAgents();
-    else if (id === 'flow') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; flowView(); }
-    else if (id === 'academy') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; academyView(); }
-    else if (id === 'studio') { state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home'; studioView(); }
-    else openSection(id);
+    routeToSection(id);
   } else if (agBtn) {
     closeSearch(); haptic(); agentDetail(Number(agBtn.dataset.srAgent));
   } else if (tplBtn) {
@@ -5401,6 +5409,26 @@ function openDeepToolIfAny() {
   try { sessionStorage.removeItem('onno-deep-tool'); } catch (e) {}
   if (findTool(id)) openToolSheet(id);
 }
+/* Deep link to ONE section: the bot's section buttons (Onno Agents,
+ * Onno Flow, Onno Market, Onno Books, Onno Academy) send
+ * /app?section=<id> — a bare /app landed on Home and the user had to
+ * hunt for the section (owner report 2026-12-03, same family as the
+ * tool deep-link fix). Same one-shot, gate-surviving pattern. */
+const DEEP_SECTIONS = ['agents', 'flow', 'studio', 'market', 'books', 'academy', 'chat'];
+let pendingDeepSection = null;
+try {
+  const q = new URLSearchParams(location.search).get('section');
+  const sp = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || '';
+  const cand = q || (sp.startsWith('section_') ? sp.slice(8) : null) || sessionStorage.getItem('onno-deep-section');
+  if (cand && DEEP_SECTIONS.includes(cand)) { pendingDeepSection = cand; sessionStorage.setItem('onno-deep-section', cand); }
+} catch (e) { /* deep link is best-effort; a plain open still works */ }
+function openDeepSectionIfAny() {
+  if (!pendingDeepSection) return;
+  const id = pendingDeepSection;
+  pendingDeepSection = null;
+  try { sessionStorage.removeItem('onno-deep-section'); } catch (e) {}
+  routeToSection(id);
+}
 async function init() {
   loadingView();
   try {
@@ -5432,6 +5460,7 @@ async function init() {
     if (state.user && state.account && !state.account.emailVerified) return verifyView(state.account.email);
     syncToolStatuses();
     navigate('home');
+    openDeepSectionIfAny();
     openDeepToolIfAny();
   } catch { errorView(); }
 }

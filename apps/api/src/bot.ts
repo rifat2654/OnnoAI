@@ -428,7 +428,7 @@ export function createBot(db: Db): Bot {
           ? `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>${n} agent${n === 1 ? '' : 's'} available</b> — open the Mini App to meet them and start chatting.`
           : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>Onno Agents is live</b> — no agents have been published yet. New agents will appear in the Mini App as soon as they are published.`);
       const kb = new InlineKeyboard();
-      if (config.webAppUrl) kb.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
+      if (config.webAppUrl) kb.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app?section=${id}`).row();
       kb.text('⬅️ Back to Menu', 'menu');
       await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
       return;
@@ -438,7 +438,7 @@ export function createBot(db: Db): Bot {
       const n = countPublished(db, id);
       const text = catalogText(s, n, lang);
       const kb = new InlineKeyboard();
-      if (config.webAppUrl) kb.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
+      if (config.webAppUrl) kb.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app?section=${id}`).row();
       kb.text('⬅️ Back to Menu', 'menu');
       await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
       return;
@@ -446,7 +446,7 @@ export function createBot(db: Db): Bot {
     // Flow / Studio / Academy: same treatment as the other live
     // sections — an Open App button, not just Back (button audit fix).
     const kb2 = new InlineKeyboard();
-    if (config.webAppUrl) kb2.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
+    if (config.webAppUrl) kb2.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app?section=${id}`).row();
     kb2.text('⬅️ Back to Menu', 'menu');
     await ctx.reply(sectionText(id, lang), { parse_mode: 'HTML', reply_markup: kb2 });
   });

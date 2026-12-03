@@ -54,3 +54,20 @@ describe('bot tool deep link (owner report 2026-12-03)', () => {
     expect(bot).toContain("/app?tool=${encodeURIComponent(tool.id)}");
   });
 });
+
+describe('Bot section deep links (owner report 2026-12-03)', () => {
+  const botTs = readFileSync(new URL('../bot.ts', import.meta.url), 'utf8');
+  it('every section-handler Open-App button carries ?section=<id> — never a bare /app', () => {
+    expect(botTs.match(/\/app\?section=\$\{id\}/g)?.length).toBe(3);
+  });
+  it('the Mini App routes ?section= through the shared section router, surviving the gate', () => {
+    const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+    expect(appJs).toContain('function routeToSection(id)');
+    expect(appJs).toContain("get('section')");
+    expect(appJs).toContain("'onno-deep-section'");
+    expect(appJs).toContain("sp.startsWith('section_')");
+    expect(appJs.match(/openDeepSectionIfAny\(\);/g)?.length).toBe(2);
+    // Search results use the same router (one routing table).
+    expect(appJs).toContain('routeToSection(id);');
+  });
+});
