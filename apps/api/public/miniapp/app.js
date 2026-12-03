@@ -2276,10 +2276,17 @@ async function flowView() {
     const type = document.getElementById('stepType').value;
     const tool = document.getElementById('stepTool').value;
     const text = document.getElementById('stepText').value.trim();
-    if (type === 'ai') { if (!text) return; state.flowSteps.push({ type: 'ai', prompt: text }); }
+    // Text-based steps need their text — say so instead of silently
+    // doing nothing (live audit 2026-12-03: an empty tap looked dead).
+    if ((type === 'ai' || type === 'condition' || type === 'notify') && !text) {
+      msg(t('flowStepTextRequired'), false);
+      document.getElementById('stepText').focus();
+      return;
+    }
+    if (type === 'ai') state.flowSteps.push({ type: 'ai', prompt: text });
     else if (type === 'tool') state.flowSteps.push({ type: 'tool', tool, args: tool === 'calculator' ? { expression: text || '1+1' } : { query: text, expression: text, path: 'main.js', content: text } });
-    else if (type === 'condition') { if (!text) return; state.flowSteps.push({ type: 'condition', text }); }
-    else if (type === 'notify') { if (!text) return; state.flowSteps.push({ type: 'notify', text }); }
+    else if (type === 'condition') state.flowSteps.push({ type: 'condition', text });
+    else if (type === 'notify') state.flowSteps.push({ type: 'notify', text });
     else state.flowSteps.push({ type: 'approval' });
     document.getElementById('stepText').value = '';
     flowView();
@@ -2296,7 +2303,7 @@ async function flowView() {
   document.getElementById('remAddBtn').onclick = async () => {
     const text = document.getElementById('remText').value.trim();
     const when = document.getElementById('remWhen').value;
-    if (!text || !when) return;
+    if (!text || !when) { msg(t('reminderNeedTextTime'), false); return; }
     const r = await apiSend('/api/reminders', 'POST', { text, dueAt: new Date(when).toISOString() });
     if (r.ok) flowView(); else msg(et(r.data.error) || t('loadError'), false);
   };
@@ -5195,13 +5202,15 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { closeSearch(); closeSheet(); closeConfirm(); closeChatMenu(); }
 });
 async function loadSearchData() {
-  const [agentsR, mR, bR] = await Promise.all([
+  const [agentsR, mR, bR, tplR] = await Promise.all([
     fetch('/api/agents').then((r) => r.json()).catch(() => ({ agents: [] })),
     fetch('/api/products?section=market').then((r) => r.json()).catch(() => ({ products: [] })),
     fetch('/api/products?section=books').then((r) => r.json()).catch(() => ({ products: [] })),
+    fetch('/api/agent-templates').then((r) => r.json()).catch(() => ({ templates: [] })),
   ]);
   searchData = {
     agents: agentsR.agents || [],
+    templates: tplR.templates || [],
     products: [...(mR.products || []).map((p) => ({ ...p, section: 'market' })), ...(bR.products || []).map((p) => ({ ...p, section: 'books' }))],
   };
 }
@@ -5210,12 +5219,14 @@ function renderSearch(qRaw) {
   const q = (qRaw || '').trim().toLowerCase();
   const secs = navSections().filter((sec) => !q || (sec.title + ' ' + secL(sec).tagline).toLowerCase().includes(q));
   const agents = searchData ? searchData.agents.filter((a) => !q || (a.name + ' ' + a.category + ' ' + (a.description || '')).toLowerCase().includes(q)) : [];
+  const templates = searchData ? (searchData.templates || []).filter((tp) => !q || ((tp.name || '') + ' ' + (tp.nameBn || '') + ' ' + tp.category + ' ' + (tp.description || '') + ' ' + (tp.descriptionBn || '')).toLowerCase().includes(q)) : [];
   const products = searchData ? searchData.products.filter((p) => !q || (p.title + ' ' + (p.description || '') + ' ' + p.category).toLowerCase().includes(q)) : [];
-  if (q && !secs.length && !agents.length && !products.length) { box.innerHTML = emptyState(t('gSearchTitle'), t('gSearchEmpty')); return; }
+  if (q && !secs.length && !agents.length && !templates.length && !products.length) { box.innerHTML = emptyState(t('gSearchTitle'), t('gSearchEmpty')); return; }
   const group = (label, rows) => rows.length ? `<div class="section-title" style="margin:14px 2px 9px"><h2 style="font-size:14px">${esc(label)}</h2></div>${rows.join('')}` : '';
   box.innerHTML =
     group(t('exploreTitle'), secs.map((sec) => `<button class="row-card" data-sr-section="${sec.id}"><span class="tile ${TILE[sec.id]}">${ICONS[sec.id]}</span><span><h3>${esc(sec.title)}</h3><p>${esc(secL(sec).tagline)}</p></span><span class="chev">›</span></button>`)) +
     group(state.config.sections.find((x) => x.id === 'agents').title, agents.slice(0, 8).map((a) => `<button class="row-card" data-sr-agent="${a.id}"><span class="agent-icon" style="width:45px;height:45px;font-size:22px;border-radius:14px">${esc(a.icon)}</span><span><h3>${esc(a.name)}</h3><p>${esc(a.category)}</p></span><span class="chev">›</span></button>`)) +
+    group(t('templatesTitle'), templates.slice(0, 8).map((tp) => `<button class="row-card" data-sr-template="${esc(tp.id)}"><span class="agent-icon" style="width:45px;height:45px;font-size:22px;border-radius:14px">${esc(tp.icon)}</span><span><h3>${esc(LANG === 'bn' && tp.nameBn ? tp.nameBn : tp.name)}</h3><p>${esc(tp.category)}</p></span><span class="chev">›</span></button>`)) +
     group(t('productsWord'), products.slice(0, 8).map((p) => `<button class="row-card" data-sr-product="${p.id}" data-sr-psec="${p.section}" data-sr-ptitle="${esc(p.title)}"><span class="tile ${TILE[p.section]}">${ICONS[p.section]}</span><span><h3>${esc(p.title)}</h3><p>${esc(p.category)}</p></span><span class="chev">›</span></button>`));
 }
 document.getElementById('searchQuick').addEventListener('click', async () => {
@@ -5239,6 +5250,7 @@ document.getElementById('gq').addEventListener('input', (e) => {
 document.getElementById('searchResults').addEventListener('click', (e) => {
   const secBtn = e.target.closest('[data-sr-section]');
   const agBtn = e.target.closest('[data-sr-agent]');
+  const tplBtn = e.target.closest('[data-sr-template]');
   const prBtn = e.target.closest('[data-sr-product]');
   if (secBtn) {
     const id = secBtn.dataset.srSection; closeSearch(); haptic();
@@ -5250,6 +5262,12 @@ document.getElementById('searchResults').addEventListener('click', (e) => {
     else openSection(id);
   } else if (agBtn) {
     closeSearch(); haptic(); agentDetail(Number(agBtn.dataset.srAgent));
+  } else if (tplBtn) {
+    // A template result opens the agent builder pre-filled — exactly
+    // what tapping the template card in the Agents view does.
+    const tp = (searchData && searchData.templates || []).find((x) => x.id === tplBtn.dataset.srTemplate);
+    closeSearch(); haptic();
+    if (tp) builderView(null, { name: LANG === 'bn' && tp.nameBn ? tp.nameBn : tp.name, icon: tp.icon, category: tp.category, description: LANG === 'bn' && tp.descriptionBn ? tp.descriptionBn : tp.description, systemPrompt: tp.systemPrompt, templateId: tp.id, tiers: tp.tiers, tools: [] });
   } else if (prBtn) {
     closeSearch(); haptic();
     state.shopQuery = prBtn.dataset.srPtitle; state.shopCategory = 'All';

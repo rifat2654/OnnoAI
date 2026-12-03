@@ -522,7 +522,7 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=48');
+    expect(html).toContain('app.js?v=49');
   });
 });
 
@@ -535,5 +535,23 @@ describe('Mini App tool deep link (owner report 2026-12-03)', () => {
     expect(appJs).toContain('if (findTool(id)) openToolSheet(id);');
     // Consumed at both entry points: normal boot and post-verification.
     expect(appJs.match(/openDeepToolIfAny\(\);/g)?.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('Button audit #2 fixes (live-verified failures, 2026-12-03)', () => {
+  it('global search indexes agent TEMPLATES — "writer" must find Writing Assistant', () => {
+    const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+    expect(appJs).toContain("fetch('/api/agent-templates')");
+    expect(appJs).toContain('data-sr-template=');
+    expect(appJs).toContain("closest('[data-sr-template]')");
+    expect(appJs).toContain('searchData.templates');
+  });
+  it('Flow Add step / Add reminder explain themselves instead of silently doing nothing', () => {
+    const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+    const i18nJs = readFileSync(new URL('../../public/miniapp/i18n.js', import.meta.url), 'utf8');
+    expect(appJs).toContain("msg(t('flowStepTextRequired'), false)");
+    expect(appJs).toContain("msg(t('reminderNeedTextTime'), false)");
+    expect(i18nJs).toContain('flowStepTextRequired');
+    expect(i18nJs).toContain('reminderNeedTextTime');
   });
 });
