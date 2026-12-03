@@ -2,7 +2,7 @@ import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { config, isOwner } from './config.js';
 import { SECTIONS, getSection } from './sections.js';
 import { registerUser, getUser, countUsers, countPublished, countPublishedAgents, getSystemAgent, ensureActiveConversation, listConversationMessages, getToolPrefs, setToolFavorite, markToolUsed, type Db } from './db.js';
-import { getAccountSummary, getSettings } from './accountInfo.js';
+import { getAccountSummary, getSettings, saveSettings } from './accountInfo.js';
 import { engineComplete } from './ai/engine.js';
 import { admit, finalize, getStoredPair, recordDirect, getAiLimits, countQuotaUsed } from './usage.js';
 import { getToolPreset } from './toolPresets.js';
@@ -21,35 +21,62 @@ export const BTN = {
   website: '🌐 Open Onno AI Website',
 } as const;
 
+/* Bot language system (owner spec 2026-12-03): ONE shared per-user
+ * preference (user_settings.language — the same row the Mini App
+ * uses), two bot languages. Design choice, per the owner's §5: the
+ * bot offers only English/বাংলা; it READS the shared value
+ * ('bn' → Bangla; 'en'/'hi'/'ar' → English bot texts) and WRITES
+ * only 'en'/'bn', merged over the user's existing settings so no
+ * other field (theme, notifications, response language, KB/memory
+ * switches) and no other surface's behaviour is ever disturbed.
+ * A 'hi'/'ar' preference is left stored untouched unless the user
+ * explicitly picks a language in the bot. Default for new users:
+ * English (the settings default). Section buttons are product
+ * names (Onno Agents, Onno Flow, …) and stay identical in both
+ * languages — like the Mini App's section titles; the generic
+ * interface labels (account/about/help/website/language/back)
+ * are localized per language below. */
+type BotLang = 'en' | 'bn';
+export const BOT_LABELS: Record<BotLang, { account: string; about: string; help: string; website: string; language: string; back: string }> = {
+  en: { account: BTN.account, about: BTN.about, help: BTN.help, website: BTN.website, language: '🌐 Language', back: '⬅️ Back to Menu' },
+  bn: { account: '👤 আমার অ্যাকাউন্ট', about: 'ℹ️ Onno AI সম্পর্কে', help: '❓ সাহায্য', website: '🌐 Onno AI ওয়েবসাইট খুলুন', language: '🌐 ভাষা', back: '⬅️ মেনুতে ফিরুন' },
+};
+
 const LABEL_TO_SECTION: Record<string, string> = {
   [BTN.agents]: 'agents', [BTN.flow]: 'flow',
   [BTN.market]: 'market', [BTN.books]: 'books', [BTN.academy]: 'academy',
 };
 
-export function mainKeyboard(): Keyboard {
+export function mainKeyboard(lang: BotLang = 'en'): Keyboard {
+  const L = BOT_LABELS[lang];
   const kb = new Keyboard()
     .text(BTN.agents).text(BTN.flow).row()
     .text(BTN.tools).text(BTN.market).row()
     .text(BTN.books).text(BTN.academy).row()
-    .text(BTN.account).text(BTN.about).row()
-    .text(BTN.help).text(BTN.website);
+    .text(L.account).text(L.about).row()
+    .text(L.help).text(L.language).row()
+    .text(L.website);
   if (config.webAppUrl) kb.row().webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app`);
   return kb.resized().persistent();
 }
 
-function backKeyboard(): InlineKeyboard {
-  return new InlineKeyboard().text('⬅️ Back to Menu', 'menu');
+function backKeyboard(lang: BotLang = 'en'): InlineKeyboard {
+  return new InlineKeyboard().text(BOT_LABELS[lang].back, 'menu');
 }
 
-/* Bot texts ship in English + Bengali (Phase 1 §C1): the user's saved
- * Mini App language drives the bot too — one preference, both surfaces.
- * (hi/ar users get English bot texts for now; the Mini App itself is
- * fully translated in all four languages.) Keyboard button labels stay
- * as product names, exactly like the Mini App's section titles. */
-type BotLang = 'en' | 'bn';
-function langOf(db: Db, telegramId: number | null): BotLang {
+/* The user's bot language: the shared Mini App preference, mapped
+ * to the two bot languages. Pure read — never writes. */
+export function langOf(db: Db, telegramId: number | null): BotLang {
   const u = telegramId != null ? getUser(db, telegramId) : undefined;
   return u && getSettings(db, u.id).language === 'bn' ? 'bn' : 'en';
+}
+
+/* A language pick inside the bot: merges ONLY the language field
+ * over the user's current settings (same merge discipline as
+ * PUT /api/me/settings), so every other preference survives. */
+export function setBotLanguage(db: Db, userId: number, lang: BotLang): void {
+  const cur = getSettings(db, userId);
+  if (cur.language !== lang) saveSettings(db, userId, { ...cur, language: lang });
 }
 
 /* Market/Books reply. The empty-catalog branch previously said
@@ -82,9 +109,9 @@ export function sectionText(id: string, lang: BotLang = 'en'): string {
   return `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n🚧 <b>Coming Soon</b>\nThis section is under development. Stay tuned — we will announce the launch here first!`;
 }
 
-function accountText(db: Db, telegramId: number): string {
+export function accountText(db: Db, telegramId: number): string {
   const u = getUser(db, telegramId);
-  if (!u) return 'Please tap /start first to register.';
+  if (!u) return langOf(db, telegramId) === 'bn' ? 'রেজিস্টার করতে প্রথমে /start চাপুন।' : 'Please tap /start first to register.';
   const bn = getSettings(db, u.id).language === 'bn';
   // Same summary the Mini App shows — one backend, one truth.
   const s = getAccountSummary(db, u);
@@ -157,18 +184,49 @@ export function createBot(db: Db): Bot {
     if (u) void importTelegramPhoto(db, u); // registration: cache the Telegram photo as the default avatar
     const payload = typeof ctx.match === 'string' ? ctx.match.trim() : '';
     if (isNew && u && payload.startsWith('ref_')) recordReferral(db, payload.slice(4), u.id);
-    await ctx.reply(welcomeText(ctx.from?.first_name ?? 'friend', u ? langOf(db, u.telegram_id) : 'en'), { parse_mode: 'HTML', reply_markup: mainKeyboard() });
-    if (u?.role === 'owner') await ctx.reply('👑 Owner access recognized. Use /owner for the owner panel.', { reply_markup: mainKeyboard() });
+    const lang = u ? langOf(db, u.telegram_id) : 'en';
+    await ctx.reply(welcomeText(ctx.from?.first_name ?? 'friend', lang), { parse_mode: 'HTML', reply_markup: mainKeyboard(lang) });
+    if (u?.role === 'owner') await ctx.reply(lang === 'bn' ? '👑 Owner access পেয়েছেন। Owner panel-এর জন্য /owner চাপুন।' : '👑 Owner access recognized. Use /owner for the owner panel.', { reply_markup: mainKeyboard(lang) });
   });
-  bot.command('menu', async (ctx) => { ensure(ctx); await ctx.reply(MENU_TITLE[ctx.from ? langOf(db, ctx.from.id) : 'en'], { parse_mode: 'HTML', reply_markup: mainKeyboard() }); });
-  bot.command('account', async (ctx) => { ensure(ctx); await ctx.reply(accountText(db, ctx.from!.id), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
-  bot.command('help', async (ctx) => { ensure(ctx); await ctx.reply(helpText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
-  bot.command('about', async (ctx) => { ensure(ctx); await ctx.reply(aboutText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
+  bot.command('menu', async (ctx) => { ensure(ctx); const lang = ctx.from ? langOf(db, ctx.from.id) : 'en'; await ctx.reply(MENU_TITLE[lang], { parse_mode: 'HTML', reply_markup: mainKeyboard(lang) }); });
+  bot.command('account', async (ctx) => { ensure(ctx); await ctx.reply(accountText(db, ctx.from!.id), { parse_mode: 'HTML', reply_markup: backKeyboard(ctx.from ? langOf(db, ctx.from.id) : 'en') }); });
+  bot.command('help', async (ctx) => { ensure(ctx); const lang = ctx.from ? langOf(db, ctx.from.id) : 'en'; await ctx.reply(helpText(lang), { parse_mode: 'HTML', reply_markup: backKeyboard(lang) }); });
+  bot.command('about', async (ctx) => { ensure(ctx); const lang = ctx.from ? langOf(db, ctx.from.id) : 'en'; await ctx.reply(aboutText(lang), { parse_mode: 'HTML', reply_markup: backKeyboard(lang) }); });
+
+  /* 🌐 Language — the bot's own switch for the shared preference.
+   * The picker shows the CURRENT language with a ✅; picking one
+   * writes only the language field (setBotLanguage) and the very
+   * next message — the main menu below — is already in the new
+   * language. */
+  const sendLanguageMenu = async (ctx: any) => {
+    const u = ensure(ctx);
+    if (!u) return;
+    const lang = langOf(db, u.telegram_id);
+    const kb = new InlineKeyboard()
+      .text(lang === 'en' ? '🇬🇧 English ✅' : '🇬🇧 English', 'lang:en')
+      .text(lang === 'bn' ? '🇧🇩 বাংলা ✅' : '🇧🇩 বাংলা', 'lang:bn');
+    await ctx.reply(lang === 'bn' ? '🌐 <b>ভাষা</b>\n\nআপনার ভাষা বেছে নিন:' : '🌐 <b>Language</b>\n\nChoose your language:', { parse_mode: 'HTML', reply_markup: kb });
+  };
+  bot.hears([BOT_LABELS.en.language, BOT_LABELS.bn.language], sendLanguageMenu);
+  bot.callbackQuery(/^lang:(en|bn)$/, async (ctx) => {
+    const u = ensure(ctx);
+    if (!u) return;
+    const picked = ctx.match[1] as BotLang;
+    setBotLanguage(db, u.id, picked);
+    await ctx.answerCallbackQuery({ text: picked === 'bn' ? '✅ ভাষা বাংলা করা হয়েছে' : '✅ Language set to English' });
+    try { await ctx.editMessageText(picked === 'bn' ? '🌐 <b>ভাষা:</b> বাংলা 🇧🇩' : '🌐 <b>Language:</b> English 🇬🇧', { parse_mode: 'HTML' }); } catch { /* message too old to edit — the menu below still confirms */ }
+    await ctx.reply(MENU_TITLE[picked], { parse_mode: 'HTML', reply_markup: mainKeyboard(picked) });
+  });
 
   // Owner-only panel — secure: silently ignored for non-owners.
   bot.command('owner', async (ctx) => {
     if (!ctx.from || !isOwner(ctx.from.id)) return;
     ensure(ctx);
+    const lang = langOf(db, ctx.from.id);
+    if (lang === 'bn') {
+      await ctx.reply(`👑 <b>Owner Panel — Onno AI</b>\n\nনিবন্ধিত ব্যবহারকারী: <b>${countUsers(db)}</b>\nপ্রকাশিত পণ্য: <b>${countPublished(db)}</b>\nBot: @${config.botUsername}\n\n📦 <b>পণ্য ব্যবস্থাপনা:</b> Owner Dashboard খুলুন${config.webAppUrl ? ` — ${config.webAppUrl.replace(/\/$/, '')}/admin` : ''} এবং ADMIN_SECRET দিয়ে লগ ইন করে পণ্য যোগ, সম্পাদনা, প্রকাশ বা সরান।\n\nPayments ও selling এখনো চালু নয় — সেটা হবে আপনি বললেই।`, { parse_mode: 'HTML' });
+      return;
+    }
     await ctx.reply(`👑 <b>Owner Panel — Onno AI</b>\n\nRegistered users: <b>${countUsers(db)}</b>\nPublished products: <b>${countPublished(db)}</b>\nBot: @${config.botUsername}\n\n📦 <b>Product management:</b> open your Owner Dashboard${config.webAppUrl ? ` — ${config.webAppUrl.replace(/\/$/, '')}/admin` : ''} and log in with your ADMIN_SECRET to add, edit, publish or remove products.\n\nPayments & selling are NOT activated yet — that comes when you say so.`, { parse_mode: 'HTML' });
   });
 
@@ -189,13 +247,13 @@ export function createBot(db: Db): Bot {
   const toolsHomeText = (lang: BotLang) => lang === 'bn'
     ? '🧰 <b>AI Tools</b>\n\nএকটি বিভাগ বেছে নিন — যেসব টুল সত্যিই চলে সেগুলো এই চ্যাটেই চলবে।'
     : '🧰 <b>AI Tools</b>\n\nChoose a category — tools that are live run right here in this chat.';
-  const toolsHomeKb = (userId: number): InlineKeyboard => {
+  const toolsHomeKb = (userId: number, lang: BotLang): InlineKeyboard => {
     const { cats } = loadToolCatalog();
     const kb = new InlineKeyboard();
     const prefs = getToolPrefs(db, userId);
     if (prefs.favorites.length) kb.text(`⭐ ${prefs.favorites.length}`, 'tools:favs').row();
     cats.forEach((c, i) => {
-      kb.text(`${c.icon} ${c.name.en}`, `tools:cat:${c.id}`);
+      kb.text(`${c.icon} ${lang === 'bn' && c.name.bn ? c.name.bn : c.name.en}`, `tools:cat:${c.id}`);
       if (i % 2 === 1) kb.row();
     });
     return kb;
@@ -204,7 +262,7 @@ export function createBot(db: Db): Bot {
     const u = ensure(ctx);
     if (!u) return;
     const lang = langOf(db, u.telegram_id);
-    await ctx.reply(toolsHomeText(lang), { parse_mode: 'HTML', reply_markup: toolsHomeKb(u.id) });
+    await ctx.reply(toolsHomeText(lang), { parse_mode: 'HTML', reply_markup: toolsHomeKb(u.id, lang) });
   };
   const toolListKb = (list: CatalogTool[], lang: BotLang, backData: string): InlineKeyboard => {
     const kb = new InlineKeyboard();
@@ -282,7 +340,8 @@ export function createBot(db: Db): Bot {
     const u = ensure(ctx);
     if (!u) return;
     await ctx.answerCallbackQuery();
-    try { await ctx.editMessageText(toolsHomeText(langOf(db, u.telegram_id)), { parse_mode: 'HTML', reply_markup: toolsHomeKb(u.id) }); }
+    const lang = langOf(db, u.telegram_id);
+    try { await ctx.editMessageText(toolsHomeText(lang), { parse_mode: 'HTML', reply_markup: toolsHomeKb(u.id, lang) }); }
     catch { await sendToolsHome(ctx); }
   });
   bot.callbackQuery('tools:favs', async (ctx) => {
@@ -376,7 +435,7 @@ export function createBot(db: Db): Bot {
     const lang = langOf(db, u.telegram_id);
     const tool = takePendingTool(ctx.from.id);
     if (!tool) {
-      await ctx.reply(lang === 'bn' ? 'ছবি পেয়েছি 📷 — ছবি নিয়ে AI-এর উত্তর পেতে Mini App-এর চ্যাটে পাঠান, অথবা 🧰 AI Tools থেকে OCR / Image Understanding বেছে তারপর ছবি পাঠান।' : 'Got your photo 📷 — for AI answers about images, send it in the Mini App chat, or pick OCR / Image Understanding in 🧰 AI Tools and then send the photo.', { reply_markup: mainKeyboard() });
+      await ctx.reply(lang === 'bn' ? 'ছবি পেয়েছি 📷 — ছবি নিয়ে AI-এর উত্তর পেতে Mini App-এর চ্যাটে পাঠান, অথবা 🧰 AI Tools থেকে OCR / Image Understanding বেছে তারপর ছবি পাঠান।' : 'Got your photo 📷 — for AI answers about images, send it in the Mini App chat, or pick OCR / Image Understanding in 🧰 AI Tools and then send the photo.', { reply_markup: mainKeyboard(lang) });
       return;
     }
     try {
@@ -429,7 +488,7 @@ export function createBot(db: Db): Bot {
           : `${s.emoji} <b>${s.title}</b>\n${s.tagline}\n\n✅ <b>Onno Agents is live</b> — no agents have been published yet. New agents will appear in the Mini App as soon as they are published.`);
       const kb = new InlineKeyboard();
       if (config.webAppUrl) kb.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app?section=${id}`).row();
-      kb.text('⬅️ Back to Menu', 'menu');
+      kb.text(BOT_LABELS[lang].back, 'menu');
       await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
       return;
     }
@@ -439,7 +498,7 @@ export function createBot(db: Db): Bot {
       const text = catalogText(s, n, lang);
       const kb = new InlineKeyboard();
       if (config.webAppUrl) kb.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app?section=${id}`).row();
-      kb.text('⬅️ Back to Menu', 'menu');
+      kb.text(BOT_LABELS[lang].back, 'menu');
       await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
       return;
     }
@@ -447,13 +506,17 @@ export function createBot(db: Db): Bot {
     // sections — an Open App button, not just Back (button audit fix).
     const kb2 = new InlineKeyboard();
     if (config.webAppUrl) kb2.webApp('🌐 Open Onno AI App', `${config.webAppUrl.replace(/\/$/, '')}/app?section=${id}`).row();
-    kb2.text('⬅️ Back to Menu', 'menu');
+    kb2.text(BOT_LABELS[lang].back, 'menu');
     await ctx.reply(sectionText(id, lang), { parse_mode: 'HTML', reply_markup: kb2 });
   });
-  bot.hears(BTN.account, async (ctx) => { ensure(ctx); await ctx.reply(accountText(db, ctx.from!.id), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
-  bot.hears(BTN.about, async (ctx) => { ensure(ctx); await ctx.reply(aboutText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
-  bot.hears(BTN.help, async (ctx) => { ensure(ctx); await ctx.reply(helpText(ctx.from ? langOf(db, ctx.from.id) : 'en'), { parse_mode: 'HTML', reply_markup: backKeyboard() }); });
-  bot.hears(BTN.website, async (ctx) => {
+  /* hears match BOTH languages' labels for the localized buttons:
+   * a keyboard rendered before a language switch (or an old chat's
+   * keyboard) still works after it. Product-name buttons (sections,
+   * AI Tools) are identical in both languages and need one entry. */
+  bot.hears([BTN.account, BOT_LABELS.bn.account], async (ctx) => { ensure(ctx); await ctx.reply(accountText(db, ctx.from!.id), { parse_mode: 'HTML', reply_markup: backKeyboard(ctx.from ? langOf(db, ctx.from.id) : 'en') }); });
+  bot.hears([BTN.about, BOT_LABELS.bn.about], async (ctx) => { ensure(ctx); const lang = ctx.from ? langOf(db, ctx.from.id) : 'en'; await ctx.reply(aboutText(lang), { parse_mode: 'HTML', reply_markup: backKeyboard(lang) }); });
+  bot.hears([BTN.help, BOT_LABELS.bn.help], async (ctx) => { ensure(ctx); const lang = ctx.from ? langOf(db, ctx.from.id) : 'en'; await ctx.reply(helpText(lang), { parse_mode: 'HTML', reply_markup: backKeyboard(lang) }); });
+  bot.hears([BTN.website, BOT_LABELS.bn.website], async (ctx) => {
     const u = ensure(ctx);
     if (!u || !ctx.from) return;
     const bn = langOf(db, ctx.from.id) === 'bn';
@@ -478,7 +541,8 @@ export function createBot(db: Db): Bot {
 
   bot.callbackQuery('menu', async (ctx) => {
     await ctx.answerCallbackQuery();
-    await ctx.reply(MENU_TITLE[ctx.from ? langOf(db, ctx.from.id) : 'en'], { parse_mode: 'HTML', reply_markup: mainKeyboard() });
+    const lang = ctx.from ? langOf(db, ctx.from.id) : 'en';
+    await ctx.reply(MENU_TITLE[lang], { parse_mode: 'HTML', reply_markup: mainKeyboard(lang) });
   });
   /* Button audit fix (2026-12-02): the old `section:<id>` callbackQuery
    * handlers were removed — no keyboard in any version ever emitted
@@ -532,7 +596,7 @@ export function createBot(db: Db): Bot {
     });
     if (admission.kind === 'stored') {
       const pair = getStoredPair(db, conversationId, clientMessageId);
-      if (pair) await ctx.reply(pair.reply, { reply_markup: mainKeyboard() });
+      if (pair) await ctx.reply(pair.reply, { reply_markup: mainKeyboard(lang) });
       return;
     }
     if (admission.kind === 'in_progress') {
@@ -571,7 +635,7 @@ export function createBot(db: Db): Bot {
         },
       });
       const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      await ctx.reply(`🎙️ <i>${esc(transcript.slice(0, 500))}</i>\n\n${esc(answer.text)}`, { parse_mode: 'HTML', reply_markup: mainKeyboard() });
+      await ctx.reply(`🎙️ <i>${esc(transcript.slice(0, 500))}</i>\n\n${esc(answer.text)}`, { parse_mode: 'HTML', reply_markup: mainKeyboard(lang) });
     } catch (e) {
       finalize(db, requestId, 'error', {});
       console.error('[bot] voice handling failed:', e instanceof Error ? e.message : e);
@@ -587,7 +651,7 @@ export function createBot(db: Db): Bot {
       const tool = takePendingTool(ctx.from.id);
       if (tool) { await runBotTool(ctx, u, tool, { text: ctx.message.text }); return; }
     }
-    await ctx.reply(lang === 'bn' ? 'নিচের মেনু ব্যবহার করুন 👇 অথবা /menu চাপুন' : 'Use the menu below 👇 or tap /menu', { reply_markup: mainKeyboard() });
+    await ctx.reply(lang === 'bn' ? 'নিচের মেনু ব্যবহার করুন 👇 অথবা /menu চাপুন' : 'Use the menu below 👇 or tap /menu', { reply_markup: mainKeyboard(lang) });
   });
   return bot;
 }
