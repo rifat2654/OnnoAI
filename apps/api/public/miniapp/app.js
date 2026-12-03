@@ -153,10 +153,10 @@ function priceText(p) {
   return (p.discountPriceTaka != null ? `<span style="text-decoration:line-through;color:var(--muted);font-weight:400;margin-right:6px">৳${p.priceTaka}</span>` : '') + `<span style="font-weight:800">৳${p.effectivePriceTaka}</span>`;
 }
 async function openShop(section) {
+  navRegister('shop:' + section, () => openShop(section));
   state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home';
   state.shopSection = section; state.view = 'shop'; state.products = null;
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('is-active'));
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView)); }
   $app.innerHTML = `<div class="skel" style="height:46px;margin-bottom:12px"></div><div class="grid">${'<div class="skel" style="height:210px"></div>'.repeat(4)}</div>`;
   window.scrollTo({ top: 0 });
   try {
@@ -193,11 +193,11 @@ function shopView() {
   $app.querySelectorAll('[data-product]').forEach((el) => el.addEventListener('click', () => { haptic(); productView(Number(el.dataset.product)); }));
 }
 async function productView(id) {
+  navRegister('product:' + id, () => productView(id));
   let p = (state.products || []).find((x) => x.id === id);
   if (!p) { try { const r = await fetch(`/api/products/${id}`); if (r.ok) p = (await r.json()).product; } catch {} }
   if (!p) return errorView(t('productNotFound'));
   state.prevShop = true;
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => { state.view = 'shop'; shopView(); }); }
   const buyArea = p.isFree
     ? (p.hasFile
       ? `<a class="btn" style="display:block;text-align:center;text-decoration:none" href="/api/products/${p.id}/download">${t('downloadFree')}</a>`
@@ -520,7 +520,6 @@ async function openAgents() {
   state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home';
   state.view = 'agents'; state.agents = null; state.myAgents = null; state.agentTab = state.agentTab || 'explore';
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('is-active'));
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView)); }
   $app.innerHTML = `<div class="skel" style="height:46px;margin-bottom:12px"></div><div class="grid">${'<div class="skel" style="height:170px"></div>'.repeat(4)}</div>`;
   window.scrollTo({ top: 0 });
   try {
@@ -777,6 +776,7 @@ function chatSideHtml(msgs) {
 }
 
 function agentsView() {
+  navRegister('agents', () => agentsView());
   const meta = state.config.sections.find((x) => x.id === 'agents');
   const tab = state.agentTab;
   let body = '';
@@ -865,9 +865,9 @@ function agentsView() {
 
 /* ---------- Agent Builder + Templates (Phase 3) ---------- */
 function builderView(existing, prefill) {
+  navRegister('builder', () => builderView(existing, prefill));
   state.view = 'builder';
   const v = existing || prefill || {};
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => { state.view = 'agents'; state.agentTab = 'mine'; agentsView(); }); }
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>${existing ? t('editAgentTitle') : t('createAgentTitle')}</h2></div>
     <p class="sub" style="margin:0 2px 14px">${t('builderIntro')}</p>
@@ -890,7 +890,7 @@ function builderView(existing, prefill) {
     <button class="btn" id="bSave" style="width:100%">${t('saveAgentBtn')}</button>
     <p class="form-msg" id="bMsg"></p>
     <button class="btn" id="bBack" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:10px">${t('backToAgents')}</button>`;
-  document.getElementById('bBack').onclick = () => { state.view = 'agents'; state.agentTab = 'mine'; agentsView(); };
+  document.getElementById('bBack').onclick = () => { if (!navBack()) { state.view = 'agents'; state.agentTab = 'mine'; agentsView(); } };
   // Phase 6: tools catalog + tier defaults (template tiers pre-check their tools).
   const renderTools = async (preChecked) => {
     if (!state.toolCatalog) { const r = await apiGet('/api/tools'); state.toolCatalog = r.ok ? r.data.tools : []; }
@@ -920,13 +920,23 @@ function builderView(existing, prefill) {
       : await apiSend('/api/me/agents', 'POST', body);
     if (!ok) { formMsg(m, et(data.error) || t('couldNotSaveAgent')); return; }
     haptic('success');
+    state.builderDraft = null;
     await openAgents(); state.agentTab = 'mine'; agentsView();
   };
+  /* Builder draft preservation (fresh-create only): half-typed
+   * agent setups survive leaving and returning; template prefill
+   * and editing an existing agent always win over the draft. */
+  if (!existing && !prefill) {
+    const ids = ['bName', 'bIcon', 'bCategory', 'bDesc', 'bPrompt'];
+    const d = state.builderDraft;
+    if (d) ids.forEach((id) => { const el = document.getElementById(id); if (el && d[id] !== undefined) el.value = d[id]; });
+    ids.forEach((id) => { const el = document.getElementById(id); if (el) el.addEventListener('input', () => { const cur = state.builderDraft || (state.builderDraft = {}); cur[id] = el.value; }); });
+  }
   window.scrollTo({ top: 0 });
 }
 async function templatesView() {
+  navRegister('templates', () => templatesView());
   state.view = 'templates';
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => { state.view = 'agents'; state.agentTab = 'mine'; agentsView(); }); }
   $app.innerHTML = `<div class="skel" style="height:200px"></div>`;
   let templates = [];
   try { const r = await fetch('/api/agent-templates'); if (r.ok) templates = (await r.json()).templates || []; } catch {}
@@ -947,11 +957,11 @@ async function templatesView() {
   window.scrollTo({ top: 0 });
 }
 async function agentDetail(id) {
+  navRegister('agent:' + id, () => agentDetail(id));
   let a = [...(state.agents || []), ...(state.myAgents || [])].find((x) => x.id === id);
   if (!a) { try { const r = await fetch('/api/agents/' + id, { headers: tg ? { 'x-init-data': tg.initData } : {} }); if (r.ok) { const d = await r.json(); a = d.agent; state.aiConfigured = !!d.aiConfigured; } } catch {} }
   if (!a) return errorView(t('couldNotLoadAgents'));
   state.view = 'agentDetail';
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => { state.view = 'agents'; agentsView(); }); }
   $app.innerHTML = `
     <div class="detail-hero"><span class="agent-icon" style="margin:0 auto">${esc(a.icon)}</span>
       <h1 style="margin-top:10px">${esc(a.name)}</h1><span class="badge">${esc(a.category).toUpperCase()}</span>
@@ -974,7 +984,7 @@ async function agentDetail(id) {
   const arBox = document.getElementById('agentReviews'); if (arBox) { arBox.innerHTML = reviewBlock('agent', a.id); loadReviews('agent', a.id); }
   const sc = document.getElementById('startChatBtn');
   if (sc) sc.onclick = () => { haptic(); agentChat(a); };
-  document.getElementById('backAgents').onclick = () => { haptic(); state.view = 'agents'; agentsView(); };
+  document.getElementById('backAgents').onclick = () => { haptic(); if (!navBack()) { state.view = 'agents'; agentsView(); } };
   window.scrollTo({ top: 0 });
 }
 function chatBase() { return state.chatMode === 'onno' ? '/api/chat' : '/api/agents/' + state.chatAgent.id; }
@@ -1041,7 +1051,6 @@ async function openOnnoChat() {
   state.chatAgent = { id: 0, name: 'Onno AI', icon: '✦', category: t('onnoChat') };
   state.chatMessages = null; state.chatModel = null; state.chatModelName = '';
   syncHeaderContext();
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView)); }
   $app.innerHTML = `<div class="skel" style="height:60px;margin-bottom:12px"></div><div class="skel" style="height:200px"></div>`;
   const list = await apiGet('/api/chat/conversations');
   if (state.view !== 'chat' || state.chatMode !== 'onno') return;
@@ -1298,7 +1307,6 @@ async function sendOnno(text) {
 async function agentChat(a) {
   state.view = 'chat'; state.chatMode = 'agent'; state.chatAgent = a; state.chatMessages = null;
   syncHeaderContext();
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => agentDetail(a.id)); }
   $app.innerHTML = `<div class="skel" style="height:60px;margin-bottom:12px"></div><div class="skel" style="height:200px"></div>`;
   const { ok, data } = await apiGet(`/api/agents/${a.id}/messages`);
   if (state.view !== 'chat') return;
@@ -1308,6 +1316,7 @@ async function agentChat(a) {
   chatView();
 }
 function chatView() {
+  navRegister('chat:' + (state.chatMode === 'agent' ? 'a' + (state.chatAgent ? state.chatAgent.id : '') : 'onno'), () => chatView());
   syncHeaderContext();
   const a = state.chatAgent;
   const msgs = state.chatMessages || [];
@@ -1364,6 +1373,16 @@ function chatView() {
     if (n) { n.textContent = state.chatNotice.text; n.className = 'form-msg ' + (state.chatNotice.kind || ''); }
     state.chatNotice = null;
   }
+  /* Composer draft preservation: typed-but-unsent text survives
+   * leaving and returning to this conversation (a back-pop
+   * re-renders the view from scratch). Keyed per conversation so a
+   * draft never leaks into another chat. */
+  const draftKey = 'chat:' + (state.chatMode === 'agent' ? 'a' + (state.chatAgent ? state.chatAgent.id : '') : 'onno') + ':' + (state.chatConversationId || 'new');
+  const chatInp = document.getElementById('chatInput');
+  if (chatInp) {
+    if (state.chatDraft && state.chatDraftKey === draftKey && !chatInp.value) chatInp.value = state.chatDraft;
+    chatInp.addEventListener('input', () => { state.chatDraft = chatInp.value; state.chatDraftKey = draftKey; });
+  }
   const send = async () => {
     const input = document.getElementById('chatInput');
     let text = input.value.trim();
@@ -1373,6 +1392,7 @@ function chatView() {
     }
     if (!text) return;
     input.value = '';
+    state.chatDraft = '';
     if (state.chatMode === 'onno') { sendOnno(text); return; }
     const fileId = state.chatFile ? state.chatFile.id : null;
     const fileKind = state.chatFile ? state.chatFile.kind : null;
@@ -1958,6 +1978,7 @@ function aboutView() {
     <p style="text-align:center;color:var(--muted);font-size:12px;margin-top:16px">${t('versionWord')} ${esc(state.config.appVersion || '')} • ${t('foundationRelease')}</p>`;
 }
 function detailView(id) {
+  navRegister('section:' + id, () => detailView(id));
   const s = state.config.sections.find((x) => x.id === id);
   if (!s) return navigate(state.prevView);
   $app.innerHTML = `
@@ -1976,6 +1997,7 @@ function bindGoto(root) {
 /* ---------- navigation ---------- */
 /* ================= Phase 4 views: Knowledge Base / Memory / Research ============ */
 async function kbView() {
+  navRegister('kb', () => kbView());
   $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>📚 ${t('kbTitle')}</h2></div><p class="muted">${t('thinking')}</p>`;
   const [docs, files] = await Promise.all([apiGet('/api/kb/documents'), apiGet('/api/files')]);
   const kbDocs = docs.ok ? docs.data.documents : [];
@@ -2019,6 +2041,7 @@ async function kbView() {
 }
 
 async function memoryView() {
+  navRegister('memory', () => memoryView());
   $app.innerHTML = `<div class="section-title" style="margin-top:6px"><h2>🧠 ${t('memoryTitle')}</h2></div><p class="muted">${t('thinking')}</p>`;
   const [mem, sum] = await Promise.all([apiGet('/api/memories'), apiGet('/api/me/summary')]);
   const memories = mem.ok ? mem.data.memories : [];
@@ -2042,6 +2065,7 @@ async function memoryView() {
 }
 
 async function researchView() {
+  navRegister('research', () => researchView());
   const [jobs, st] = await Promise.all([apiGet('/api/research'), apiGet('/api/search/status')]);
   const list = jobs.ok ? jobs.data.jobs : [];
   const webReady = st.ok && st.data.configured;
@@ -2118,6 +2142,7 @@ async function researchView() {
 
 /* ================= Phase 5 views: Onno Code workspace ================= */
 async function codeView() {
+  navRegister('code', () => codeView());
   const r = await apiGet('/api/code/projects');
   const projects = r.ok ? r.data.projects : [];
   $app.innerHTML = `
@@ -2262,8 +2287,8 @@ async function teamView() {
 
 /* ================= Phase 7 view: Onno Flow ================= */
 async function flowView() {
+  navRegister('flow', () => flowView());
   state.view = 'flow';
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView || 'home')); }
   const [wf, nt, rm] = await Promise.all([apiGet('/api/workflows'), apiGet('/api/notifications'), apiGet('/api/reminders')]);
   if (state.view !== 'flow') return;
   const workflows = wf.ok ? wf.data.workflows : [];
@@ -2393,8 +2418,8 @@ async function loadReviews(targetType, targetId) {
 }
 
 async function academyView() {
+  navRegister('academy', () => academyView());
   state.view = 'academy';
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView || 'home')); }
   const r = await apiGet('/api/courses');
   if (state.view !== 'academy') return;
   const courses = r.ok ? r.data.courses : [];
@@ -2407,8 +2432,8 @@ async function academyView() {
 }
 
 async function courseView(id) {
+  navRegister('course:' + id, () => courseView(id));
   state.view = 'course';
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => academyView()); }
   const r = await apiGet('/api/courses/' + id);
   if (!r.ok) { $app.innerHTML = ''; return errorView(t('loadError')); }
   const c = r.data.course;
@@ -2442,8 +2467,8 @@ async function courseView(id) {
 }
 
 async function studioView() {
+  navRegister('studio', () => studioView());
   state.view = 'studio';
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView || 'home')); }
   const r = await apiGet('/api/studio/projects');
   if (state.view !== 'studio') return;
   if (!r.ok) { $app.innerHTML = ''; return errorView(t('loadError')); }
@@ -2630,8 +2655,8 @@ async function studioView() {
 }
 
 async function studioWorkspace(projectId) {
+  navRegister('studioWs:' + projectId, () => studioWorkspace(projectId));
   state.view = 'studio-ws';
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => { state.view = 'studio'; studioView(); }); }
   const [proj, filesRes, depsRes] = await Promise.all([
     apiGet('/api/studio/projects/' + projectId),
     apiGet('/api/studio/projects/' + projectId + '/files'),
@@ -3148,22 +3173,123 @@ async function loadMfsPanel() {
   };
 }
 
+/* ---------- view stack: ONE back behaviour everywhere ----------
+ * Owner report 2026-12-03: going 2–3 pages deep and pressing back
+ * dumped the user on Home, because every view hardcoded its own
+ * BackButton target (usually navigate(prevView) = Home/Explore) and
+ * views without a wiring inherited a stale one. Now every view
+ * registers itself on a stack; back pops exactly ONE level —
+ * Telegram BackButton, the Android system back (Telegram routes it
+ * to the BackButton while it is visible) and the browser back
+ * button (popstate) all funnel into navBack(). Sheets/menus/drawer
+ * close BEFORE any view pops. Tab roots reset the stack. Scroll
+ * position is saved per entry and restored on pop (best effort);
+ * in-progress state lives in `state`/drafts, never only in the DOM. */
+const viewStack = [];
+let navPopping = false;
+let lastUserScrollAt = 0;
+window.addEventListener('wheel', () => { lastUserScrollAt = Date.now(); }, { passive: true });
+window.addEventListener('touchmove', () => { lastUserScrollAt = Date.now(); }, { passive: true });
+function stackSyncBackBtn() {
+  if (!tg || !tg.BackButton) return;
+  try { if (viewStack.length > 1) tg.BackButton.show(); else tg.BackButton.hide(); } catch (e) {}
+}
+let navSuppressPop = false;
+function navRegister(key, render) {
+  if (navPopping) return;
+  const top = viewStack[viewStack.length - 1];
+  if (top) top.scrollY = window.scrollY;
+  if (top && top.key === key) { top.render = render; return; }
+  // Returning to a view already on the stack (e.g. saving an agent
+  // lands back on the Agents list) POPS to it instead of stacking a
+  // duplicate — back from there must not resurrect the form.
+  const idx = viewStack.findIndex((e) => e.key === key);
+  if (idx >= 0) {
+    const pops = viewStack.length - 1 - idx;
+    viewStack.length = idx + 1;
+    viewStack[idx].render = render;
+    if (pops > 0) {
+      navSuppressPop = true;
+      setTimeout(() => { navSuppressPop = false; }, 600);
+      try { history.go(-pops); } catch (e) { navSuppressPop = false; }
+    }
+    stackSyncBackBtn();
+    return;
+  }
+  viewStack.push({ key, render, scrollY: 0 });
+  try { history.pushState({ onnoNav: viewStack.length }, ''); } catch (e) {}
+  stackSyncBackBtn();
+}
+function navReset(key, render) {
+  viewStack.length = 0;
+  viewStack.push({ key, render, scrollY: 0 });
+  try { history.replaceState({ onnoNav: 1 }, ''); } catch (e) {}
+  stackSyncBackBtn();
+}
+function overlayClosers() {
+  return [
+    [() => typeof confirmModal !== 'undefined' && confirmModal && !confirmModal.hidden, () => closeConfirm()],
+    [() => !!document.getElementById('toolOverlay'), () => closeToolSheet()],
+    [() => typeof sheetOverlay !== 'undefined' && sheetOverlay && !sheetOverlay.hidden, () => closeSheet()],
+    [() => typeof searchOverlay !== 'undefined' && searchOverlay && !searchOverlay.hidden, () => closeSearch()],
+    [() => typeof chatMenu !== 'undefined' && chatMenu && !chatMenu.hidden, () => closeChatMenu()],
+    [() => !!state.chatDrawer, () => closeChatDrawer()],
+  ];
+}
+function closeTopOverlay() {
+  for (const [isOpen, close] of overlayClosers()) { if (isOpen()) { close(); return true; } }
+  return false;
+}
+function popView() {
+  if (viewStack.length <= 1) return;
+  viewStack.pop();
+  const top = viewStack[viewStack.length - 1];
+  navPopping = true;
+  try { top.render(); } finally { navPopping = false; }
+  const restore = () => { if (Date.now() - lastUserScrollAt > 400) window.scrollTo({ top: top.scrollY || 0 }); };
+  requestAnimationFrame(restore);
+  setTimeout(restore, 350);
+  stackSyncBackBtn();
+}
+function navBack() {
+  if (closeTopOverlay()) return true;
+  if (viewStack.length > 1) {
+    try { history.back(); } catch (e) { popView(); }
+    return true;
+  }
+  return false;
+}
+window.addEventListener('popstate', () => {
+  if (navSuppressPop) { navSuppressPop = false; return; }
+  if (closeTopOverlay()) {
+    // A sheet was open: closing it consumed this back press, so put
+    // the history entry back — the view underneath must not pop.
+    try { history.pushState({ onnoNav: viewStack.length }, ''); } catch (e) {}
+    return;
+  }
+  popView();
+});
+
 const VIEWS = { home: homeView, explore: exploreView, account: accountView, settings: settingsView, help: helpView, about: aboutView, kb: kbView, memory: memoryView, research: researchView, code: codeView, codeEditor: codeEditorView, team: teamView };
 const AUTH_VIEWS = { register: () => registerView(), login: () => loginView(), forgot: () => forgotView() };
+const TAB_VIEWS = ['home', 'explore', 'account'];
 function navigate(view) {
   state.view = view; state.detail = null;
   syncHeaderContext();
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.nav === view));
-  if (tg && tg.BackButton) tg.BackButton.hide();
-  (VIEWS[view] || homeView)();
-  window.scrollTo({ top: 0 });
+  const render = () => (VIEWS[view] || homeView)();
+  // Bottom-tab roots reset the stack (back at a root exits, as
+  // Telegram expects); every other navigate() target PUSHES, so
+  // back from Settings/KB/Research/etc. returns to where the user
+  // actually came from instead of dumping them on a tab root.
+  if (TAB_VIEWS.includes(view)) { navReset(view, render); render(); window.scrollTo({ top: 0 }); }
+  else { navRegister(view, render); render(); }
   $app.focus({ preventScroll: true });
 }
 function openSection(id) {
   state.prevView = ['home', 'explore'].includes(state.view) ? state.view : 'home';
   state.detail = id;
   detailView(id);
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => navigate(state.prevView)); }
   window.scrollTo({ top: 0 });
 }
 document.querySelectorAll('.nav-btn').forEach((b) => b.addEventListener('click', () => { haptic('select'); navigate(b.dataset.nav); }));
@@ -3496,9 +3622,9 @@ function openToolsCatalog(cat, filter) {
   toolsView();
 }
 function toolsView() {
+  navRegister('tools', () => toolsView());
   state.view = 'tools';
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('is-active', false));
-  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(() => openOnnoChat()); }
   if (!state.toolStatusSynced) syncToolStatuses().then((ok) => { if (ok && state.view === 'tools') toolsView(); });
   const tools = window.ONNO_TOOLS || [];
   const q = (state.toolQuery || '').trim().toLowerCase();
@@ -5467,4 +5593,8 @@ async function init() {
 applyTheme();
 applyLang();
 if (tg) { try { tg.ready(); tg.expand(); } catch {} }
+/* ONE Telegram BackButton handler for the whole app — it funnels
+ * into the view stack (navBack). Views never register their own
+ * anymore; visibility is driven by stack depth (stackSyncBackBtn). */
+if (tg && tg.BackButton) { try { tg.BackButton.onClick(() => { haptic('select'); navBack(); }); } catch (e) {} }
 init();

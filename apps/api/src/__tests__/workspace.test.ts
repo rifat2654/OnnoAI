@@ -522,7 +522,7 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=52');
+    expect(html).toContain('app.js?v=53');
   });
 });
 
@@ -591,5 +591,35 @@ describe('Credential Vault Mini App card (Stage 2 step 1)', () => {
     expect(appJs).toContain('data-vault-del');
     // Secret fields render as password inputs.
     expect(appJs).toContain('VAULT_SECRET_FIELDS');
+  });
+});
+
+describe('View-stack navigation (owner report 2026-12-03: back dumped users on Home)', () => {
+  const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+  it('a central stack exists and back pops exactly one level', () => {
+    expect(appJs).toContain('function navRegister(key, render)');
+    expect(appJs).toContain('function navBack()');
+    expect(appJs).toContain('function popView()');
+    expect(appJs).toContain("window.addEventListener('popstate'");
+    // Pop-to-existing, not duplicate stacking.
+    expect(appJs).toContain('viewStack.findIndex((e) => e.key === key)');
+  });
+  it('no view registers its own BackButton target anymore — one central handler', () => {
+    expect(appJs).not.toContain('tg.BackButton.show(); tg.BackButton.onClick(');
+    expect(appJs).toContain("tg.BackButton.onClick(() => { haptic('select'); navBack(); })");
+  });
+  it('sheets and menus close before any view pops', () => {
+    expect(appJs).toContain('function closeTopOverlay()');
+    expect(appJs).toContain('if (closeTopOverlay()) return true;');
+  });
+  it('the deep views register on the stack', () => {
+    for (const key of ["navRegister('agents'", "navRegister('templates'", "navRegister('builder'", "navRegister('agent:' + id", "navRegister('shop:' + section", "navRegister('product:' + id", "navRegister('flow'", "navRegister('academy'", "navRegister('course:' + id", "navRegister('studio'", "navRegister('studioWs:' + projectId", "navRegister('tools'", "navRegister('section:' + id", "navRegister('kb'", "navRegister('research'"]) {
+      expect(appJs).toContain(key);
+    }
+  });
+  it('tab roots reset the stack; composer + builder drafts survive navigation', () => {
+    expect(appJs).toContain('const TAB_VIEWS =');
+    expect(appJs).toContain('state.chatDraftKey === draftKey');
+    expect(appJs).toContain('state.builderDraft');
   });
 });
