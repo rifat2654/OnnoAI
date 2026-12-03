@@ -296,7 +296,7 @@ export function migrate(db: Db): void {
   CREATE TABLE IF NOT EXISTS vault_credentials (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
-    provider TEXT NOT NULL CHECK (provider IN ('woocommerce', 'meta', 'shopify', 'tiktok')),
+    provider TEXT NOT NULL CHECK (provider IN ('woocommerce', 'meta', 'shopify', 'tiktok', 'steadfast')),
     label TEXT NOT NULL DEFAULT '',
     secret_hint TEXT NOT NULL DEFAULT '',
     payload_ct TEXT NOT NULL,
@@ -694,6 +694,39 @@ export function migrate(db: Db): void {
   );
   CREATE INDEX IF NOT EXISTS idx_ai_attempts_request ON ai_usage_attempts(request_id);
   `);
+  // vault_credentials provider CHECK: widened for the Steadfast
+  // courier provider (Product Delivery #4). SQLite cannot alter
+  // a CHECK in place, so an older table is rebuilt in a
+  // transaction — every encrypted row is copied verbatim; no
+  // credential is decrypted or changed by this migration.
+  const vaultSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'vault_credentials'").get() as any)?.sql ?? '';
+  if (vaultSql && !vaultSql.includes("'steadfast'")) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.exec(`BEGIN;
+      CREATE TABLE vault_credentials_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        provider TEXT NOT NULL CHECK (provider IN ('woocommerce', 'meta', 'shopify', 'tiktok', 'steadfast')),
+        label TEXT NOT NULL DEFAULT '',
+        secret_hint TEXT NOT NULL DEFAULT '',
+        payload_ct TEXT NOT NULL,
+        payload_nonce TEXT NOT NULL,
+        payload_tag TEXT NOT NULL,
+        dek_wrapped TEXT NOT NULL,
+        dek_nonce TEXT NOT NULL,
+        dek_tag TEXT NOT NULL,
+        key_version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        last_used_at TEXT
+      );
+      INSERT INTO vault_credentials_new SELECT * FROM vault_credentials;
+      DROP TABLE vault_credentials;
+      ALTER TABLE vault_credentials_new RENAME TO vault_credentials;
+      CREATE INDEX IF NOT EXISTS idx_vault_user ON vault_credentials(user_id, id);
+    COMMIT;`);
+    db.exec('PRAGMA foreign_keys = ON');
+  }
   // agents.slug: reserved marker for system agents (Onno Chat = slug 'onno').
   const acols = db.prepare('PRAGMA table_info(agents)').all() as unknown as Array<{ name: string }>;
   if (!acols.some((c) => c.name === 'slug')) {

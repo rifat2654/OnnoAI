@@ -89,6 +89,13 @@ export const VAULT_PROVIDERS: VaultProviderDef[] = [
       { key: 'openId', required: false },
     ],
   },
+  {
+    id: 'steadfast', name: 'Steadfast Courier',
+    fields: [
+      { key: 'apiKey', required: true },
+      { key: 'secretKey', required: true, primary: true },
+    ],
+  },
 ];
 export const vaultProvider = (id: string): VaultProviderDef | undefined =>
   VAULT_PROVIDERS.find((p) => p.id === id);

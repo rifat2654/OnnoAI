@@ -61,6 +61,7 @@ import { registerSocialPage, findSocialPage, ingestIncoming, getSocialConfig, se
 import { processIncomingSocial } from './socialReply.js';
 import { getBusinessAnalytics, listExpenses, addExpense, deleteExpense } from './businessAnalytics.js';
 import { getCrmView } from './crm.js';
+import { steadfastTestConnection, steadfastGetBalance, steadfastCreateOrder, validateSteadfastOrder, steadfastStatusByInvoice, steadfastStatusByCid, steadfastStatusByTracking, SteadfastError, type SteadfastCred } from './steadfast.js';
 import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, shopifyListPriceRules, shopifyCreateDiscount, validateShopifyDiscount, ShopifyError, type ShopifyCred } from './shopify.js';
 import { tiktokTestConnection, tiktokGetProfile, tiktokListVideos, TikTokError, type TikTokCred } from './tiktok.js';
 import { readFileSync } from 'node:fs';
@@ -639,7 +640,7 @@ export function createApp(db: Db) {
     // resource (Stage 2 step 4/5): the plan's stores quota counts
     // them, and connecting one is an Agents activation point.
     const providerId = String(req.body?.provider ?? '');
-    if (providerId === 'meta' || providerId === 'tiktok') {
+    if (providerId === 'meta' || providerId === 'tiktok' || providerId === 'steadfast') {
       // Social connections are Agents features too (no stores
       // quota — they are not stores): activation + entitlement.
       startTrialIfEligible(db, u.id);
@@ -995,6 +996,72 @@ export function createApp(db: Db) {
     if (!u) return res.status(401).json({ error: 'Not signed in.' });
     if (!deleteExpense(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Expense not found.' });
     return res.json({ ok: true });
+  });
+
+  /* ---------- Steadfast Courier (Product Delivery #4) ----------
+   * Balance + consignment status reads; consignment creation is
+   * an owner-confirmed write (books a real pickup) — validated
+   * in the connector, audit-logged here. */
+  async function withSteadfast(res: any, u: any, credIdRaw: string, fn: (cred: SteadfastCred) => Promise<any>): Promise<any> {
+    const credId = Number(credIdRaw);
+    const meta = Number.isInteger(credId) && credId > 0
+      ? listCredentials(db, u.id).find((c) => c.id === credId && c.provider === 'steadfast')
+      : undefined;
+    if (!meta) return res.status(404).json({ error: 'Steadfast connection not found.' });
+    try {
+      const payload = getCredentialPayload(db, u.id, meta.id);
+      if (!payload) return res.status(404).json({ error: 'Steadfast connection not found.' });
+      const out = await fn({ apiKey: payload.apiKey, secretKey: payload.secretKey });
+      return res.json(out);
+    } catch (e) {
+      if (e instanceof VaultNotConfiguredError) return res.status(503).json({ code: e.code, error: 'Secure credential storage is not configured on the server yet.' });
+      if (e instanceof SteadfastError) {
+        const status = e.code === 'NOT_FOUND' ? 404 : 502;
+        return res.status(status).json({ code: e.code, error: e.message });
+      }
+      throw e;
+    }
+  }
+  app.post('/api/courier/steadfast/:credId/test', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withSteadfast(res, u, req.params.credId, async (cred) => ({ balance: await steadfastTestConnection(cred) }));
+  });
+  app.get('/api/courier/steadfast/:credId/balance', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withSteadfast(res, u, req.params.credId, async (cred) => ({ balance: await steadfastGetBalance(cred) }));
+  });
+  app.post('/api/courier/steadfast/:credId/orders', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const b = (req.body ?? {}) as any;
+    const input = {
+      invoice: String(b.invoice ?? ''), recipientName: String(b.recipientName ?? ''),
+      recipientPhone: String(b.recipientPhone ?? ''), recipientAddress: String(b.recipientAddress ?? ''),
+      codAmount: Number(b.codAmount),
+      note: typeof b.note === 'string' ? b.note : undefined,
+      itemDescription: typeof b.itemDescription === 'string' ? b.itemDescription : undefined,
+    };
+    try { validateSteadfastOrder(input); } catch (e) { return res.status(400).json({ error: e instanceof Error ? e.message : 'Invalid parcel.' }); }
+    return withSteadfast(res, u, req.params.credId, async (cred) => {
+      const consignment = await steadfastCreateOrder(cred, input);
+      writeAudit(db, 'user', 'courier_consignment_created', { actorUserId: u.id, target: `credential:${req.params.credId}`, detail: { provider: 'steadfast', invoice: consignment.invoice, trackingCode: consignment.trackingCode } });
+      return { consignment };
+    });
+  });
+  app.get('/api/courier/steadfast/:credId/status', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const invoice = String(req.query.invoice ?? '');
+    const cid = Number(req.query.cid ?? 0);
+    const tracking = String(req.query.tracking ?? '');
+    if (!invoice && !cid && !tracking) return res.status(400).json({ error: 'Provide an invoice, consignment id or tracking code.' });
+    return withSteadfast(res, u, req.params.credId, async (cred) => ({
+      consignment: invoice ? await steadfastStatusByInvoice(cred, invoice)
+        : cid ? await steadfastStatusByCid(cred, cid)
+        : await steadfastStatusByTracking(cred, tracking),
+    }));
   });
 
   /* CRM view (Product Delivery #3): the owner's customers from

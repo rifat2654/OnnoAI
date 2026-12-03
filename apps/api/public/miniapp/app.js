@@ -1055,6 +1055,68 @@ function showCustomers() {
   });
 }
 
+/* Steadfast Courier (Product Delivery #4): merchant balance,
+ * consignment status lookup, and booking a parcel — creation
+ * sits behind the confirm dialog because it books a real
+ * pickup with the courier. */
+function showCourier(credId, label) {
+  state.view = 'courier';
+  navRegister('courier:' + credId, () => showCourier(credId, label));
+  const INP = 'width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border);margin-top:8px';
+  $app.innerHTML = `
+    <button class="link-btn" id="sfBack">← ${t('back')}</button>
+    <div class="section-title"><h2>🚚 ${esc(label || 'Steadfast')}</h2></div>
+    <div class="list" style="margin-bottom:12px"><div class="item"><span class="k">${t('courierBalance')}</span><span class="v" id="sfBalance">…</span></div></div>
+    <div class="section-title"><h2>${t('courierStatusTitle')}</h2></div>
+    <div style="display:flex;gap:8px">
+      <input id="sfStatusQ" type="text" placeholder="${t('courierStatusPh')}" style="flex:1;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+      <button class="btn" id="sfStatusBtn" style="width:auto;padding:0 16px">${t('courierStatusBtn')}</button>
+    </div>
+    <p class="form-msg" id="sfStatusMsg"></p>
+    <div class="section-title"><h2>${t('courierCreateTitle')}</h2></div>
+    <input id="sfInvoice" type="text" placeholder="${t('courierInvoicePh')}" style="${INP}">
+    <input id="sfName" type="text" placeholder="${t('courierNamePh')}" style="${INP}">
+    <input id="sfPhone" type="tel" placeholder="${t('courierPhonePh')}" style="${INP}">
+    <input id="sfAddress" type="text" placeholder="${t('courierAddressPh')}" style="${INP}">
+    <input id="sfCod" type="number" min="0" step="any" placeholder="${t('courierCodPh')}" style="${INP}">
+    <input id="sfNote" type="text" placeholder="${t('courierNotePh')}" style="${INP}">
+    <button class="btn" id="sfCreate" style="width:100%;margin-top:12px">${t('courierCreateBtn')}</button>
+    <p class="form-msg" id="sfMsg"></p>`;
+  document.getElementById('sfBack').onclick = () => { if (!navBack()) showView('account'); };
+  apiGet(`/api/courier/steadfast/${credId}/balance`).then((r) => {
+    const el = document.getElementById('sfBalance');
+    if (!el) return;
+    el.textContent = r.ok ? `${r.data.balance.balance} ${r.data.balance.currency}` : (et(r.data.error) || '—');
+  });
+  document.getElementById('sfStatusBtn').onclick = async () => {
+    const q = document.getElementById('sfStatusQ').value.trim();
+    const msg = document.getElementById('sfStatusMsg');
+    if (!q) return;
+    const param = /^\d+$/.test(q) ? `cid=${encodeURIComponent(q)}` : `invoice=${encodeURIComponent(q)}`;
+    const r = await apiGet(`/api/courier/steadfast/${credId}/status?${param}`);
+    if (!r.ok) { formMsg(msg, et(r.data.error) || t('storeLoadFailed')); return; }
+    const c = r.data.consignment;
+    formMsg(msg, `${c.invoice || q} — ${c.status}${c.trackingCode ? ' · ' + t('courierTracking') + ': ' + c.trackingCode : ''}`, true);
+  };
+  document.getElementById('sfCreate').onclick = () => {
+    const payload = {
+      invoice: document.getElementById('sfInvoice').value.trim(),
+      recipientName: document.getElementById('sfName').value.trim(),
+      recipientPhone: document.getElementById('sfPhone').value.trim(),
+      recipientAddress: document.getElementById('sfAddress').value.trim(),
+      codAmount: Number(document.getElementById('sfCod').value || 0),
+      note: document.getElementById('sfNote').value.trim() || undefined,
+    };
+    openConfirm({ title: t('courierCreateBtn'), text: `${payload.invoice} — ${payload.recipientName}`, okLabel: t('courierCreateBtn'), onOk: async () => {
+      const rr = await apiSend(`/api/courier/steadfast/${credId}/orders`, 'POST', payload);
+      const msg = document.getElementById('sfMsg');
+      if (!rr.ok) { if (msg) formMsg(msg, et(rr.data.error) || t('storeLoadFailed')); return; }
+      const c = rr.data.consignment;
+      if (msg) formMsg(msg, `✅ ${c.invoice} · ${t('courierTracking')}: ${c.trackingCode} · ${c.status}`, true);
+    } });
+  };
+}
+
 /* Unified Inbox (Social Commerce Phase C): every stored
  * customer conversation — Messenger, Instagram, FB/IG comments —
  * in one list, with human takeover and hand-back to the AI. */
@@ -2318,8 +2380,8 @@ function renderAccount(s) {
   /* Secure Credential Vault card: metadata only — a saved secret is
    * never shown again; the server returns provider, label and a
    * last-4 hint. Disconnect deletes the encrypted record. */
-  const VAULT_ICONS = { woocommerce: '🛒', meta: '📘', shopify: '🛍️', tiktok: '🎵' };
-  const VAULT_SECRET_FIELDS = new Set(['consumerKey', 'consumerSecret', 'accessToken', 'refreshToken']);
+  const VAULT_ICONS = { woocommerce: '🛒', meta: '📘', shopify: '🛍️', tiktok: '🎵', steadfast: '🚚' };
+  const VAULT_SECRET_FIELDS = new Set(['consumerKey', 'consumerSecret', 'accessToken', 'refreshToken', 'apiKey', 'secretKey']);
   const renderVaultBox = async () => {
     const bizBtn = document.getElementById('bizBtn');
     if (bizBtn) bizBtn.onclick = () => showBusiness();
@@ -2354,7 +2416,7 @@ function renderAccount(s) {
     const creds = lr.ok ? lr.data.credentials : [];
     const providers = st.data.providers || [];
     box.innerHTML = `
-      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> · <button class="link-btn" data-inbox-open="1">${t('inboxBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'shopify' ? `<br><button class="link-btn" data-shop-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-shop-open="${c.id}" data-shop-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-shop-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'tiktok' ? `<br><button class="link-btn" data-tt-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-tt-open="${c.id}" data-tt-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-tt-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
+      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> · <button class="link-btn" data-inbox-open="1">${t('inboxBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'shopify' ? `<br><button class="link-btn" data-shop-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-shop-open="${c.id}" data-shop-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-shop-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'tiktok' ? `<br><button class="link-btn" data-tt-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-tt-open="${c.id}" data-tt-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-tt-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'steadfast' ? `<br><button class="link-btn" data-sf-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-sf-open="${c.id}" data-sf-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-sf-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
       ${st.data.configured ? `
       <div class="form-card" style="margin-top:12px;max-width:none">
         <div class="field" style="margin-top:0"><label>${t('vaultProvider')}</label>
@@ -2409,6 +2471,16 @@ function renderAccount(s) {
     }));
     box.querySelectorAll('[data-tt-open]').forEach((b) => b.addEventListener('click', () => {
       showTikTok(Number(b.getAttribute('data-tt-open')), b.getAttribute('data-tt-label') || 'TikTok');
+    }));
+    box.querySelectorAll('[data-sf-test]').forEach((b) => b.addEventListener('click', async () => {
+      const id = Number(b.getAttribute('data-sf-test'));
+      const msg = box.querySelector(`[data-sf-test-msg="${id}"]`);
+      if (msg) msg.textContent = t('storeTesting');
+      const r = await apiSend(`/api/courier/steadfast/${id}/test`, 'POST', {});
+      if (msg) msg.textContent = r.ok ? `${t('courierBalance')}: ${r.data.balance.balance} ${r.data.balance.currency}` : (et(r.data.error) || t('storeLoadFailed'));
+    }));
+    box.querySelectorAll('[data-sf-open]').forEach((b) => b.addEventListener('click', () => {
+      showCourier(Number(b.getAttribute('data-sf-open')), b.getAttribute('data-sf-label') || 'Steadfast');
     }));
     const provSel = document.getElementById('vaultProvider');
     if (provSel) {
