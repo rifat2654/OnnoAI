@@ -19,6 +19,7 @@ import { staticCheck } from './code.js';
 import { findCredential, getCredentialPayload } from './vault.js';
 import { wooListProducts, wooListOrders, wooGetOrder, WooError } from './woocommerce.js';
 import { metaGetPage, metaListPosts, metaGetInstagram, metaListIgMedia, MetaError } from './meta.js';
+import { shopifyListProducts, shopifyListOrders, shopifyGetOrder, ShopifyError } from './shopify.js';
 
 export interface ToolDef { id: string; name: string; description: string; argsHint: string }
 export const TOOL_CATALOG: ToolDef[] = [
@@ -28,7 +29,7 @@ export const TOOL_CATALOG: ToolDef[] = [
   { id: 'web_search', name: 'Web search', description: 'Search the live web (only works when a search provider is configured on the server).', argsHint: '{"query": "Dhaka metro rail new schedule"}' },
   { id: 'extract_url', name: 'Extract URL content', description: 'Extract the clean readable content of one web page via Tavily (only works when Tavily is configured on the server).', argsHint: '{"url": "https://example.com/article"}' },
   { id: 'code_check', name: 'Code check', description: 'Static syntax check for JavaScript / TypeScript / JSON / HTML snippets.', argsHint: '{"path": "main.js", "content": "...code..."}' },
-  { id: 'store_lookup', name: 'Store lookup (WooCommerce)', description: 'Look up products and orders in the WooCommerce store connected by the agent\'s owner. Read-only.', argsHint: '{"type": "products", "query": "t-shirt"} or {"type": "orders"} or {"type": "order", "orderId": 123}' },
+  { id: 'store_lookup', name: 'Store lookup (WooCommerce / Shopify)', description: 'Look up products and orders in the store (WooCommerce or Shopify) connected by the agent\'s owner. Read-only.', argsHint: '{"type": "products", "query": "t-shirt"} or {"type": "orders"} or {"type": "order", "orderId": 123}' },
   { id: 'social_lookup', name: 'Social lookup (Facebook / Instagram)', description: 'Read the Facebook Page and Instagram content connected by the agent\'s owner: type=page (profile), type=posts (recent Page posts with engagement), type=instagram (profile), type=media (recent Instagram media). Read-only; customer conversations are never exposed.', argsHint: '{"type": "posts"}' },
 ];
 export const TOOL_IDS = new Set(TOOL_CATALOG.map((t) => t.id));
@@ -130,12 +131,40 @@ export async function runTool(db: Db, toolId: string, args: Record<string, unkno
         return { ok: true, text: hits.map((h, i) => `[${i + 1}] (from "${h.title}", part ${h.chunkIndex + 1}) ${h.text}`).join('\n\n') };
       }
       case 'store_lookup': {
-        // WooCommerce (Stage 2 step 5): reads the AGENT OWNER's
-        // connected store (like the agent's KB — the store belongs
-        // to the agent, not to whoever is chatting). Read-only.
+        // Store lookups (Stage 2 steps 5+7): reads the AGENT
+        // OWNER's connected store — WooCommerce first, then
+        // Shopify (like the agent's KB — the store belongs to
+        // the agent, not to whoever is chatting). Read-only.
         const ownerId = ctx.storeOwnerId ?? ctx.userId;
         const meta = findCredential(db, ownerId, 'woocommerce');
-        if (!meta) return { ok: false, text: 'No WooCommerce store is connected for this agent. Tell the user the store is not connected, so you cannot look up products or orders.' };
+        if (!meta) {
+          const shopMeta = findCredential(db, ownerId, 'shopify');
+          if (!shopMeta) return { ok: false, text: 'No store (WooCommerce or Shopify) is connected for this agent. Tell the user the store is not connected, so you cannot look up products or orders.' };
+          let sp: Record<string, string> | null;
+          try { sp = getCredentialPayload(db, ownerId, shopMeta.id); } catch { return { ok: false, text: 'The store credentials could not be read (secure storage unavailable). Tell the user store lookup is unavailable right now.' }; }
+          if (!sp) return { ok: false, text: 'No store is connected for this agent.' };
+          const sCred = { shopDomain: sp.shopDomain, accessToken: sp.accessToken };
+          const sType = String(args.type ?? 'products');
+          try {
+            if (sType === 'orders') {
+              const { orders } = await shopifyListOrders(sCred, { limit: 10 });
+              if (!orders.length) return { ok: true, text: 'The store has no orders matching that.' };
+              return { ok: true, text: orders.map((o) => `Order ${o.name} — ${o.financialStatus}/${o.fulfillmentStatus} — ${o.currency} ${o.total} — ${o.customerName} — ${o.items.map((i) => `${i.title} ×${i.quantity}`).join(', ')} (${o.createdAt.slice(0, 10)})`).join('\n') };
+            }
+            if (sType === 'order') {
+              const id = Number(args.orderId ?? args.query);
+              if (!Number.isInteger(id) || id <= 0) return { ok: false, text: 'For a single order lookup, provide its numeric order id as orderId.' };
+              const o = await shopifyGetOrder(sCred, id);
+              return { ok: true, text: `Order ${o.name} — payment: ${o.financialStatus}, fulfillment: ${o.fulfillmentStatus} — total: ${o.currency} ${o.total} — customer: ${o.customerName} — items: ${o.items.map((i) => `${i.title} ×${i.quantity} (${o.currency} ${i.price})`).join(', ')} — placed ${o.createdAt.slice(0, 10)}` };
+            }
+            const { products } = await shopifyListProducts(sCred, { search: args.query ? String(args.query) : undefined, limit: 10 });
+            if (!products.length) return { ok: true, text: 'No products matched that in the store.' };
+            return { ok: true, text: products.map((p) => `${p.title} — price ${p.price}${p.compareAtPrice ? ` (compare at ${p.compareAtPrice})` : ''} — status: ${p.status}${p.inventory != null ? ` — inventory ${p.inventory}` : ''}`).join('\n') };
+          } catch (e: any) {
+            if (e instanceof ShopifyError) return { ok: false, text: `Store lookup failed: ${e.message} Tell the user the store could not be reached or answered.` };
+            throw e;
+          }
+        }
         let payload: Record<string, string> | null;
         try { payload = getCredentialPayload(db, ownerId, meta.id); } catch { return { ok: false, text: 'The store credentials could not be read (secure storage unavailable). Tell the user store lookup is unavailable right now.' }; }
         if (!payload) return { ok: false, text: 'No WooCommerce store is connected for this agent.' };

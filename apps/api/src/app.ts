@@ -57,6 +57,7 @@ import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, WooError, type WooCred } from './woocommerce.js';
 import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, MetaError, type MetaCred } from './meta.js';
+import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, ShopifyError, type ShopifyCred } from './shopify.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
@@ -829,6 +830,73 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Not signed in.' });
     return withMeta(res, u, req.params.credId, async (cred) => ({ media: await metaListIgMedia(cred) }));
+  });
+
+  /* ---------- Shopify connector (Agents Stage 2, step 7) ----------
+   * Approval-gated by Shopify's own model: a store owner's
+   * custom-app token serves THEIR store; no public-app review or
+   * OAuth is built or claimed. Reads + the single owner-confirmed
+   * write (order tags/note), through the vault; the stores quota
+   * already gates connecting (see the vault route). */
+  async function withShopify(res: any, u: any, credIdRaw: string, fn: (cred: ShopifyCred) => Promise<any>): Promise<any> {
+    const credId = Number(credIdRaw);
+    const meta = Number.isInteger(credId) && credId > 0
+      ? listCredentials(db, u.id).find((c) => c.id === credId && c.provider === 'shopify')
+      : undefined;
+    if (!meta) return res.status(404).json({ error: 'Shopify connection not found.' });
+    try {
+      const payload = getCredentialPayload(db, u.id, meta.id);
+      if (!payload) return res.status(404).json({ error: 'Shopify connection not found.' });
+      const out = await fn({ shopDomain: payload.shopDomain, accessToken: payload.accessToken });
+      return res.json(out);
+    } catch (e) {
+      if (e instanceof VaultNotConfiguredError) return res.status(503).json({ code: e.code, error: 'Secure credential storage is not configured on the server yet.' });
+      if (e instanceof ShopifyError) {
+        const status = e.code === 'NOT_FOUND' ? 404 : 502;
+        return res.status(status).json({ code: e.code, error: e.message });
+      }
+      throw e;
+    }
+  }
+  app.get('/api/stores/shopify', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json({ connections: listCredentials(db, u.id).filter((c) => c.provider === 'shopify') });
+  });
+  app.post('/api/stores/shopify/:credId/test', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withShopify(res, u, req.params.credId, async (cred) => shopifyTestConnection(cred));
+  });
+  app.get('/api/stores/shopify/:credId/products', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withShopify(res, u, req.params.credId, (cred) => shopifyListProducts(cred, { search: String(req.query.search ?? '') || undefined }));
+  });
+  app.get('/api/stores/shopify/:credId/products/:productId', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withShopify(res, u, req.params.credId, async (cred) => ({ product: await shopifyGetProduct(cred, Number(req.params.productId)) }));
+  });
+  app.get('/api/stores/shopify/:credId/orders', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withShopify(res, u, req.params.credId, (cred) => shopifyListOrders(cred, { status: String(req.query.status ?? '') || undefined }));
+  });
+  app.get('/api/stores/shopify/:credId/orders/:orderId', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withShopify(res, u, req.params.credId, async (cred) => ({ order: await shopifyGetOrder(cred, Number(req.params.orderId)) }));
+  });
+  /** The approved write: the store owner updates an order's tags/note (confirmed in the UI). */
+  app.put('/api/stores/shopify/:credId/orders/:orderId/details', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const patch: { tags?: string; note?: string } = {};
+    if (typeof req.body?.tags === 'string') patch.tags = req.body.tags;
+    if (typeof req.body?.note === 'string') patch.note = req.body.note;
+    if (patch.tags === undefined && patch.note === undefined) return res.status(400).json({ error: 'Provide tags or a note to update.' });
+    return withShopify(res, u, req.params.credId, async (cred) => ({ order: await shopifyUpdateOrderDetails(cred, Number(req.params.orderId), patch) }));
   });
 
   // Sign out every web login session for this account (Telegram identity is unaffected).

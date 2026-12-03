@@ -890,6 +890,61 @@ function showSocial(credId, label, tab) {
   paint();
 }
 
+/* Shopify store view (Stage 2 step 7): the owner's own store —
+ * products + orders read live; the one write (order tags/note)
+ * is confirmed here before it is sent. */
+function showShopify(credId, label, tab) {
+  state.view = 'shopify';
+  state.shopTab = tab || state.shopTab || 'products';
+  navRegister('shopify:' + credId, () => showShopify(credId, label, state.shopTab));
+  $app.innerHTML = `
+    <button class="link-btn" id="shopBack">← ${t('back')}</button>
+    <div class="section-title"><h2>🛍️ ${esc(label || 'Shopify')}</h2></div>
+    <div class="chip-row" style="margin-bottom:12px">
+      <button class="chip ${state.shopTab === 'products' ? 'chip-on' : ''}" data-shtab="products">${t('storeProductsTab')}</button>
+      <button class="chip ${state.shopTab === 'orders' ? 'chip-on' : ''}" data-shtab="orders">${t('storeOrdersTab')}</button>
+    </div>
+    <div id="shopBody"><p class="sub" style="text-align:left">…</p></div>`;
+  document.getElementById('shopBack').onclick = () => { if (!navBack()) showView('account'); };
+  $app.querySelectorAll('[data-shtab]').forEach((b) => b.addEventListener('click', () => showShopify(credId, label, b.getAttribute('data-shtab'))));
+  const body = document.getElementById('shopBody');
+  const paint = async () => {
+    if (state.shopTab === 'products') {
+      body.innerHTML = `<div class="field" style="margin-top:0"><input id="shopQ" placeholder="${t('storeSearchPh')}"></div><div id="shopList"><p class="sub" style="text-align:left">…</p></div>`;
+      const listEl = document.getElementById('shopList');
+      const load = async (q) => {
+        const r = await apiGet(`/api/stores/shopify/${credId}/products${q ? '?search=' + encodeURIComponent(q) : ''}`);
+        if (state.view !== 'shopify' || !document.getElementById('shopList')) return;
+        if (!r.ok) { listEl.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+        const ps = r.data.products || [];
+        listEl.innerHTML = ps.length ? `<div class="list">${ps.map((p) => `<div class="item"><span class="k">${esc(p.title)}<br><small style="color:var(--muted)">${p.compareAtPrice ? `<s>${esc(p.compareAtPrice)}</s> ` : ''}${esc(p.price)} · ${esc(p.status)}${p.inventory != null ? ' · ' + p.inventory : ''}${p.vendor ? ' · ' + esc(p.vendor) : ''}</small></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('storeNoProducts')}</p>`;
+      };
+      let deb = null;
+      document.getElementById('shopQ').addEventListener('input', (e) => { clearTimeout(deb); deb = setTimeout(() => load(e.target.value.trim()), 400); });
+      load('');
+    } else {
+      const r = await apiGet(`/api/stores/shopify/${credId}/orders`);
+      if (state.view !== 'shopify' || !document.getElementById('shopBody')) return;
+      if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+      const os = r.data.orders || [];
+      body.innerHTML = (os.length ? `<div class="list">${os.map((o) => `<div class="item" style="display:block"><span class="k"><b>${esc(o.name)}</b> — ${esc(o.customerName)}<br><small style="color:var(--muted)">${esc(String(o.createdAt).slice(0, 10))} · ${o.itemCount} ${t('storeOrderItems')} · ${esc(o.currency)} ${esc(o.total)} · ${esc(o.financialStatus)}/${esc(o.fulfillmentStatus)}</small></span><div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"><input id="tags_${o.id}" value="${esc(o.tags)}" placeholder="${t('shopTagsPh')}" style="flex:1;min-width:120px;padding:9px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><input id="note_${o.id}" value="${esc(o.note)}" placeholder="${t('shopNotePh')}" style="flex:1;min-width:120px;padding:9px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><button class="btn" data-shop-save="${o.id}" style="margin:0;padding:9px 14px">${t('shopSaveDetailsBtn')}</button></div></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('storeNoOrders')}</p>`) + `<p class="form-msg" id="shopMsg"></p>`;
+      body.querySelectorAll('[data-shop-save]').forEach((b) => b.addEventListener('click', () => {
+        const oid = Number(b.getAttribute('data-shop-save'));
+        const tags = document.getElementById('tags_' + oid).value;
+        const note = document.getElementById('note_' + oid).value;
+        const ord = os.find((x) => x.id === oid);
+        openConfirm({ title: t('shopSaveDetailsBtn'), text: `${ord ? ord.name : '#' + oid}`, okLabel: t('shopSaveDetailsBtn'), onOk: async () => {
+          const rr = await apiSend(`/api/stores/shopify/${credId}/orders/${oid}/details`, 'PUT', { tags, note });
+          const msg = document.getElementById('shopMsg');
+          if (!rr.ok) { if (msg) formMsg(msg, et(rr.data.error) || t('storeLoadFailed')); return; }
+          if (msg) formMsg(msg, t('shopDetailsSaved'), true);
+        } });
+      }));
+    }
+  };
+  paint();
+}
+
 /* WooCommerce store view (Stage 2 step 5): the owner's own store —
  * products + orders read live through the vault connection; the one
  * write (order status) is confirmed here before it is sent. */
@@ -1982,7 +2037,7 @@ function renderAccount(s) {
     const creds = lr.ok ? lr.data.credentials : [];
     const providers = st.data.providers || [];
     box.innerHTML = `
-      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
+      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'shopify' ? `<br><button class="link-btn" data-shop-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-shop-open="${c.id}" data-shop-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-shop-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
       ${st.data.configured ? `
       <div class="form-card" style="margin-top:12px;max-width:none">
         <div class="field" style="margin-top:0"><label>${t('vaultProvider')}</label>
@@ -2016,6 +2071,16 @@ function renderAccount(s) {
     }));
     box.querySelectorAll('[data-social-open]').forEach((b) => b.addEventListener('click', () => {
       showSocial(Number(b.getAttribute('data-social-open')), b.getAttribute('data-social-label') || 'Meta', 'page');
+    }));
+    box.querySelectorAll('[data-shop-test]').forEach((b) => b.addEventListener('click', async () => {
+      const id = Number(b.getAttribute('data-shop-test'));
+      const msg = box.querySelector(`[data-shop-test-msg="${id}"]`);
+      if (msg) msg.textContent = t('storeTesting');
+      const r = await apiSend(`/api/stores/shopify/${id}/test`, 'POST', {});
+      if (msg) msg.textContent = r.ok ? t('socialConnectedOk') + (r.data.shop ? ' — ' + r.data.shop.name : '') : (et(r.data.error) || t('storeLoadFailed'));
+    }));
+    box.querySelectorAll('[data-shop-open]').forEach((b) => b.addEventListener('click', () => {
+      showShopify(Number(b.getAttribute('data-shop-open')), b.getAttribute('data-shop-label') || 'Shopify', 'products');
     }));
     const provSel = document.getElementById('vaultProvider');
     if (provSel) {
