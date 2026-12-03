@@ -18,6 +18,7 @@ import { tavilyExtract } from './tavily.js';
 import { staticCheck } from './code.js';
 import { findCredential, getCredentialPayload } from './vault.js';
 import { wooListProducts, wooListOrders, wooGetOrder, WooError } from './woocommerce.js';
+import { metaGetPage, metaListPosts, metaGetInstagram, metaListIgMedia, MetaError } from './meta.js';
 
 export interface ToolDef { id: string; name: string; description: string; argsHint: string }
 export const TOOL_CATALOG: ToolDef[] = [
@@ -28,6 +29,7 @@ export const TOOL_CATALOG: ToolDef[] = [
   { id: 'extract_url', name: 'Extract URL content', description: 'Extract the clean readable content of one web page via Tavily (only works when Tavily is configured on the server).', argsHint: '{"url": "https://example.com/article"}' },
   { id: 'code_check', name: 'Code check', description: 'Static syntax check for JavaScript / TypeScript / JSON / HTML snippets.', argsHint: '{"path": "main.js", "content": "...code..."}' },
   { id: 'store_lookup', name: 'Store lookup (WooCommerce)', description: 'Look up products and orders in the WooCommerce store connected by the agent\'s owner. Read-only.', argsHint: '{"type": "products", "query": "t-shirt"} or {"type": "orders"} or {"type": "order", "orderId": 123}' },
+  { id: 'social_lookup', name: 'Social lookup (Facebook / Instagram)', description: 'Read the Facebook Page and Instagram content connected by the agent\'s owner: type=page (profile), type=posts (recent Page posts with engagement), type=instagram (profile), type=media (recent Instagram media). Read-only; customer conversations are never exposed.', argsHint: '{"type": "posts"}' },
 ];
 export const TOOL_IDS = new Set(TOOL_CATALOG.map((t) => t.id));
 export function validTools(input: unknown): string[] {
@@ -156,6 +158,40 @@ export async function runTool(db: Db, toolId: string, args: Record<string, unkno
           return { ok: true, text: products.map((p) => `${p.name} — price ${p.price}${p.salePrice ? ` (sale ${p.salePrice}, regular ${p.regularPrice})` : ''} — stock: ${p.stockStatus}${p.stockQuantity != null ? ` (${p.stockQuantity})` : ''}${p.sku ? ` — SKU ${p.sku}` : ''}`).join('\n') };
         } catch (e: any) {
           if (e instanceof WooError) return { ok: false, text: `Store lookup failed: ${e.message} Tell the user the store could not be reached or answered.` };
+          throw e;
+        }
+      }
+      case 'social_lookup': {
+        // Meta (Stage 2 step 6): PUBLIC content of the AGENT
+        // OWNER's connected Page/Instagram only — conversations
+        // are never exposed to agents, and nothing can be written.
+        const ownerId = ctx.storeOwnerId ?? ctx.userId;
+        const meta = findCredential(db, ownerId, 'meta');
+        if (!meta) return { ok: false, text: 'No Facebook/Instagram account is connected for this agent. Tell the user social lookup is unavailable until they connect Meta in My Account.' };
+        let payload: Record<string, string> | null;
+        try { payload = getCredentialPayload(db, ownerId, meta.id); } catch { return { ok: false, text: 'The Meta credentials could not be read (secure storage unavailable). Tell the user social lookup is unavailable right now.' }; }
+        if (!payload) return { ok: false, text: 'No Facebook/Instagram account is connected for this agent.' };
+        const cred = { accessToken: payload.accessToken, pageId: payload.pageId || undefined, igUserId: payload.igUserId || undefined };
+        const type = String(args.type ?? 'posts');
+        try {
+          if (type === 'page') {
+            const p = await metaGetPage(cred);
+            return { ok: true, text: `Facebook Page "${p.name}" — ${p.followers ?? '?'} followers, ${p.likes ?? '?'} likes.${p.about ? ' About: ' + p.about : ''}` };
+          }
+          if (type === 'instagram') {
+            const ig = await metaGetInstagram(cred);
+            return { ok: true, text: `Instagram @${ig.username} — ${ig.followers ?? '?'} followers, ${ig.mediaCount ?? '?'} posts.` };
+          }
+          if (type === 'media') {
+            const media = await metaListIgMedia(cred, 10);
+            if (!media.length) return { ok: true, text: 'No Instagram media found.' };
+            return { ok: true, text: media.map((m) => `[${m.mediaType}] ${m.caption.slice(0, 120) || '(no caption)'} — ♥ ${m.likes}, 💬 ${m.comments} — ${m.timestamp.slice(0, 10)}`).join('\n') };
+          }
+          const posts = await metaListPosts(cred, 10);
+          if (!posts.length) return { ok: true, text: 'No recent Page posts found.' };
+          return { ok: true, text: posts.map((p) => `${p.createdTime.slice(0, 10)} — "${p.message.slice(0, 160)}" — ♥ ${p.likes}, 💬 ${p.comments}, ↗ ${p.shares}`).join('\n') };
+        } catch (e: any) {
+          if (e instanceof MetaError) return { ok: false, text: `Social lookup failed: ${e.message} Tell the user the connected account could not be read right now.` };
           throw e;
         }
       }

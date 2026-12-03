@@ -807,6 +807,89 @@ function chatSideHtml(msgs) {
   </aside>`;
 }
 
+/* Meta social view (Stage 2 step 6): the owner's Facebook Page +
+ * Instagram — profile, posts, inbox; publishing a post and
+ * replying in a conversation are confirmed here before sending. */
+function showSocial(credId, label, tab) {
+  state.view = 'social';
+  state.socialTab = tab || state.socialTab || 'page';
+  navRegister('social:' + credId, () => showSocial(credId, label, state.socialTab));
+  $app.innerHTML = `
+    <button class="link-btn" id="socialBack">← ${t('back')}</button>
+    <div class="section-title"><h2>📣 ${esc(label || t('socialTitle'))}</h2></div>
+    <div class="chip-row" style="margin-bottom:12px">
+      <button class="chip ${state.socialTab === 'page' ? 'chip-on' : ''}" data-sotab="page">${t('socialPageTab')}</button>
+      <button class="chip ${state.socialTab === 'posts' ? 'chip-on' : ''}" data-sotab="posts">${t('socialPostsTab')}</button>
+      <button class="chip ${state.socialTab === 'inbox' ? 'chip-on' : ''}" data-sotab="inbox">${t('socialInboxTab')}</button>
+      <button class="chip ${state.socialTab === 'ig' ? 'chip-on' : ''}" data-sotab="ig">${t('socialIgTab')}</button>
+    </div>
+    <div id="socialBody"><p class="sub" style="text-align:left">…</p></div>`;
+  document.getElementById('socialBack').onclick = () => { if (!navBack()) showView('account'); };
+  $app.querySelectorAll('[data-sotab]').forEach((b) => b.addEventListener('click', () => showSocial(credId, label, b.getAttribute('data-sotab'))));
+  const body = document.getElementById('socialBody');
+  const fail = (r) => { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; };
+  const paint = async () => {
+    if (state.socialTab === 'page') {
+      const r = await apiGet(`/api/stores/meta/${credId}/page`);
+      if (state.view !== 'social' || !document.getElementById('socialBody')) return;
+      if (!r.ok) return fail(r);
+      const p = r.data.page;
+      body.innerHTML = `
+        <div class="item" style="margin-bottom:12px"><span class="k"><b>${esc(p.name)}</b><br><small style="color:var(--muted)">${p.followers ?? '—'} ${t('socialFollowers')} · ♥ ${p.likes ?? '—'}${p.about ? '<br>' + esc(p.about) : ''}</small></span></div>
+        <div class="field" style="margin-top:0"><label>${t('socialPublishBtn')}</label><textarea id="postText" rows="3" placeholder="${t('socialPublishPh')}"></textarea></div>
+        <p class="form-msg" id="socialMsg"></p>
+        <button class="btn" id="publishBtn" style="width:100%">${t('socialPublishBtn')}</button>`;
+      document.getElementById('publishBtn').onclick = () => {
+        const text = document.getElementById('postText').value.trim();
+        const msg = document.getElementById('socialMsg');
+        if (!text) { formMsg(msg, t('socialPublishPh')); return; }
+        openConfirm({ title: t('socialPublishBtn'), text, okLabel: t('socialPublishBtn'), onOk: async () => {
+          const rr = await apiSend(`/api/stores/meta/${credId}/page/posts`, 'POST', { message: text });
+          const m2 = document.getElementById('socialMsg');
+          if (!rr.ok) { if (m2) formMsg(m2, et(rr.data.error) || t('storeLoadFailed')); return; }
+          if (m2) formMsg(m2, t('socialPublished'), true);
+          const ta = document.getElementById('postText'); if (ta) ta.value = '';
+        } });
+      };
+    } else if (state.socialTab === 'posts') {
+      const r = await apiGet(`/api/stores/meta/${credId}/page/posts`);
+      if (state.view !== 'social' || !document.getElementById('socialBody')) return;
+      if (!r.ok) return fail(r);
+      const ps = r.data.posts || [];
+      body.innerHTML = ps.length ? `<div class="list">${ps.map((p) => `<div class="item"><span class="k">${esc(p.message.slice(0, 140))}<br><small style="color:var(--muted)">${esc(String(p.createdTime).slice(0, 10))} · ♥ ${p.likes} · 💬 ${p.comments} · ↗ ${p.shares}</small></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('socialNoPosts')}</p>`;
+    } else if (state.socialTab === 'inbox') {
+      const r = await apiGet(`/api/stores/meta/${credId}/page/conversations`);
+      if (state.view !== 'social' || !document.getElementById('socialBody')) return;
+      if (!r.ok) return fail(r);
+      const cs = r.data.conversations || [];
+      body.innerHTML = (cs.length ? `<div class="list">${cs.map((c) => `<div class="item" style="display:block"><span class="k"><b>${esc(c.participants.join(' · ') || '—')}</b>${c.unreadCount ? ` <span class="chip">${c.unreadCount} ${t('socialUnread')}</span>` : ''}<br><small style="color:var(--muted)">${esc(c.snippet)}</small></span><div style="display:flex;gap:8px;margin-top:8px"><input id="reply_${c.id}" placeholder="${t('socialReplyPh')}" style="flex:1;padding:9px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><button class="btn" data-reply="${c.id}" style="margin:0;padding:9px 14px">${t('socialSendBtn')}</button></div></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('socialNoConvs')}</p>`) + `<p class="form-msg" id="socialMsg"></p>`;
+      body.querySelectorAll('[data-reply]').forEach((b) => b.addEventListener('click', () => {
+        const cid = b.getAttribute('data-reply');
+        const input = document.getElementById('reply_' + cid);
+        const text = input ? input.value.trim() : '';
+        const msg = document.getElementById('socialMsg');
+        if (!text) { formMsg(msg, t('socialReplyPh')); return; }
+        openConfirm({ title: t('socialSendBtn'), text, okLabel: t('socialSendBtn'), onOk: async () => {
+          const rr = await apiSend(`/api/stores/meta/${credId}/page/conversations/${encodeURIComponent(cid)}/reply`, 'POST', { message: text });
+          const m2 = document.getElementById('socialMsg');
+          if (!rr.ok) { if (m2) formMsg(m2, et(rr.data.error) || t('storeLoadFailed')); return; }
+          if (m2) formMsg(m2, t('socialReplySent'), true);
+          if (input) input.value = '';
+        } });
+      }));
+    } else {
+      const [ig, media] = await Promise.all([apiGet(`/api/stores/meta/${credId}/instagram`), apiGet(`/api/stores/meta/${credId}/instagram/media`)]);
+      if (state.view !== 'social' || !document.getElementById('socialBody')) return;
+      if (!ig.ok) return fail(ig);
+      const g = ig.data.instagram;
+      const ms = media.ok ? (media.data.media || []) : [];
+      body.innerHTML = `<div class="item" style="margin-bottom:12px"><span class="k"><b>@${esc(g.username)}</b><br><small style="color:var(--muted)">${g.followers ?? '—'} ${t('socialFollowers')} · ${g.mediaCount ?? '—'} ${t('socialPostsTab')}</small></span></div>`
+        + (ms.length ? `<div class="list">${ms.map((m) => `<div class="item"><span class="k">${esc((m.caption || '').slice(0, 120))}<br><small style="color:var(--muted)">${esc(m.mediaType)} · ${esc(String(m.timestamp).slice(0, 10))} · ♥ ${m.likes} · 💬 ${m.comments}</small></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('socialNoMedia')}</p>`);
+    }
+  };
+  paint();
+}
+
 /* WooCommerce store view (Stage 2 step 5): the owner's own store —
  * products + orders read live through the vault connection; the one
  * write (order status) is confirmed here before it is sent. */
@@ -1899,7 +1982,7 @@ function renderAccount(s) {
     const creds = lr.ok ? lr.data.credentials : [];
     const providers = st.data.providers || [];
     box.innerHTML = `
-      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
+      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
       ${st.data.configured ? `
       <div class="form-card" style="margin-top:12px;max-width:none">
         <div class="field" style="margin-top:0"><label>${t('vaultProvider')}</label>
@@ -1923,6 +2006,16 @@ function renderAccount(s) {
     }));
     box.querySelectorAll('[data-store-open]').forEach((b) => b.addEventListener('click', () => {
       showStore(Number(b.getAttribute('data-store-open')), b.getAttribute('data-store-label') || 'WooCommerce', 'products');
+    }));
+    box.querySelectorAll('[data-social-test]').forEach((b) => b.addEventListener('click', async () => {
+      const id = Number(b.getAttribute('data-social-test'));
+      const msg = box.querySelector(`[data-social-test-msg="${id}"]`);
+      if (msg) msg.textContent = t('storeTesting');
+      const r = await apiSend(`/api/stores/meta/${id}/test`, 'POST', {});
+      if (msg) msg.textContent = r.ok ? t('socialConnectedOk') + (r.data.connection && r.data.connection.page ? ' — ' + r.data.connection.page.name : '') : (et(r.data.error) || t('storeLoadFailed'));
+    }));
+    box.querySelectorAll('[data-social-open]').forEach((b) => b.addEventListener('click', () => {
+      showSocial(Number(b.getAttribute('data-social-open')), b.getAttribute('data-social-label') || 'Meta', 'page');
     }));
     const provSel = document.getElementById('vaultProvider');
     if (provSel) {

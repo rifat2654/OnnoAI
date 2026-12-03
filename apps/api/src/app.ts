@@ -56,6 +56,7 @@ import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, g
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, WooError, type WooCred } from './woocommerce.js';
+import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, MetaError, type MetaCred } from './meta.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
@@ -632,6 +633,15 @@ export function createApp(db: Db) {
     // resource (Stage 2 step 4/5): the plan's stores quota counts
     // them, and connecting one is an Agents activation point.
     const providerId = String(req.body?.provider ?? '');
+    if (providerId === 'meta' || providerId === 'tiktok') {
+      // Social connections are Agents features too (no stores
+      // quota — they are not stores): activation + entitlement.
+      startTrialIfEligible(db, u.id);
+      const ent = agentEntitlement(db, u);
+      if (!ent.canUse) {
+        return res.status(403).json({ error: 'Your Onno Agents free trial has ended. Subscribe to a plan to connect social accounts — your existing connections and data are safe.', code: 'AGENT_TRIAL_EXPIRED' });
+      }
+    }
     if (providerId === 'woocommerce' || providerId === 'shopify') {
       startTrialIfEligible(db, u.id);
       const ent = agentEntitlement(db, u);
@@ -743,6 +753,82 @@ export function createApp(db: Db) {
     const status = String(req.body?.status ?? '');
     if (!(WOO_ORDER_STATUSES as readonly string[]).includes(status)) return res.status(400).json({ error: 'Unknown order status.' });
     return withWoo(res, u, req.params.credId, async (cred) => ({ order: await wooUpdateOrderStatus(cred, Number(req.params.orderId), status) }));
+  });
+
+  /* ---------- Meta connector (Agents Stage 2, step 6) ----------
+   * Facebook Page + Instagram for the credential's owner, through
+   * the vault. Reads: page profile/posts/conversations, IG
+   * profile/media. Writes (publish post, conversation reply) are
+   * owner-initiated and confirmed in the UI; agents get read-only
+   * public-content lookups via the social_lookup tool. */
+  async function withMeta(res: any, u: any, credIdRaw: string, fn: (cred: MetaCred) => Promise<any>): Promise<any> {
+    const credId = Number(credIdRaw);
+    const meta = Number.isInteger(credId) && credId > 0
+      ? listCredentials(db, u.id).find((c) => c.id === credId && c.provider === 'meta')
+      : undefined;
+    if (!meta) return res.status(404).json({ error: 'Meta connection not found.' });
+    try {
+      const payload = getCredentialPayload(db, u.id, meta.id);
+      if (!payload) return res.status(404).json({ error: 'Meta connection not found.' });
+      const out = await fn({ accessToken: payload.accessToken, pageId: payload.pageId || undefined, igUserId: payload.igUserId || undefined });
+      return res.json(out);
+    } catch (e) {
+      if (e instanceof VaultNotConfiguredError) return res.status(503).json({ code: e.code, error: 'Secure credential storage is not configured on the server yet.' });
+      if (e instanceof MetaError) {
+        const status = e.code === 'NOT_CONFIGURED' ? 400 : e.code === 'NOT_FOUND' ? 404 : 502;
+        return res.status(status).json({ code: e.code, error: e.message });
+      }
+      throw e;
+    }
+  }
+  app.get('/api/stores/meta', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json({ connections: listCredentials(db, u.id).filter((c) => c.provider === 'meta') });
+  });
+  app.post('/api/stores/meta/:credId/test', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withMeta(res, u, req.params.credId, async (cred) => ({ connection: await metaTestConnection(cred) }));
+  });
+  app.get('/api/stores/meta/:credId/page', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withMeta(res, u, req.params.credId, async (cred) => ({ page: await metaGetPage(cred) }));
+  });
+  app.get('/api/stores/meta/:credId/page/posts', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withMeta(res, u, req.params.credId, async (cred) => ({ posts: await metaListPosts(cred) }));
+  });
+  /** Approved write: the owner publishes a Page post (confirmed in the UI). */
+  app.post('/api/stores/meta/:credId/page/posts', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    if (!String(req.body?.message ?? '').trim()) return res.status(400).json({ error: 'Write the post text first.' });
+    return withMeta(res, u, req.params.credId, async (cred) => ({ post: await metaPublishPost(cred, String(req.body?.message ?? '')) }));
+  });
+  app.get('/api/stores/meta/:credId/page/conversations', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withMeta(res, u, req.params.credId, async (cred) => ({ conversations: await metaListConversations(cred) }));
+  });
+  /** Approved write: the owner replies in one Page conversation (confirmed per message in the UI). */
+  app.post('/api/stores/meta/:credId/page/conversations/:cid/reply', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    if (!String(req.body?.message ?? '').trim()) return res.status(400).json({ error: 'Write the reply first.' });
+    return withMeta(res, u, req.params.credId, async (cred) => metaReplyToConversation(cred, String(req.params.cid), String(req.body?.message ?? '')));
+  });
+  app.get('/api/stores/meta/:credId/instagram', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withMeta(res, u, req.params.credId, async (cred) => ({ instagram: await metaGetInstagram(cred) }));
+  });
+  app.get('/api/stores/meta/:credId/instagram/media', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withMeta(res, u, req.params.credId, async (cred) => ({ media: await metaListIgMedia(cred) }));
   });
 
   // Sign out every web login session for this account (Telegram identity is unaffected).
