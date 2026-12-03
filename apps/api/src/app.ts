@@ -63,6 +63,15 @@ import { processIncomingWhatsApp } from './whatsappReply.js';
 import { processIncomingSocial } from './socialReply.js';
 import { getBusinessAnalytics, listExpenses, addExpense, deleteExpense } from './businessAnalytics.js';
 import { getCrmView } from './crm.js';
+import {
+  getGoal, listGoals, createGoal, updateGoal, deleteGoal,
+  getTask, listTasks, createTask, updateTask, deleteTask,
+  listMilestones, createMilestone, updateMilestone, deleteMilestone,
+  plannerDashboard, plannerCalendar,
+  getItem, listItems, createItem, updateItem, deleteItem, itemTemplate,
+  isPriority, isTaskStatus, isItemType, isDateStr, isDateTimeStr,
+} from './planner.js';
+import { exportItem, EXPORT_FORMATS } from './plannerExport.js';
 import { steadfastTestConnection, steadfastGetBalance, steadfastCreateOrder, validateSteadfastOrder, steadfastStatusByInvoice, steadfastStatusByCid, steadfastStatusByTracking, SteadfastError, type SteadfastCred } from './steadfast.js';
 import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, shopifyListPriceRules, shopifyCreateDiscount, validateShopifyDiscount, ShopifyError, type ShopifyCred } from './shopify.js';
 import { tiktokTestConnection, tiktokGetProfile, tiktokListVideos, TikTokError, type TikTokCred } from './tiktok.js';
@@ -2905,6 +2914,254 @@ export function createApp(db: Db) {
       return res.status(201).json({ file: publicFile(f), title: outline.title, slideCount: outline.slides.length + 1 });
     } catch {
       return res.status(500).json({ error: 'The presentation file could not be built.' });
+    }
+  });
+
+  /* ---------- Goal Planning & Create Things (2026-12-03) ----------
+   * The user's own goals/tasks/milestones + productivity
+   * items. AI only ever PROPOSES (ai-plan returns steps; tasks
+   * are created when the user applies them) — it never edits
+   * a goal or task on its own. Reminders ride Flow's existing
+   * reminders table + scheduler. */
+  const plannerUser = (req: any, res: any) => {
+    const u = anyUser(req);
+    if (!u) { res.status(401).json({ error: 'Not signed in.' }); return null; }
+    return u;
+  };
+  app.get('/api/planner/dashboard', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    return res.json({ dashboard: plannerDashboard(db, u.id), goals: listGoals(db, u.id) });
+  });
+  app.get('/api/planner/calendar', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const month = String(req.query.month ?? '');
+    if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: 'month must be YYYY-MM.' });
+    return res.json(plannerCalendar(db, u.id, month));
+  });
+  app.get('/api/planner/goals', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    return res.json({ goals: listGoals(db, u.id, req.query.all === '1') });
+  });
+  app.post('/api/planner/goals', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const b = (req.body ?? {}) as any;
+    const title = String(b.title ?? '').trim();
+    if (!title) return res.status(400).json({ error: 'Give the goal a title.' });
+    if (b.targetDate !== undefined && b.targetDate !== null && !isDateStr(b.targetDate)) return res.status(400).json({ error: 'Target date must be YYYY-MM-DD.' });
+    const goal = createGoal(db, u.id, { title, description: String(b.description ?? ''), category: String(b.category ?? 'general'), targetDate: b.targetDate ?? null });
+    return res.status(201).json({ goal });
+  });
+  app.get('/api/planner/goals/:id', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const goal = getGoal(db, u.id, Number(req.params.id));
+    if (!goal) return res.status(404).json({ error: 'Goal not found.' });
+    return res.json({ goal, tasks: listTasks(db, u.id, goal.id), milestones: listMilestones(db, u.id, goal.id) });
+  });
+  app.patch('/api/planner/goals/:id', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const b = (req.body ?? {}) as any;
+    if (b.targetDate !== undefined && b.targetDate !== null && !isDateStr(b.targetDate)) return res.status(400).json({ error: 'Target date must be YYYY-MM-DD.' });
+    if (b.status !== undefined && !['active', 'archived'].includes(b.status)) return res.status(400).json({ error: 'Invalid status.' });
+    const goal = updateGoal(db, u.id, Number(req.params.id), {
+      title: b.title !== undefined ? String(b.title) : undefined,
+      description: b.description !== undefined ? String(b.description) : undefined,
+      category: b.category !== undefined ? String(b.category) : undefined,
+      targetDate: b.targetDate, status: b.status,
+    });
+    if (!goal) return res.status(404).json({ error: 'Goal not found.' });
+    return res.json({ goal });
+  });
+  app.delete('/api/planner/goals/:id', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    if (!deleteGoal(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Goal not found.' });
+    return res.json({ ok: true });
+  });
+  app.post('/api/planner/goals/:id/tasks', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const b = (req.body ?? {}) as any;
+    const title = String(b.title ?? '').trim();
+    if (!title) return res.status(400).json({ error: 'Give the task a title.' });
+    if (b.dueDate !== undefined && b.dueDate !== null && !isDateStr(b.dueDate)) return res.status(400).json({ error: 'Due date must be YYYY-MM-DD.' });
+    if (b.priority !== undefined && !isPriority(b.priority)) return res.status(400).json({ error: 'Invalid priority.' });
+    if (b.remindAt !== undefined && b.remindAt !== null && !isDateTimeStr(b.remindAt)) return res.status(400).json({ error: 'Reminder time is invalid.' });
+    const task = createTask(db, u.id, Number(req.params.id), { title, notes: String(b.notes ?? ''), dueDate: b.dueDate ?? null, priority: b.priority, remindAt: b.remindAt ?? null });
+    if (!task) return res.status(404).json({ error: 'Goal not found.' });
+    return res.status(201).json({ task });
+  });
+  app.patch('/api/planner/tasks/:id', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const b = (req.body ?? {}) as any;
+    if (b.dueDate !== undefined && b.dueDate !== null && !isDateStr(b.dueDate)) return res.status(400).json({ error: 'Due date must be YYYY-MM-DD.' });
+    if (b.priority !== undefined && !isPriority(b.priority)) return res.status(400).json({ error: 'Invalid priority.' });
+    if (b.status !== undefined && !isTaskStatus(b.status)) return res.status(400).json({ error: 'Invalid status.' });
+    if (b.remindAt !== undefined && b.remindAt !== null && !isDateTimeStr(b.remindAt)) return res.status(400).json({ error: 'Reminder time is invalid.' });
+    const task = updateTask(db, u.id, Number(req.params.id), {
+      title: b.title !== undefined ? String(b.title) : undefined,
+      notes: b.notes !== undefined ? String(b.notes) : undefined,
+      dueDate: b.dueDate, priority: b.priority, status: b.status, remindAt: b.remindAt,
+    });
+    if (!task) return res.status(404).json({ error: 'Task not found.' });
+    return res.json({ task });
+  });
+  app.delete('/api/planner/tasks/:id', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    if (!deleteTask(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Task not found.' });
+    return res.json({ ok: true });
+  });
+  app.post('/api/planner/goals/:id/milestones', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const b = (req.body ?? {}) as any;
+    const title = String(b.title ?? '').trim();
+    if (!title) return res.status(400).json({ error: 'Give the milestone a title.' });
+    if (b.targetDate !== undefined && b.targetDate !== null && !isDateStr(b.targetDate)) return res.status(400).json({ error: 'Target date must be YYYY-MM-DD.' });
+    const milestone = createMilestone(db, u.id, Number(req.params.id), { title, targetDate: b.targetDate ?? null });
+    if (!milestone) return res.status(404).json({ error: 'Goal not found.' });
+    return res.status(201).json({ milestone });
+  });
+  app.patch('/api/planner/milestones/:id', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const b = (req.body ?? {}) as any;
+    if (b.targetDate !== undefined && b.targetDate !== null && !isDateStr(b.targetDate)) return res.status(400).json({ error: 'Target date must be YYYY-MM-DD.' });
+    const milestone = updateMilestone(db, u.id, Number(req.params.id), {
+      title: b.title !== undefined ? String(b.title) : undefined,
+      targetDate: b.targetDate, done: b.done !== undefined ? Boolean(b.done) : undefined,
+    });
+    if (!milestone) return res.status(404).json({ error: 'Milestone not found.' });
+    return res.json({ milestone });
+  });
+  app.delete('/api/planner/milestones/:id', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    if (!deleteMilestone(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Milestone not found.' });
+    return res.json({ ok: true });
+  });
+  /* AI plan: PROPOSE steps; create tasks only on apply. */
+  app.post('/api/planner/goals/:id/ai-plan', async (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const goal = getGoal(db, u.id, Number(req.params.id));
+    if (!goal) return res.status(404).json({ error: 'Goal not found.' });
+    const apply = Boolean((req.body as any)?.apply);
+    let steps: { title: string; dueDays: number | null; priority: 'low' | 'medium' | 'high' }[] = [];
+    try {
+      const r = await engineComplete(db, {
+        history: [],
+        systemPrompt: 'You are a planning assistant. Break the user goal into 5-8 small, concrete, ordered action steps. Reply with ONLY a JSON object: {"steps":[{"title":"...","dueDays":7,"priority":"high|medium|low"}]}. dueDays is days from today the step should be done by (or null). No prose outside the JSON.',
+        message: `Goal: ${goal.title}\nDetails: ${goal.description || '(none)'}\nCategory: ${goal.category}${goal.targetDate ? `\nTarget date: ${goal.targetDate}` : ''}`,
+      });
+      const raw = (r.text ?? '').replace(/```json|```/g, '').trim();
+      const parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+      steps = (Array.isArray(parsed?.steps) ? parsed.steps : []).slice(0, 10).map((s: any) => ({
+        title: String(s?.title ?? '').slice(0, 300),
+        dueDays: Number.isFinite(Number(s?.dueDays)) ? Math.max(0, Math.min(365, Number(s.dueDays))) : null,
+        priority: isPriority(s?.priority) ? s.priority : 'medium',
+      })).filter((s: any) => s.title);
+      if (!steps.length) throw new Error('empty plan');
+    } catch {
+      return res.status(502).json({ error: 'The action plan could not be generated right now. Please try again.' });
+    }
+    if (!apply) return res.json({ steps, applied: false });
+    const created = [];
+    for (const s of steps) {
+      const due = s.dueDays !== null ? new Date(Date.now() + s.dueDays * 86400_000).toISOString().slice(0, 10) : null;
+      const t = createTask(db, u.id, goal.id, { title: s.title, dueDate: due, priority: s.priority });
+      if (t) created.push(t);
+    }
+    return res.json({ steps, applied: true, tasks: created });
+  });
+  /* AI next-step: advice from the goal's REAL progress. */
+  app.post('/api/planner/goals/:id/ai-next', async (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const goal = getGoal(db, u.id, Number(req.params.id));
+    if (!goal) return res.status(404).json({ error: 'Goal not found.' });
+    const tasks = listTasks(db, u.id, goal.id);
+    const open = tasks.filter((t) => t.status !== 'done');
+    const done = tasks.filter((t) => t.status === 'done');
+    try {
+      const r = await engineComplete(db, {
+        history: [],
+        systemPrompt: 'You are a productivity coach. Given a goal and its real task progress, suggest the SINGLE most useful next step and one short encouraging sentence. Be concrete. Never claim you changed anything. Reply in the language of the goal title.',
+        message: `Goal: ${goal.title} (${goal.progress}% complete, ${done.length}/${tasks.length} tasks done)${goal.targetDate ? `, target ${goal.targetDate}` : ''}.\nDone: ${done.map((t) => t.title).join('; ') || '(nothing yet)'}\nOpen: ${open.map((t) => `${t.title} [${t.priority}${t.dueDate ? `, due ${t.dueDate}` : ''}]`).join('; ') || '(no open tasks)'}`,
+      });
+      return res.json({ suggestion: (r.text ?? '').trim() });
+    } catch {
+      return res.status(502).json({ error: 'The suggestion could not be generated right now. Please try again.' });
+    }
+  });
+  /* Create Things items. */
+  app.get('/api/planner/items', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    return res.json({ items: listItems(db, u.id) });
+  });
+  app.post('/api/planner/items', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const b = (req.body ?? {}) as any;
+    if (!isItemType(b.type)) return res.status(400).json({ error: 'Unknown item type.' });
+    const title = String(b.title ?? '').trim() || 'Untitled';
+    const data = b.data && typeof b.data === 'object' ? b.data : itemTemplate(b.type, title);
+    if (!data.title) data.title = title;
+    const item = createItem(db, u.id, b.type, title, data);
+    return res.status(201).json({ item });
+  });
+  app.post('/api/planner/items/ai-create', async (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const b = (req.body ?? {}) as any;
+    if (!isItemType(b.type)) return res.status(400).json({ error: 'Unknown item type.' });
+    const prompt = String(b.prompt ?? '').trim();
+    if (!prompt) return res.status(400).json({ error: 'Describe what you want to create.' });
+    const shape = JSON.stringify(itemTemplate(b.type, 'TITLE'));
+    try {
+      const r = await engineComplete(db, {
+        history: [],
+        systemPrompt: `You create structured productivity content. Reply with ONLY a JSON object in EXACTLY this shape (replace the values with real content for the user's request, keep the same keys): ${shape}. No prose outside the JSON.`,
+        message: prompt.slice(0, 2000),
+      });
+      const raw = (r.text ?? '').replace(/```json|```/g, '').trim();
+      const parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+      if (!parsed || typeof parsed !== 'object') throw new Error('bad content');
+      const base = itemTemplate(b.type, String(parsed.title ?? prompt.slice(0, 60)));
+      const data = { ...base, ...parsed, title: String(parsed.title ?? base.title).slice(0, 200) };
+      const item = createItem(db, u.id, b.type, data.title, data);
+      return res.status(201).json({ item });
+    } catch {
+      return res.status(502).json({ error: 'The content could not be generated right now. Please try again.' });
+    }
+  });
+  app.get('/api/planner/items/:id', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const item = getItem(db, u.id, Number(req.params.id));
+    if (!item) return res.status(404).json({ error: 'Item not found.' });
+    return res.json({ item });
+  });
+  app.patch('/api/planner/items/:id', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const b = (req.body ?? {}) as any;
+    const item = updateItem(db, u.id, Number(req.params.id), {
+      title: b.title !== undefined ? String(b.title) : undefined,
+      data: b.data && typeof b.data === 'object' ? b.data : undefined,
+    });
+    if (!item) return res.status(404).json({ error: 'Item not found.' });
+    return res.json({ item });
+  });
+  app.delete('/api/planner/items/:id', (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    if (!deleteItem(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Item not found.' });
+    return res.json({ ok: true });
+  });
+  app.post('/api/planner/items/:id/export', async (req, res) => {
+    const u = plannerUser(req, res); if (!u) return;
+    const item = getItem(db, u.id, Number(req.params.id));
+    if (!item) return res.status(404).json({ error: 'Item not found.' });
+    const format = String((req.body as any)?.format ?? '').toLowerCase();
+    const allowed = EXPORT_FORMATS[item.type] ?? [];
+    if (!allowed.includes(format)) return res.status(400).json({ error: `This item can be exported as: ${allowed.join(', ')}.` });
+    try {
+      const out = await exportItem(item, format, resolve(config.uploadsDir));
+      const storageName = `${randomUUID()}.${out.ext}`;
+      writeFileSync(fileDiskPath(storageName), out.data);
+      const safeName = (item.title.replace(/[^\p{L}\p{N} -]+/gu, '').trim().slice(0, 60) || 'onno-item') + '.' + out.ext;
+      const f = createFile(db, { userId: u.id, kind: 'generated', originalName: safeName, mime: out.mime, size: out.data.length, storageName });
+      return res.status(201).json({ file: publicFile(f) });
+    } catch {
+      return res.status(500).json({ error: 'The export file could not be built.' });
     }
   });
 

@@ -1055,6 +1055,408 @@ function showCustomers() {
   });
 }
 
+/* ---------- Goal Planner + Create Things (2026-12-03) ----------
+ * The user's own goals/tasks/milestones (Planner) and
+ * productivity items (Create Things), backed by /api/planner.
+ * AI only proposes — applying a plan is the user's tap. */
+const PL_INP = 'width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border);margin-top:8px';
+const PL_BAR = (pct) => `<div style="height:8px;border-radius:6px;background:var(--surface2);overflow:hidden;margin-top:6px"><div style="height:100%;width:${pct}%;background:var(--accent,#4f8cff)"></div></div>`;
+
+function plannerView() {
+  state.view = 'planner';
+  navRegister('planner', () => plannerView());
+  $app.innerHTML = `
+    <button class="link-btn" id="plBack">← ${t('back')}</button>
+    <div class="section-title"><h2>🎯 ${t('plTitle')}</h2></div>
+    <div id="plDash"><p class="sub" style="text-align:left">…</p></div>
+    <div class="section-title"><h2>${t('plNewGoal')}</h2></div>
+    <input id="plGoalTitle" type="text" placeholder="${t('plGoalTitlePh')}" style="${PL_INP}">
+    <input id="plGoalDate" type="date" style="${PL_INP}">
+    <button class="btn" id="plGoalAdd" style="width:100%;margin-top:10px">${t('plAddGoal')}</button>
+    <p class="form-msg" id="plMsg"></p>
+    <div class="section-title"><h2>${t('plMyGoals')}</h2></div>
+    <div id="plGoals"></div>
+    <div class="section-title"><h2>${t('plUpcoming')}</h2></div>
+    <div id="plUpcoming"></div>
+    <div class="section-title"><h2>${t('plCalendar')}</h2></div>
+    <div style="display:flex;gap:8px">
+      <input id="plCalMonth" type="month" style="flex:1;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+      <button class="btn" id="plCalBtn" style="width:auto;padding:0 16px">${t('plView')}</button>
+    </div>
+    <div id="plCalBody" style="margin-top:8px"></div>`;
+  document.getElementById('plBack').onclick = () => { if (!navBack()) showView('home'); };
+  const paint = async () => {
+    const r = await apiGet('/api/planner/dashboard');
+    if (!r.ok || state.view !== 'planner') return;
+    const d = r.data.dashboard;
+    const dash = document.getElementById('plDash');
+    if (dash) dash.innerHTML = `<div class="list">
+      <div class="item"><span class="k">${t('plAvgProgress')}</span><span class="v">${d.goals.avgProgress}%</span></div>
+      <div class="item"><span class="k">${t('plDoneToday')} / ${t('plDoneWeek')} / ${t('plDoneMonth')}</span><span class="v">${d.tasks.doneDay} / ${d.tasks.doneWeek} / ${d.tasks.doneMonth}</span></div>
+      <div class="item"><span class="k">${t('plOverdue')}</span><span class="v">${d.tasks.overdue}</span></div>
+    </div>`;
+    const gl = document.getElementById('plGoals');
+    if (gl) gl.innerHTML = r.data.goals.length ? `<div class="list">${r.data.goals.map((g) => `
+      <div class="item" data-pl-goal="${g.id}" style="cursor:pointer"><span class="k" style="flex:1"><b>${esc(g.title)}</b>
+      ${PL_BAR(g.progress)}<br><small style="color:var(--muted)">${g.progress}% · ${g.taskDone}/${g.taskTotal} ${t('plTasks')}${g.targetDate ? ' · 🎯 ' + esc(g.targetDate) : ''}</small></span></div>`).join('')}</div>`
+      : `<p class="sub" style="text-align:left">${t('plNoGoals')}</p>`;
+    gl.querySelectorAll('[data-pl-goal]').forEach((el) => el.addEventListener('click', () => goalView(Number(el.getAttribute('data-pl-goal')))));
+    const up = document.getElementById('plUpcoming');
+    if (up) up.innerHTML = d.upcoming.length ? `<div class="list">${d.upcoming.map((x) => `<div class="item"><span class="k">📅 ${esc(x.dueDate)} — ${esc(x.title)}<br><small style="color:var(--muted)">${esc(x.goalTitle)}</small></span></div>`).join('')}</div>`
+      : `<p class="sub" style="text-align:left">${t('plNoUpcoming')}</p>`;
+  };
+  document.getElementById('plGoalAdd').onclick = async () => {
+    const title = document.getElementById('plGoalTitle').value.trim();
+    const targetDate = document.getElementById('plGoalDate').value || null;
+    const msg = document.getElementById('plMsg');
+    if (!title) { formMsg(msg, t('plGoalTitlePh')); return; }
+    const r = await apiSend('/api/planner/goals', 'POST', { title, targetDate });
+    if (!r.ok) { formMsg(msg, et(r.data.error) || t('storeLoadFailed')); return; }
+    goalView(r.data.goal.id);
+  };
+  document.getElementById('plCalBtn').onclick = async () => {
+    const month = document.getElementById('plCalMonth').value;
+    const body = document.getElementById('plCalBody');
+    if (!month || !body) return;
+    const r = await apiGet(`/api/planner/calendar?month=${encodeURIComponent(month)}`);
+    if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+    const rows = [
+      ...r.data.tasks.map((x) => ({ date: x.dueDate, label: `📝 ${x.title}`, sub: x.goalTitle })),
+      ...r.data.milestones.map((x) => ({ date: x.targetDate, label: `🏁 ${x.title}`, sub: x.goalTitle })),
+    ].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    body.innerHTML = rows.length ? `<div class="list">${rows.map((x) => `<div class="item"><span class="k">${esc(x.date)} — ${esc(x.label)}<br><small style="color:var(--muted)">${esc(x.sub)}</small></span></div>`).join('')}</div>`
+      : `<p class="sub" style="text-align:left">${t('plCalEmpty')}</p>`;
+  };
+  paint();
+}
+
+function goalView(goalId) {
+  state.view = 'goal';
+  navRegister('goal:' + goalId, () => goalView(goalId));
+  $app.innerHTML = `
+    <button class="link-btn" id="gBack">← ${t('back')}</button>
+    <div id="gBody"><p class="sub" style="text-align:left">…</p></div>`;
+  document.getElementById('gBack').onclick = () => { if (!navBack()) plannerView(); };
+  const paint = async () => {
+    const r = await apiGet(`/api/planner/goals/${goalId}`);
+    const body = document.getElementById('gBody');
+    if (!r.ok || !body || state.view !== 'goal') return;
+    const g = r.data.goal;
+    const STATUS_ICON = { todo: '⬜', doing: '🔵', done: '✅' };
+    const NEXT_STATUS = { todo: 'doing', doing: 'done', done: 'todo' };
+    body.innerHTML = `
+      <div class="section-title"><h2>🎯 ${esc(g.title)}</h2></div>
+      ${g.description ? `<p class="sub" style="text-align:left">${esc(g.description)}</p>` : ''}
+      ${PL_BAR(g.progress)}
+      <p class="sub" style="text-align:left">${g.progress}% · ${g.taskDone}/${g.taskTotal} ${t('plTasks')}${g.targetDate ? ' · 🎯 ' + esc(g.targetDate) : ''}</p>
+      <div class="section-title"><h2>🏁 ${t('plMilestones')}</h2></div>
+      <div class="list">${r.data.milestones.map((m) => `<div class="item"><span class="k" style="cursor:pointer" data-g-ms="${m.id}" data-g-msdone="${m.done ? 1 : 0}">${m.done ? '✅' : '⬜'} ${esc(m.title)}${m.targetDate ? `<br><small style="color:var(--muted)">${esc(m.targetDate)}</small>` : ''}</span><span class="v"><button class="link-btn" data-g-msdel="${m.id}" style="color:#ff8fa3">✕</button></span></div>`).join('') || `<p class="sub" style="text-align:left">${t('plNoMilestones')}</p>`}</div>
+      <div style="display:flex;gap:8px">
+        <input id="gMsTitle" type="text" placeholder="${t('plMsTitlePh')}" style="flex:1;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <input id="gMsDate" type="date" style="padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <button class="btn" id="gMsAdd" style="width:auto;padding:0 16px">＋</button>
+      </div>
+      <div class="section-title"><h2>📝 ${t('plTasks')}</h2></div>
+      <div class="list">${r.data.tasks.map((x) => `<div class="item"><span class="k" style="cursor:pointer;flex:1" data-g-task="${x.id}" data-g-next="${NEXT_STATUS[x.status]}">${STATUS_ICON[x.status]} ${esc(x.title)}<br><small style="color:var(--muted)">${x.priority === 'high' ? '🔴' : x.priority === 'low' ? '⚪' : '🟡'} ${esc(x.priority)}${x.dueDate ? ' · 📅 ' + esc(x.dueDate) : ''}${x.remindAt ? ' · ⏰' : ''}</small></span><span class="v"><button class="link-btn" data-g-taskdel="${x.id}" style="color:#ff8fa3">✕</button></span></div>`).join('') || `<p class="sub" style="text-align:left">${t('plNoTasks')}</p>`}</div>
+      <input id="gTaskTitle" type="text" placeholder="${t('plTaskTitlePh')}" style="${PL_INP}">
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <input id="gTaskDue" type="date" style="flex:1;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <select id="gTaskPri" style="padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+          <option value="low">${t('plPriLow')}</option><option value="medium" selected>${t('plPriMed')}</option><option value="high">${t('plPriHigh')}</option>
+        </select>
+      </div>
+      <input id="gTaskRemind" type="datetime-local" style="${PL_INP}">
+      <button class="btn" id="gTaskAdd" style="width:100%;margin-top:10px">${t('plAddTask')}</button>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="btn" id="gAiPlan" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">✨ ${t('plAiPlan')}</button>
+        <button class="btn" id="gAiNext" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">➡️ ${t('plAiNext')}</button>
+      </div>
+      <div id="gAiBox" style="margin-top:10px"></div>
+      <p class="form-msg" id="gMsg"></p>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn" id="gArchive" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('plArchive')}</button>
+        <button class="btn" id="gDelete" style="flex:1;background:var(--surface2);color:#ff8fa3;box-shadow:none;border:1px solid var(--border)">${t('plDelete')}</button>
+      </div>`;
+    body.querySelectorAll('[data-g-task]').forEach((el) => el.addEventListener('click', async () => {
+      await apiSend(`/api/planner/tasks/${el.getAttribute('data-g-task')}`, 'PATCH', { status: el.getAttribute('data-g-next') });
+      paint();
+    }));
+    body.querySelectorAll('[data-g-taskdel]').forEach((el) => el.addEventListener('click', async () => {
+      await apiSend(`/api/planner/tasks/${el.getAttribute('data-g-taskdel')}`, 'DELETE');
+      paint();
+    }));
+    body.querySelectorAll('[data-g-ms]').forEach((el) => el.addEventListener('click', async () => {
+      await apiSend(`/api/planner/milestones/${el.getAttribute('data-g-ms')}`, 'PATCH', { done: el.getAttribute('data-g-msdone') !== '1' });
+      paint();
+    }));
+    body.querySelectorAll('[data-g-msdel]').forEach((el) => el.addEventListener('click', async () => {
+      await apiSend(`/api/planner/milestones/${el.getAttribute('data-g-msdel')}`, 'DELETE');
+      paint();
+    }));
+    document.getElementById('gMsAdd').onclick = async () => {
+      const title = document.getElementById('gMsTitle').value.trim();
+      if (!title) return;
+      await apiSend(`/api/planner/goals/${goalId}/milestones`, 'POST', { title, targetDate: document.getElementById('gMsDate').value || null });
+      paint();
+    };
+    document.getElementById('gTaskAdd').onclick = async () => {
+      const title = document.getElementById('gTaskTitle').value.trim();
+      const msg = document.getElementById('gMsg');
+      if (!title) { formMsg(msg, t('plTaskTitlePh')); return; }
+      const remindRaw = document.getElementById('gTaskRemind').value;
+      const r = await apiSend(`/api/planner/goals/${goalId}/tasks`, 'POST', {
+        title,
+        dueDate: document.getElementById('gTaskDue').value || null,
+        priority: document.getElementById('gTaskPri').value,
+        remindAt: remindRaw ? new Date(remindRaw).toISOString() : null,
+      });
+      if (!r.ok) { formMsg(msg, et(r.data.error) || t('storeLoadFailed')); return; }
+      paint();
+    };
+    document.getElementById('gAiPlan').onclick = async () => {
+      const box = document.getElementById('gAiBox');
+      box.innerHTML = `<p class="sub" style="text-align:left">✨ …</p>`;
+      const r = await apiSend(`/api/planner/goals/${goalId}/ai-plan`, 'POST', {});
+      if (!r.ok) { box.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+      box.innerHTML = `<div class="list">${r.data.steps.map((s) => `<div class="item"><span class="k">• ${esc(s.title)}<br><small style="color:var(--muted)">${esc(s.priority)}${s.dueDays !== null ? ' · ' + s.dueDays + 'd' : ''}</small></span></div>`).join('')}</div>
+        <button class="btn" id="gAiApply" style="width:100%;margin-top:8px">${t('plAiApply')}</button>`;
+      document.getElementById('gAiApply').onclick = async () => {
+        const rr = await apiSend(`/api/planner/goals/${goalId}/ai-plan`, 'POST', { apply: true });
+        if (rr.ok) paint();
+      };
+    };
+    document.getElementById('gAiNext').onclick = async () => {
+      const box = document.getElementById('gAiBox');
+      box.innerHTML = `<p class="sub" style="text-align:left">➡️ …</p>`;
+      const r = await apiSend(`/api/planner/goals/${goalId}/ai-next`, 'POST', {});
+      box.innerHTML = `<p class="sub" style="text-align:left">${esc(r.ok ? r.data.suggestion : (et(r.data.error) || t('storeLoadFailed')))}</p>`;
+    };
+    document.getElementById('gArchive').onclick = async () => {
+      await apiSend(`/api/planner/goals/${goalId}`, 'PATCH', { status: 'archived' });
+      plannerView();
+    };
+    document.getElementById('gDelete').onclick = () => {
+      openConfirm({ title: t('plDelete'), text: g.title, okLabel: t('plDelete'), onOk: async () => {
+        await apiSend(`/api/planner/goals/${goalId}`, 'DELETE');
+        plannerView();
+      } });
+    };
+  };
+  paint();
+}
+
+const CREATE_TYPES = [
+  { id: 'presentation', icon: '📊', key: 'ctPresentation' },
+  { id: 'document', icon: '📄', key: 'ctDocument' },
+  { id: 'project', icon: '🗂️', key: 'ctProject' },
+  { id: 'task_tracker', icon: '✅', key: 'ctTaskTracker' },
+  { id: 'budget', icon: '💰', key: 'ctBudget' },
+  { id: 'goal_tracker', icon: '🎯', key: 'ctGoalTracker' },
+  { id: 'business_dashboard', icon: '📈', key: 'ctDashboard' },
+  { id: 'learning_plan', icon: '📚', key: 'ctLearning' },
+  { id: 'custom', icon: '✨', key: 'ctCustom' },
+];
+const CREATE_EXPORTS = { presentation: ['pptx', 'pdf'], document: ['docx', 'pdf'], custom: ['docx', 'pdf'], project: ['xlsx', 'docx', 'pdf'], task_tracker: ['xlsx', 'docx', 'pdf'], goal_tracker: ['xlsx', 'docx', 'pdf'], budget: ['xlsx', 'docx', 'pdf'], business_dashboard: ['pdf', 'docx'], learning_plan: ['xlsx', 'docx', 'pdf'] };
+
+function createView() {
+  state.view = 'create';
+  navRegister('create', () => createView());
+  $app.innerHTML = `
+    <button class="link-btn" id="ctBack">← ${t('back')}</button>
+    <div class="section-title"><h2>🧰 ${t('ctTitle')}</h2></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      ${CREATE_TYPES.map((x) => `<button class="btn" data-ct-type="${x.id}" style="background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${x.icon} ${t(x.key)}</button>`).join('')}
+    </div>
+    <div id="ctForm"></div>
+    <div class="section-title"><h2>${t('ctMyItems')}</h2></div>
+    <div id="ctItems"></div>`;
+  document.getElementById('ctBack').onclick = () => { if (!navBack()) showView('home'); };
+  const paintItems = async () => {
+    const r = await apiGet('/api/planner/items');
+    const box = document.getElementById('ctItems');
+    if (!r.ok || !box) return;
+    box.innerHTML = r.data.items.length ? `<div class="list">${r.data.items.map((it) => {
+      const ty = CREATE_TYPES.find((x) => x.id === it.type);
+      return `<div class="item" data-ct-item="${it.id}" style="cursor:pointer"><span class="k">${ty ? ty.icon : '📄'} <b>${esc(it.title)}</b><br><small style="color:var(--muted)">${esc(String(it.updatedAt).slice(0, 10))}</small></span></div>`;
+    }).join('')}</div>` : `<p class="sub" style="text-align:left">${t('ctNoItems')}</p>`;
+    box.querySelectorAll('[data-ct-item]').forEach((el) => el.addEventListener('click', () => itemView(Number(el.getAttribute('data-ct-item')))));
+  };
+  $app.querySelectorAll('[data-ct-type]').forEach((b) => b.addEventListener('click', () => {
+    const type = b.getAttribute('data-ct-type');
+    const ty = CREATE_TYPES.find((x) => x.id === type);
+    const form = document.getElementById('ctForm');
+    form.innerHTML = `
+      <div class="section-title"><h2>${ty.icon} ${t(ty.key)}</h2></div>
+      <input id="ctTitle" type="text" placeholder="${t('ctTitlePh')}" style="${PL_INP}">
+      <textarea id="ctPrompt" rows="3" placeholder="${t('ctPromptPh')}" style="${PL_INP}"></textarea>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn" id="ctAiCreate" style="flex:1">✨ ${t('ctAiCreate')}</button>
+        <button class="btn" id="ctBlank" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('ctBlank')}</button>
+      </div>
+      <p class="form-msg" id="ctMsg"></p>`;
+    document.getElementById('ctBlank').onclick = async () => {
+      const title = document.getElementById('ctTitle').value.trim() || t(ty.key);
+      const r = await apiSend('/api/planner/items', 'POST', { type, title });
+      if (r.ok) itemView(r.data.item.id);
+    };
+    document.getElementById('ctAiCreate').onclick = async () => {
+      const prompt = document.getElementById('ctPrompt').value.trim();
+      const msg = document.getElementById('ctMsg');
+      if (!prompt) { formMsg(msg, t('ctPromptPh')); return; }
+      formMsg(msg, '✨ …');
+      const r = await apiSend('/api/planner/items/ai-create', 'POST', { type, prompt });
+      if (!r.ok) { formMsg(msg, et(r.data.error) || t('storeLoadFailed')); return; }
+      itemView(r.data.item.id);
+    };
+  }));
+  paintItems();
+}
+
+/* Item editor: type-shaped fields, saved as one data object.
+ * Rows/sections/slides are edited as simple inputs — what you
+ * see is exactly what the exports are built from. */
+function itemView(itemId) {
+  state.view = 'item';
+  navRegister('item:' + itemId, () => itemView(itemId));
+  $app.innerHTML = `
+    <button class="link-btn" id="itBack">← ${t('back')}</button>
+    <div id="itBody"><p class="sub" style="text-align:left">…</p></div>`;
+  document.getElementById('itBack').onclick = () => { if (!navBack()) createView(); };
+  const paint = async () => {
+    const r = await apiGet(`/api/planner/items/${itemId}`);
+    const body = document.getElementById('itBody');
+    if (!r.ok || !body || state.view !== 'item') return;
+    const item = r.data.item;
+    const d = item.data || {};
+    const TA = 'width:100%;padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border);margin-top:6px';
+    let editor = '';
+    if (item.type === 'presentation') {
+      editor = `<label class="sub">${t('ctSubtitle')}</label><input id="itSubtitle" type="text" value="${esc(d.subtitle || '')}" style="${PL_INP}">
+      ${(d.slides || []).map((s, i) => `<div class="section-title"><h2>${t('ctSlide')} ${i + 1}</h2></div>
+        <input type="text" data-it-slide-title="${i}" value="${esc(s.title || '')}" style="${PL_INP}">
+        <textarea rows="4" data-it-slide-bullets="${i}" style="${TA}">${esc((s.bullets || []).join('\n'))}</textarea>`).join('')}
+      <button class="btn" id="itAddSlide" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px">＋ ${t('ctSlide')}</button>`;
+    } else if (item.type === 'document' || item.type === 'custom') {
+      editor = (d.sections || []).map((s, i) => `<div class="section-title"><h2>${t('ctSection')} ${i + 1}</h2></div>
+        <input type="text" data-it-sec-h="${i}" value="${esc(s.heading || '')}" style="${PL_INP}">
+        <textarea rows="5" data-it-sec-b="${i}" style="${TA}">${esc(s.body || '')}</textarea>`).join('') +
+      `<button class="btn" id="itAddSec" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px">＋ ${t('ctSection')}</button>`;
+    } else if (item.type === 'task_tracker' || item.type === 'goal_tracker') {
+      editor = (d.rows || []).map((row, i) => `<div style="display:flex;gap:6px;margin-top:6px">
+        <input type="text" data-it-row-task="${i}" value="${esc(row.task || '')}" placeholder="${t('plTaskTitlePh')}" style="flex:2;padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <input type="text" data-it-row-status="${i}" value="${esc(row.status || 'todo')}" style="flex:1;padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <input type="date" data-it-row-due="${i}" value="${esc(row.due || '')}" style="flex:1;padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+      </div>`).join('') + `<button class="btn" id="itAddRow" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px">＋ ${t('ctRow')}</button>`;
+    } else if (item.type === 'budget') {
+      editor = `<label class="sub">${t('ctCurrency')}</label><input id="itCurrency" type="text" value="${esc(d.currency || 'BDT')}" style="${PL_INP}">` +
+      (d.rows || []).map((row, i) => `<div style="display:flex;gap:6px;margin-top:6px">
+        <input type="text" data-it-b-item="${i}" value="${esc(row.item || '')}" style="flex:2;padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <input type="text" data-it-b-cat="${i}" value="${esc(row.category || '')}" style="flex:1;padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <input type="number" step="any" data-it-b-amt="${i}" value="${Number(row.amount) || 0}" style="flex:1;padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+      </div>`).join('') + `<button class="btn" id="itAddRow" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px">＋ ${t('ctRow')}</button>`;
+    } else if (item.type === 'business_dashboard') {
+      editor = (d.metrics || []).map((m, i) => `<div style="display:flex;gap:6px;margin-top:6px">
+        <input type="text" data-it-m-label="${i}" value="${esc(m.label || '')}" style="flex:1;padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <input type="text" data-it-m-value="${i}" value="${esc(m.value || '')}" style="flex:1;padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+      </div>`).join('') + `<button class="btn" id="itAddRow" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px">＋ ${t('ctMetric')}</button>
+      <textarea id="itNotes" rows="4" placeholder="${t('ctNotes')}" style="${TA}">${esc(d.notes || '')}</textarea>`;
+    } else if (item.type === 'project') {
+      editor = (d.phases || []).map((ph, i) => `<div class="section-title"><h2>${t('ctPhase')} ${i + 1}</h2></div>
+        <input type="text" data-it-ph-name="${i}" value="${esc(ph.name || '')}" style="${PL_INP}">
+        <textarea rows="4" data-it-ph-tasks="${i}" placeholder="${t('ctPhaseTasksPh')}" style="${TA}">${esc((ph.tasks || []).map((x) => `${x.title || ''}${x.due ? ' | ' + x.due : ''}`).join('\n'))}</textarea>`).join('') +
+      `<button class="btn" id="itAddPhase" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px">＋ ${t('ctPhase')}</button>`;
+    } else if (item.type === 'learning_plan') {
+      editor = (d.weeks || []).map((w, i) => `<div class="section-title"><h2>${t('ctWeek')} ${i + 1}</h2></div>
+        <input type="text" data-it-wk-topic="${i}" value="${esc(w.topic || '')}" style="${PL_INP}">
+        <textarea rows="3" data-it-wk-tasks="${i}" style="${TA}">${esc((w.tasks || []).join('\n'))}</textarea>`).join('') +
+      `<button class="btn" id="itAddWeek" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px">＋ ${t('ctWeek')}</button>`;
+    }
+    body.innerHTML = `
+      <div class="section-title"><h2>${esc(item.title)}</h2></div>
+      <input id="itTitle" type="text" value="${esc(item.title)}" style="${PL_INP}">
+      ${editor}
+      <button class="btn" id="itSave" style="width:100%;margin-top:12px">${t('ctSave')}</button>
+      <div class="section-title"><h2>${t('ctExport')}</h2></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${(CREATE_EXPORTS[item.type] || []).map((f) => `<button class="btn" data-it-export="${f}" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${f.toUpperCase()}</button>`).join('')}
+      </div>
+      <p class="form-msg" id="itMsg"></p>
+      <button class="btn" id="itDelete" style="width:100%;background:var(--surface2);color:#ff8fa3;box-shadow:none;border:1px solid var(--border);margin-top:8px">${t('plDelete')}</button>`;
+    const collect = () => {
+      const data = { ...d, title: document.getElementById('itTitle').value.trim() || item.title };
+      const q = (sel) => body.querySelectorAll(sel);
+      if (item.type === 'presentation') {
+        data.subtitle = document.getElementById('itSubtitle').value;
+        data.slides = [...q('[data-it-slide-title]')].map((el, i) => ({
+          title: el.value,
+          bullets: body.querySelector(`[data-it-slide-bullets="${i}"]`).value.split('\n').map((x) => x.trim()).filter(Boolean),
+        }));
+      } else if (item.type === 'document' || item.type === 'custom') {
+        data.sections = [...q('[data-it-sec-h]')].map((el, i) => ({ heading: el.value, body: body.querySelector(`[data-it-sec-b="${i}"]`).value }));
+      } else if (item.type === 'task_tracker' || item.type === 'goal_tracker') {
+        data.rows = [...q('[data-it-row-task]')].map((el, i) => ({ task: el.value, status: body.querySelector(`[data-it-row-status="${i}"]`).value || 'todo', due: body.querySelector(`[data-it-row-due="${i}"]`).value }));
+      } else if (item.type === 'budget') {
+        data.currency = document.getElementById('itCurrency').value || 'BDT';
+        data.rows = [...q('[data-it-b-item]')].map((el, i) => ({ item: el.value, category: body.querySelector(`[data-it-b-cat="${i}"]`).value, amount: Number(body.querySelector(`[data-it-b-amt="${i}"]`).value) || 0 }));
+      } else if (item.type === 'business_dashboard') {
+        data.metrics = [...q('[data-it-m-label]')].map((el, i) => ({ label: el.value, value: body.querySelector(`[data-it-m-value="${i}"]`).value }));
+        data.notes = document.getElementById('itNotes').value;
+      } else if (item.type === 'project') {
+        data.phases = [...q('[data-it-ph-name]')].map((el, i) => ({
+          name: el.value,
+          tasks: body.querySelector(`[data-it-ph-tasks="${i}"]`).value.split('\n').map((x) => x.trim()).filter(Boolean).map((line) => {
+            const [tt, due] = line.split('|').map((x) => x.trim());
+            return { title: tt || '', due: due || '' };
+          }),
+        }));
+      } else if (item.type === 'learning_plan') {
+        data.weeks = [...q('[data-it-wk-topic]')].map((el, i) => ({
+          week: i + 1, topic: el.value,
+          tasks: body.querySelector(`[data-it-wk-tasks="${i}"]`).value.split('\n').map((x) => x.trim()).filter(Boolean),
+        }));
+      }
+      return data;
+    };
+    const addRow = (fn) => { const b = document.getElementById('itAddRow') || document.getElementById('itAddSlide') || document.getElementById('itAddSec') || document.getElementById('itAddPhase') || document.getElementById('itAddWeek'); if (b) b.onclick = fn; };
+    addRow(async () => {
+      const data = collect();
+      if (item.type === 'presentation') data.slides.push({ title: '', bullets: [] });
+      else if (item.type === 'document' || item.type === 'custom') data.sections.push({ heading: '', body: '' });
+      else if (item.type === 'task_tracker' || item.type === 'goal_tracker') data.rows.push({ task: '', status: 'todo', due: '' });
+      else if (item.type === 'budget') data.rows.push({ item: '', category: '', amount: 0 });
+      else if (item.type === 'business_dashboard') data.metrics.push({ label: '', value: '' });
+      else if (item.type === 'project') data.phases.push({ name: '', tasks: [] });
+      else if (item.type === 'learning_plan') data.weeks.push({ week: data.weeks.length + 1, topic: '', tasks: [] });
+      await apiSend(`/api/planner/items/${itemId}`, 'PATCH', { data });
+      paint();
+    });
+    document.getElementById('itSave').onclick = async () => {
+      const data = collect();
+      const r = await apiSend(`/api/planner/items/${itemId}`, 'PATCH', { title: data.title, data });
+      const msg = document.getElementById('itMsg');
+      if (msg) formMsg(msg, r.ok ? '✅' : (et(r.data.error) || t('storeLoadFailed')), r.ok);
+      if (r.ok) paint();
+    };
+    body.querySelectorAll('[data-it-export]').forEach((b) => b.addEventListener('click', async () => {
+      const format = b.getAttribute('data-it-export');
+      const msg = document.getElementById('itMsg');
+      // Save first so the export reflects what's on screen.
+      await apiSend(`/api/planner/items/${itemId}`, 'PATCH', { title: collect().title, data: collect() });
+      const r = await apiSend(`/api/planner/items/${itemId}/export`, 'POST', { format });
+      if (!r.ok) { if (msg) formMsg(msg, et(r.data.error) || t('storeLoadFailed')); return; }
+      if (msg) formMsg(msg, '✅ ' + r.data.file.name, true);
+      downloadUserFile(r.data.file.id, r.data.file.name);
+    }));
+    document.getElementById('itDelete').onclick = () => {
+      openConfirm({ title: t('plDelete'), text: item.title, okLabel: t('plDelete'), onOk: async () => {
+        await apiSend(`/api/planner/items/${itemId}`, 'DELETE');
+        createView();
+      } });
+    };
+  };
+  paint();
+}
+
 /* Steadfast Courier (Product Delivery #4): merchant balance,
  * consignment status lookup, and booking a parcel — creation
  * sits behind the confirm dialog because it books a real
@@ -5979,6 +6381,8 @@ function openToolSheet(id) {
     else if (tool.view === 'code') codeView();
     else if (tool.view === 'kb') kbView();
     else if (tool.view === 'research') researchView();
+    else if (tool.view === 'planner') plannerView();
+    else if (tool.view === 'create') createView();
   };
   if (tool.engine === 'ai' && tool.status === 'active') {
     let toolFile = null;

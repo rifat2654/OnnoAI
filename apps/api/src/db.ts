@@ -1169,6 +1169,62 @@ export function migrate(db: Db): void {
     done_at TEXT, notified_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  -- Goal Planning & Productivity (2026-12-03 program): the
+  -- user's own goals, broken into tasks + milestones, and the
+  -- Create Things productivity items. Strictly per-user.
+  -- Task reminders are rows in the reminders table above
+  -- (Flow's machinery fires them) — reminder_id links back.
+  CREATE TABLE IF NOT EXISTS planner_goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'general',
+    target_date TEXT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_planner_goals_user ON planner_goals(user_id, status, id);
+  CREATE TABLE IF NOT EXISTS planner_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id INTEGER NOT NULL REFERENCES planner_goals(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    due_date TEXT,
+    priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high')),
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'doing', 'done')),
+    completed_at TEXT,
+    remind_at TEXT,
+    reminder_id INTEGER,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_planner_tasks_goal ON planner_tasks(goal_id, position, id);
+  CREATE INDEX IF NOT EXISTS idx_planner_tasks_user ON planner_tasks(user_id, status);
+  CREATE TABLE IF NOT EXISTS planner_milestones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id INTEGER NOT NULL REFERENCES planner_goals(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    target_date TEXT,
+    done INTEGER NOT NULL DEFAULT 0,
+    done_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_planner_ms_goal ON planner_milestones(goal_id, id);
+  CREATE TABLE IF NOT EXISTS planner_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    type TEXT NOT NULL CHECK (type IN ('presentation', 'document', 'project', 'task_tracker', 'budget', 'goal_tracker', 'business_dashboard', 'learning_plan', 'custom')),
+    title TEXT NOT NULL,
+    data_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_planner_items_user ON planner_items(user_id, id DESC);
   CREATE TABLE IF NOT EXISTS reviews (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
