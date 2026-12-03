@@ -85,7 +85,9 @@ describe('Stage 9B: real inference with the VENDORED runtime + models', () => {
     const win: any = {};
     new Function('window', read('tools.js'))(win);
     const tools: any[] = win.ONNO_TOOLS;
-    expect(tools.find((x) => x.id === 'bg-remove')).toMatchObject({ status: 'active', engine: 'onnx', op: 'bgrm' });
+    // bg-remove graduated to a dedicated studio view (2026-12-03
+    // upgrade) — same on-device U-2-Net pipeline underneath.
+    expect(tools.find((x) => x.id === 'bg-remove')).toMatchObject({ status: 'active', engine: 'view', view: 'bgremove' });
     expect(tools.find((x) => x.id === 'img-upscale')).toMatchObject({ status: 'active', engine: 'onnx', op: 'upscale' });
     const appJs = read('app.js');
     expect(appJs).toContain('runOnnxTool');

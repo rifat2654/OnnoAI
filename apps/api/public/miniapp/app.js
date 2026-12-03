@@ -5415,6 +5415,280 @@ async function ortSession(name) {
   return __ortSessions[name];
 }
 
+/* ---------- Background Remover Studio (2026-12-03 upgrade) ----------
+ * A full remove.bg-style studio around the SAME on-device
+ * U-2-Net pipeline (ortSession + ONNO_ONNX, WebGPU→WASM
+ * fallback). Everything is local: the photo never leaves the
+ * device. The stage timeline is driven by REAL events
+ * (session load, tensor prep, inference, composite) — no
+ * invented percentages. Export is capped at 4096 px on the
+ * long edge so huge photos cannot crash the browser; the
+ * subject is composited at that size from the original. */
+const BG_PRESETS = {
+  sunset: { css: 'linear-gradient(160deg,#f59e0b,#ef4444 55%,#7c3aed)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, w * 0.3, h); g.addColorStop(0, '#f59e0b'); g.addColorStop(0.55, '#ef4444'); g.addColorStop(1, '#7c3aed'); c.fillStyle = g; c.fillRect(0, 0, w, h); } },
+  ocean: { css: 'linear-gradient(160deg,#67e8f9,#0ea5e9 55%,#1e3a8a)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, w * 0.3, h); g.addColorStop(0, '#67e8f9'); g.addColorStop(0.55, '#0ea5e9'); g.addColorStop(1, '#1e3a8a'); c.fillStyle = g; c.fillRect(0, 0, w, h); } },
+  forest: { css: 'linear-gradient(160deg,#bbf7d0,#22c55e 55%,#14532d)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, w * 0.3, h); g.addColorStop(0, '#bbf7d0'); g.addColorStop(0.55, '#22c55e'); g.addColorStop(1, '#14532d'); c.fillStyle = g; c.fillRect(0, 0, w, h); } },
+  studio: { css: 'radial-gradient(circle at 50% 35%,#f8fafc,#94a3b8 75%,#475569)', draw: (c, w, h) => { const g = c.createRadialGradient(w / 2, h * 0.35, 10, w / 2, h * 0.35, Math.max(w, h) * 0.85); g.addColorStop(0, '#f8fafc'); g.addColorStop(0.75, '#94a3b8'); g.addColorStop(1, '#475569'); c.fillStyle = g; c.fillRect(0, 0, w, h); } },
+};
+const BG_STAGES = ['model', 'analyze', 'remove', 'create', 'ready'];
+
+function bgRemoveView() {
+  state.view = 'bgremove';
+  navRegister('bgremove', () => bgRemoveView());
+  const S = {
+    file: null, img: null, imgUrl: null, subject: null, outW: 0, outH: 0,
+    bg: { kind: 'transparent' }, bgImg: null, bgImgUrl: null,
+    zoom: 1, busy: false, resultPngUrl: null,
+  };
+  const checker = 'repeating-conic-gradient(#cbd5e1 0% 25%, #f8fafc 0% 50%) 0 0/22px 22px';
+  $app.innerHTML = `
+    <button class="link-btn" id="bgBack">← ${t('back')}</button>
+    <div class="section-title"><h2>✂️ ${t('bgTitle')}</h2></div>
+    <p class="sub" style="text-align:left">✅ ${t('bgOnDevice')} · ✅ ${t('bgNoUpload')} · ✅ ${t('bgHighQ')}</p>
+    <div id="bgDrop" style="border:2px dashed var(--border);border-radius:16px;padding:26px 14px;text-align:center;background:var(--surface)">
+      <div style="font-size:34px">☁️⬆️</div>
+      <p style="margin:8px 0 2px"><b>${t('bgDrop')}</b></p>
+      <p class="sub">JPG, PNG, WEBP · ${t('bgMaxSize')} 10MB</p>
+      <button class="btn" id="bgChoose" style="margin-top:8px">📁 ${t('bgChoose')}</button>
+      <input id="bgFile" type="file" accept="image/jpeg,image/png,image/webp" style="display:none">
+    </div>
+    <div id="bgFileBar" style="display:none;margin-top:10px" class="list"><div class="item">
+      <span class="k" id="bgFileName" style="flex:1"></span>
+      <span class="v"><button class="link-btn" id="bgReplace">${t('bgReplace')}</button> · <button class="link-btn" id="bgRemoveFile" style="color:#ff8fa3">✕</button></span>
+    </div></div>
+    <button class="btn" id="bgProcess" style="width:100%;margin-top:12px;display:none">✂️ ${t('bgProcess')}</button>
+    <div id="bgStages" style="display:none;margin-top:14px" class="list">
+      ${BG_STAGES.map((k) => `<div class="item"><span class="k" id="bgStageIcon-${k}">⚪</span><span class="k" style="flex:1">${t('bgStage_' + k)}</span><span class="v" id="bgStageState-${k}">${t('bgWaiting')}</span></div>`).join('')}
+      <p class="sub" style="text-align:left;margin:8px 2px 0">🔒 ${t('bgPrivacyNote')}</p>
+    </div>
+    <p class="form-msg" id="bgMsg"></p>
+    <div id="bgResult" style="display:none;margin-top:12px">
+      <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px">
+        <button class="btn" id="bgZoomOut" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">➖</button>
+        <button class="btn" id="bgZoomIn" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">➕</button>
+        <button class="btn" id="bgFit" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('bgFit')}</button>
+        <button class="btn" id="bgFull" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⛶ ${t('bgFull')}</button>
+        <span class="sub" id="bgOutSize" style="margin-left:auto"></span>
+      </div>
+      <div id="bgStageWrap" style="position:relative;overflow:hidden;border-radius:14px;border:1px solid var(--border);background:${checker}">
+        <div id="bgZoomBox" style="transform-origin:center center">
+          <div id="bgBgLayer" style="position:absolute;inset:0"></div>
+          <img id="bgResultImg" alt="" style="position:relative;display:block;width:100%">
+          <img id="bgOrigImg" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
+        </div>
+      </div>
+      <label class="sub" style="display:block;margin-top:10px">${t('bgCompare')}</label>
+      <input id="bgCompareRange" type="range" min="0" max="100" value="0" style="width:100%">
+      <div class="section-title"><h2>${t('bgChangeBg')}</h2></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button data-bg-sw="transparent" title="${t('bgTransparent')}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--accent,#4f8cff);background:${checker};cursor:pointer"></button>
+        <button data-bg-sw="#ffffff" title="${t('bgWhite')}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:#ffffff;cursor:pointer"></button>
+        <button data-bg-sw="#000000" title="${t('bgBlack')}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:#000000;cursor:pointer"></button>
+        <button data-bg-sw="#ef4444" title="${t('bgRed')}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:#ef4444;cursor:pointer"></button>
+        <button data-bg-sw="#2563eb" title="${t('bgBlue')}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:#2563eb;cursor:pointer"></button>
+        ${Object.keys(BG_PRESETS).map((k) => `<button data-bg-preset="${k}" title="${k}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:${BG_PRESETS[k].css};cursor:pointer"></button>`).join('')}
+        <label title="${t('bgCustomColor')}" style="width:42px;height:42px;border-radius:50%;border:2px dashed var(--border);display:inline-flex;align-items:center;justify-content:center;cursor:pointer">🎨<input id="bgColorPick" type="color" value="#10b981" style="display:none"></label>
+        <button class="btn" id="bgUploadBg" style="width:auto;padding:8px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">🖼️ ${t('bgUploadBg')}</button>
+        <input id="bgBgFile" type="file" accept="image/*" style="display:none">
+      </div>
+      <div style="display:flex;gap:8px;margin-top:14px">
+        <button class="btn" id="bgDlPng" style="flex:1">⬇ ${t('bgDlPng')}</button>
+        <button class="btn" id="bgDlJpg" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('bgDlJpg')}</button>
+      </div>
+      <button class="btn" id="bgRetry" style="width:100%;margin-top:8px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">↻ ${t('bgTryAgain')}</button>
+    </div>`;
+  const $ = (id) => document.getElementById(id);
+  $('bgBack').onclick = () => { if (!navBack()) showView('home'); };
+  const msg = (text, ok) => formMsg($('bgMsg'), text, ok);
+
+  const setStage = (key, st) => {
+    const icon = $('bgStageIcon-' + key); const state = $('bgStageState-' + key);
+    if (!icon || !state) return;
+    if (st === 'active') { icon.textContent = '🔄'; state.textContent = t('bgInProgress'); }
+    else if (st === 'done') { icon.textContent = '✅'; state.textContent = t('bgDone'); }
+    else if (st === 'error') { icon.textContent = '❌'; state.textContent = t('bgError'); }
+    else { icon.textContent = '⚪'; state.textContent = t('bgWaiting'); }
+  };
+  const resetStages = () => BG_STAGES.forEach((k) => setStage(k, 'wait'));
+
+  const paintBgLayer = () => {
+    const layer = $('bgBgLayer');
+    if (!layer) return;
+    if (S.bg.kind === 'color') { layer.style.background = S.bg.value; }
+    else if (S.bg.kind === 'preset') { layer.style.background = BG_PRESETS[S.bg.value].css; }
+    else if (S.bg.kind === 'image' && S.bgImgUrl) { layer.style.background = `center/cover no-repeat url("${S.bgImgUrl}")`; }
+    else { layer.style.background = 'transparent'; }
+  };
+  const setBg = (bg) => { S.bg = bg; paintBgLayer(); };
+
+  const setFile = async (file) => {
+    if (!file) return;
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type) && !/\.(jpe?g|png|webp)$/i.test(file.name)) { msg(t('bgBadType')); return; }
+    if (file.size > 10 * 1024 * 1024) { msg(t('bgTooBig')); return; }
+    if (S.imgUrl) URL.revokeObjectURL(S.imgUrl);
+    if (S.resultPngUrl) { URL.revokeObjectURL(S.resultPngUrl); S.resultPngUrl = null; }
+    S.file = file; S.subject = null;
+    try {
+      const loaded = await loadImgEl(file);
+      S.img = loaded.img; S.imgUrl = loaded.url;
+    } catch { msg(t('bgError')); return; }
+    $('bgFileName').textContent = `🖼️ ${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KB · ${S.img.naturalWidth}×${S.img.naturalHeight}`;
+    $('bgFileBar').style.display = '';
+    $('bgProcess').style.display = '';
+    $('bgResult').style.display = 'none';
+    $('bgStages').style.display = 'none';
+    msg('');
+  };
+  $('bgChoose').onclick = () => $('bgFile').click();
+  $('bgReplace').onclick = () => $('bgFile').click();
+  $('bgFile').onchange = () => setFile($('bgFile').files[0]);
+  $('bgRemoveFile').onclick = () => {
+    S.file = null; S.img = null; S.subject = null;
+    if (S.imgUrl) URL.revokeObjectURL(S.imgUrl);
+    $('bgFileBar').style.display = 'none'; $('bgProcess').style.display = 'none';
+    $('bgResult').style.display = 'none'; $('bgStages').style.display = 'none';
+  };
+  const drop = $('bgDrop');
+  ['dragover', 'dragenter'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent,#4f8cff)'; }));
+  ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.style.borderColor = 'var(--border)'; }));
+  drop.addEventListener('drop', (e) => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) setFile(f); });
+
+  const process = async () => {
+    if (!S.img || S.busy) return;
+    S.busy = true;
+    $('bgProcess').style.display = 'none';
+    $('bgResult').style.display = 'none';
+    $('bgStages').style.display = '';
+    resetStages();
+    msg('');
+    const O = window.ONNO_ONNX;
+    try {
+      // Stage 1 — model (session creation downloads + caches
+      // the runtime/model on first use).
+      setStage('model', 'active');
+      const sess = await ortSession('u2netp-fixed.onnx');
+      const ort = sess.__ort;
+      setStage('model', 'done');
+      // Stage 2 — analyze (build the 320×320 input tensor).
+      setStage('analyze', 'active');
+      const SZ = 320;
+      const small = document.createElement('canvas');
+      small.width = SZ; small.height = SZ;
+      const sctx = small.getContext('2d', { willReadFrequently: true });
+      sctx.drawImage(S.img, 0, 0, SZ, SZ);
+      const px = sctx.getImageData(0, 0, SZ, SZ).data;
+      const tensor = new ort.Tensor('float32', O.u2netInput(px, SZ), [1, 3, SZ, SZ]);
+      setStage('analyze', 'done');
+      // Stage 3 — inference (the actual background removal).
+      setStage('remove', 'active');
+      const out = await sess.run({ [sess.inputNames[0]]: tensor });
+      const alpha = O.maskAlpha(out[sess.outputNames[0]].data);
+      setStage('remove', 'done');
+      // Stage 4 — composite the subject at export size
+      // (long edge capped at 4096 px for browser safety).
+      setStage('create', 'active');
+      const W = S.img.naturalWidth, H = S.img.naturalHeight;
+      const cap = Math.min(1, 4096 / Math.max(W, H));
+      const oW = Math.max(1, Math.round(W * cap)), oH = Math.max(1, Math.round(H * cap));
+      const maskCv = document.createElement('canvas');
+      maskCv.width = SZ; maskCv.height = SZ;
+      const mctx = maskCv.getContext('2d');
+      const mImg = mctx.createImageData(SZ, SZ);
+      for (let i = 0; i < SZ * SZ; i++) { mImg.data[i * 4] = 255; mImg.data[i * 4 + 1] = 255; mImg.data[i * 4 + 2] = 255; mImg.data[i * 4 + 3] = alpha[i]; }
+      mctx.putImageData(mImg, 0, 0);
+      const full = document.createElement('canvas');
+      full.width = oW; full.height = oH;
+      const fctx = full.getContext('2d');
+      fctx.drawImage(S.img, 0, 0, oW, oH);
+      fctx.globalCompositeOperation = 'destination-in';
+      fctx.drawImage(maskCv, 0, 0, oW, oH);
+      S.subject = full; S.outW = oW; S.outH = oH;
+      const pngBlob = await new Promise((r) => full.toBlob(r, 'image/png'));
+      if (!pngBlob) throw new Error('png failed');
+      if (S.resultPngUrl) URL.revokeObjectURL(S.resultPngUrl);
+      S.resultPngUrl = URL.createObjectURL(pngBlob);
+      setStage('create', 'done');
+      setStage('ready', 'done');
+      // Show the result.
+      $('bgResultImg').src = S.resultPngUrl;
+      $('bgOrigImg').src = S.imgUrl;
+      $('bgOrigImg').style.clipPath = 'inset(0 100% 0 0)';
+      $('bgCompareRange').value = '0';
+      $('bgOutSize').textContent = `${oW}×${oH}`;
+      S.zoom = 1; $('bgZoomBox').style.transform = 'scale(1)';
+      paintBgLayer();
+      $('bgResult').style.display = '';
+    } catch (e) {
+      BG_STAGES.forEach((k) => { const ic = $('bgStageIcon-' + k); if (ic && ic.textContent === '🔄') setStage(k, 'error'); });
+      msg(`${t('bgError')}: ${e && e.message ? String(e.message).slice(0, 140) : ''}`);
+      $('bgProcess').style.display = '';
+    } finally {
+      S.busy = false;
+    }
+  };
+  $('bgProcess').onclick = process;
+  $('bgRetry').onclick = process;
+
+  $('bgCompareRange').oninput = () => {
+    const v = Number($('bgCompareRange').value);
+    $('bgOrigImg').style.clipPath = `inset(0 ${100 - v}% 0 0)`;
+  };
+  const applyZoom = () => { $('bgZoomBox').style.transform = `scale(${S.zoom})`; };
+  $('bgZoomIn').onclick = () => { S.zoom = Math.min(3, S.zoom + 0.25); applyZoom(); };
+  $('bgZoomOut').onclick = () => { S.zoom = Math.max(0.5, S.zoom - 0.25); applyZoom(); };
+  $('bgFit').onclick = () => { S.zoom = 1; applyZoom(); };
+  $('bgFull').onclick = () => { const w = $('bgStageWrap'); if (w && w.requestFullscreen) w.requestFullscreen().catch(() => {}); };
+
+  $app.querySelectorAll('[data-bg-sw]').forEach((b) => b.addEventListener('click', () => {
+    const v = b.getAttribute('data-bg-sw');
+    setBg(v === 'transparent' ? { kind: 'transparent' } : { kind: 'color', value: v });
+  }));
+  $app.querySelectorAll('[data-bg-preset]').forEach((b) => b.addEventListener('click', () => setBg({ kind: 'preset', value: b.getAttribute('data-bg-preset') })));
+  $('bgColorPick').oninput = () => setBg({ kind: 'color', value: $('bgColorPick').value });
+  $('bgUploadBg').onclick = () => $('bgBgFile').click();
+  $('bgBgFile').onchange = async () => {
+    const f = $('bgBgFile').files[0];
+    if (!f) return;
+    try {
+      const loaded = await loadImgEl(f);
+      if (S.bgImgUrl) URL.revokeObjectURL(S.bgImgUrl);
+      S.bgImg = loaded.img; S.bgImgUrl = loaded.url;
+      setBg({ kind: 'image' });
+    } catch { msg(t('bgError')); }
+  };
+
+  const downloadBlob = (blob, name) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  $('bgDlPng').onclick = async () => {
+    if (!S.subject) return;
+    const blob = await new Promise((r) => S.subject.toBlob(r, 'image/png'));
+    if (blob) downloadBlob(blob, 'onno-nobg.png');
+  };
+  $('bgDlJpg').onclick = async () => {
+    if (!S.subject) return;
+    const cv = document.createElement('canvas');
+    cv.width = S.outW; cv.height = S.outH;
+    const c = cv.getContext('2d');
+    // JPG has no alpha: composite over the chosen background
+    // (white when Transparent is selected).
+    if (S.bg.kind === 'color') { c.fillStyle = S.bg.value; c.fillRect(0, 0, cv.width, cv.height); }
+    else if (S.bg.kind === 'preset') { BG_PRESETS[S.bg.value].draw(c, cv.width, cv.height); }
+    else if (S.bg.kind === 'image' && S.bgImg) {
+      const sc = Math.max(cv.width / S.bgImg.naturalWidth, cv.height / S.bgImg.naturalHeight);
+      const dw = S.bgImg.naturalWidth * sc, dh = S.bgImg.naturalHeight * sc;
+      c.drawImage(S.bgImg, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
+    } else { c.fillStyle = '#ffffff'; c.fillRect(0, 0, cv.width, cv.height); }
+    c.drawImage(S.subject, 0, 0);
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.92));
+    if (blob) downloadBlob(blob, 'onno-nobg.jpg');
+  };
+}
+
 async function runOnnxTool(tool, files) {
   const O = window.ONNO_ONNX;
   const loaded = await loadImgEl(files[0]);
@@ -6387,6 +6661,7 @@ function openToolSheet(id) {
     else if (tool.view === 'research') researchView();
     else if (tool.view === 'planner') plannerView();
     else if (tool.view === 'create') createView();
+    else if (tool.view === 'bgremove') bgRemoveView();
   };
   if (tool.engine === 'ai' && tool.status === 'active') {
     let toolFile = null;
