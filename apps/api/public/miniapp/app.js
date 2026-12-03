@@ -5415,32 +5415,73 @@ async function ortSession(name) {
   return __ortSessions[name];
 }
 
-/* ---------- Background Remover Studio (2026-12-03 upgrade) ----------
- * A full remove.bg-style studio around the SAME on-device
- * U-2-Net pipeline (ortSession + ONNO_ONNX, WebGPU→WASM
- * fallback). Everything is local: the photo never leaves the
- * device. The stage timeline is driven by REAL events
- * (session load, tensor prep, inference, composite) — no
- * invented percentages. Export is capped at 4096 px on the
- * long edge so huge photos cannot crash the browser; the
- * subject is composited at that size from the original. */
+/* ---------- Background Remover Studio & Photo Editor ----------
+ * A full editor around the SAME on-device U-2-Net pipeline
+ * (ortSession + ONNO_ONNX, WebGPU→WASM fallback). Everything
+ * is local: photos never leave the device.
+ *
+ * What is REAL here (and what is not):
+ * - Removal: U-2-NetP inference. The stage timeline is driven
+ *   by real events — no invented percentages.
+ * - Magic Brush erase/restore edits the model's actual alpha
+ *   mask (restore paints back the model's own alpha).
+ * - Backgrounds: colors, gradients, the user's own image, and
+ *   procedurally DRAWN scene backgrounds (canvas art, not AI
+ *   photos — labelled as designed scenes).
+ * - Effects: silhouette drop shadow, background blur, subject
+ *   filters, subject scale/position — all canvas compositing.
+ * - Generative features (AI background generation, object
+ *   removal/inpainting, outpainting, AI shadow) are NOT faked
+ *   here: they need models/APIs the owner has not approved.
+ * Export is capped at 4096 px on the long edge for browser
+ * memory safety. */
 const BG_PRESETS = {
   sunset: { css: 'linear-gradient(160deg,#f59e0b,#ef4444 55%,#7c3aed)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, w * 0.3, h); g.addColorStop(0, '#f59e0b'); g.addColorStop(0.55, '#ef4444'); g.addColorStop(1, '#7c3aed'); c.fillStyle = g; c.fillRect(0, 0, w, h); } },
   ocean: { css: 'linear-gradient(160deg,#67e8f9,#0ea5e9 55%,#1e3a8a)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, w * 0.3, h); g.addColorStop(0, '#67e8f9'); g.addColorStop(0.55, '#0ea5e9'); g.addColorStop(1, '#1e3a8a'); c.fillStyle = g; c.fillRect(0, 0, w, h); } },
   forest: { css: 'linear-gradient(160deg,#bbf7d0,#22c55e 55%,#14532d)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, w * 0.3, h); g.addColorStop(0, '#bbf7d0'); g.addColorStop(0.55, '#22c55e'); g.addColorStop(1, '#14532d'); c.fillStyle = g; c.fillRect(0, 0, w, h); } },
   studio: { css: 'radial-gradient(circle at 50% 35%,#f8fafc,#94a3b8 75%,#475569)', draw: (c, w, h) => { const g = c.createRadialGradient(w / 2, h * 0.35, 10, w / 2, h * 0.35, Math.max(w, h) * 0.85); g.addColorStop(0, '#f8fafc'); g.addColorStop(0.75, '#94a3b8'); g.addColorStop(1, '#475569'); c.fillStyle = g; c.fillRect(0, 0, w, h); } },
 };
+/* Procedurally drawn scene backgrounds — deterministic
+ * canvas art (sky, sun, hills, sea, trees, snow, bokeh…).
+ * Rendered fresh at any export size; thumbnails in the
+ * gallery use matching CSS approximations. */
+const BG_SCENES = {
+  nature: { css: 'linear-gradient(180deg,#7dd3fc 55%,#4ade80 55.2%)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#7dd3fc'); g.addColorStop(0.6, '#bae6fd'); g.addColorStop(0.601, '#4ade80'); g.addColorStop(1, '#16a34a'); c.fillStyle = g; c.fillRect(0, 0, w, h); c.fillStyle = '#fde047'; c.beginPath(); c.arc(w * 0.8, h * 0.16, Math.min(w, h) * 0.07, 0, 7); c.fill(); c.fillStyle = '#22c55e'; c.beginPath(); c.ellipse(w * 0.25, h * 0.72, w * 0.42, h * 0.16, 0, 0, 7); c.fill(); c.fillStyle = '#15803d'; for (var i = 0; i < 5; i++) { var tx = w * (0.08 + i * 0.2), ty = h * 0.66; c.beginPath(); c.moveTo(tx, ty - h * 0.16); c.lineTo(tx - w * 0.045, ty); c.lineTo(tx + w * 0.045, ty); c.fill(); } } },
+  beach: { css: 'linear-gradient(180deg,#7dd3fc 40%,#38bdf8 40.2%,#0ea5e9 62%,#fde68a 62.2%)', draw: (c, w, h) => { c.fillStyle = '#7dd3fc'; c.fillRect(0, 0, w, h * 0.4); const g = c.createLinearGradient(0, h * 0.4, 0, h * 0.62); g.addColorStop(0, '#38bdf8'); g.addColorStop(1, '#0284c7'); c.fillStyle = g; c.fillRect(0, h * 0.4, w, h * 0.22); c.fillStyle = '#fde68a'; c.fillRect(0, h * 0.62, w, h * 0.38); c.fillStyle = '#fef08a'; c.beginPath(); c.arc(w * 0.15, h * 0.13, Math.min(w, h) * 0.06, 0, 7); c.fill(); c.strokeStyle = 'rgba(255,255,255,.65)'; c.lineWidth = Math.max(2, h * 0.006); for (var i = 0; i < 3; i++) { c.beginPath(); c.moveTo(0, h * (0.47 + i * 0.05)); c.bezierCurveTo(w * 0.3, h * (0.44 + i * 0.05), w * 0.7, h * (0.5 + i * 0.05), w, h * (0.46 + i * 0.05)); c.stroke(); } } },
+  mountain: { css: 'linear-gradient(180deg,#a5b4fc,#e0e7ff 60%,#94a3b8)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#a5b4fc'); g.addColorStop(1, '#e0e7ff'); c.fillStyle = g; c.fillRect(0, 0, w, h); var peaks = [[0.05, 0.78, 0.34], [0.38, 0.62, 0.3], [0.62, 0.8, 0.36], [0.85, 0.68, 0.28]]; peaks.forEach(function (p, idx) { var bx = w * p[0], by = h * p[1], pw = w * p[2]; c.fillStyle = idx % 2 ? '#64748b' : '#475569'; c.beginPath(); c.moveTo(bx, by); c.lineTo(bx + pw / 2, by - h * 0.42); c.lineTo(bx + pw, by); c.fill(); c.fillStyle = '#f8fafc'; c.beginPath(); c.moveTo(bx + pw / 2 - pw * 0.09, by - h * 0.42 + h * 0.085); c.lineTo(bx + pw / 2, by - h * 0.42); c.lineTo(bx + pw / 2 + pw * 0.09, by - h * 0.42 + h * 0.085); c.lineTo(bx + pw / 2 + pw * 0.03, by - h * 0.42 + h * 0.05); c.lineTo(bx + pw / 2 - pw * 0.02, by - h * 0.42 + h * 0.09); c.fill(); }); c.fillStyle = '#94a3b8'; c.fillRect(0, h * 0.8, w, h * 0.2); } },
+  floral: { css: 'radial-gradient(circle at 30% 30%,#fce7f3,#f9a8d4 70%,#ec4899)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, w, h); g.addColorStop(0, '#fdf2f8'); g.addColorStop(1, '#fbcfe8'); c.fillStyle = g; c.fillRect(0, 0, w, h); var cols = ['#f472b6', '#fb7185', '#e879f9', '#f9a8d4', '#fda4af']; for (var i = 0; i < 26; i++) { var fx = ((i * 37.7) % 100) / 100 * w, fy = ((i * 53.3) % 100) / 100 * h, r = Math.min(w, h) * (0.02 + (i % 4) * 0.008); c.fillStyle = cols[i % cols.length]; c.globalAlpha = 0.75; for (var p = 0; p < 5; p++) { var a = p / 5 * Math.PI * 2; c.beginPath(); c.ellipse(fx + Math.cos(a) * r, fy + Math.sin(a) * r, r * 0.75, r * 0.45, a, 0, 7); c.fill(); } c.fillStyle = '#fde047'; c.beginPath(); c.arc(fx, fy, r * 0.36, 0, 7); c.fill(); c.globalAlpha = 1; } } },
+  sunsetScene: { css: 'linear-gradient(180deg,#f59e0b,#ef4444 60%,#7c2d12)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#fbbf24'); g.addColorStop(0.55, '#f97316'); g.addColorStop(0.8, '#dc2626'); g.addColorStop(1, '#7c2d12'); c.fillStyle = g; c.fillRect(0, 0, w, h); c.fillStyle = '#fef3c7'; c.beginPath(); c.arc(w * 0.5, h * 0.62, Math.min(w, h) * 0.13, 0, 7); c.fill(); c.fillStyle = '#451a03'; c.beginPath(); c.ellipse(w * 0.2, h * 0.94, w * 0.55, h * 0.14, 0, 0, 7); c.fill(); c.beginPath(); c.ellipse(w * 0.85, h * 0.97, w * 0.5, h * 0.16, 0, 0, 7); c.fill(); } },
+  christmas: { css: 'linear-gradient(180deg,#052e16,#14532d 70%,#166534)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#052e16'); g.addColorStop(1, '#166534'); c.fillStyle = g; c.fillRect(0, 0, w, h); c.fillStyle = '#14532d'; [-0.06, 0.3, 0.62, 0.9].forEach(function (fx) { var bx = w * fx; for (var tier = 0; tier < 3; tier++) { var tw = w * (0.3 - tier * 0.07), ty = h * (0.45 + tier * 0.2); c.beginPath(); c.moveTo(bx + w * 0.15, ty - h * 0.22); c.lineTo(bx + w * 0.15 - tw / 2, ty); c.lineTo(bx + w * 0.15 + tw / 2, ty); c.fill(); } }); c.fillStyle = '#f8fafc'; for (var i = 0; i < 90; i++) { c.globalAlpha = 0.5 + (i % 5) * 0.1; c.beginPath(); c.arc(((i * 29.3) % 100) / 100 * w, ((i * 47.9) % 100) / 100 * h, Math.max(1.4, Math.min(w, h) * 0.004), 0, 7); c.fill(); } c.globalAlpha = 1; c.fillStyle = '#dc2626'; [[0.2, 0.5], [0.45, 0.66], [0.7, 0.44], [0.85, 0.6]].forEach(function (o) { c.beginPath(); c.arc(w * o[0], h * o[1], Math.min(w, h) * 0.014, 0, 7); c.fill(); }); } },
+  wedding: { css: 'radial-gradient(circle at 50% 30%,#fff7ed,#fde68a 130%)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#fffbeb'); g.addColorStop(1, '#fde68a'); c.fillStyle = g; c.fillRect(0, 0, w, h); for (var i = 0; i < 22; i++) { c.fillStyle = i % 2 ? 'rgba(251,191,36,.28)' : 'rgba(255,255,255,.5)'; c.beginPath(); c.arc(((i * 41.3) % 100) / 100 * w, ((i * 31.7) % 100) / 100 * h, Math.min(w, h) * (0.02 + (i % 4) * 0.012), 0, 7); c.fill(); } c.strokeStyle = 'rgba(180,83,9,.5)'; c.lineWidth = Math.max(3, w * 0.008); c.beginPath(); c.arc(w * 0.5, h * 0.98, w * 0.34, Math.PI, 0); c.stroke(); c.fillStyle = 'rgba(217,119,6,.55)'; c.fillRect(w * 0.16, h * 0.62, w * 0.02, h * 0.36); c.fillRect(w * 0.82, h * 0.62, w * 0.02, h * 0.36); } },
+  sky: { css: 'linear-gradient(180deg,#38bdf8,#e0f2fe)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#38bdf8'); g.addColorStop(1, '#e0f2fe'); c.fillStyle = g; c.fillRect(0, 0, w, h); c.fillStyle = 'rgba(255,255,255,.92)'; [[0.2, 0.2, 1], [0.55, 0.12, 0.7], [0.78, 0.3, 1.15], [0.35, 0.45, 0.8], [0.68, 0.55, 0.6]].forEach(function (cl) { var cx = w * cl[0], cy = h * cl[1], s = Math.min(w, h) * 0.055 * cl[2]; [[0, 0, 1], [-1.1, 0.15, 0.7], [1.1, 0.15, 0.75], [-0.5, -0.3, 0.65], [0.55, -0.28, 0.6]].forEach(function (o) { c.beginPath(); c.arc(cx + o[0] * s, cy + o[1] * s, s * o[2], 0, 7); c.fill(); }); }); } },
+  office: { css: 'linear-gradient(180deg,#e2e8f0 70%,#94a3b8 70.2%)', draw: (c, w, h) => { c.fillStyle = '#e2e8f0'; c.fillRect(0, 0, w, h * 0.7); c.fillStyle = '#94a3b8'; c.fillRect(0, h * 0.7, w, h * 0.3); c.fillStyle = '#bae6fd'; c.fillRect(w * 0.08, h * 0.1, w * 0.36, h * 0.42); c.fillRect(w * 0.56, h * 0.1, w * 0.36, h * 0.42); c.strokeStyle = '#f8fafc'; c.lineWidth = Math.max(3, w * 0.008); c.strokeRect(w * 0.08, h * 0.1, w * 0.36, h * 0.42); c.strokeRect(w * 0.56, h * 0.1, w * 0.36, h * 0.42); c.beginPath(); c.moveTo(w * 0.26, h * 0.1); c.lineTo(w * 0.26, h * 0.52); c.moveTo(w * 0.74, h * 0.1); c.lineTo(w * 0.74, h * 0.52); c.stroke(); c.fillStyle = '#475569'; c.fillRect(0, h * 0.68, w, h * 0.035); } },
+  graduation: { css: 'linear-gradient(180deg,#172554,#1e3a8a 65%,#78350f)', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#172554'); g.addColorStop(0.65, '#1e3a8a'); g.addColorStop(1, '#78350f'); c.fillStyle = g; c.fillRect(0, 0, w, h); c.fillStyle = 'rgba(251,191,36,.9)'; [0.12, 0.5, 0.88].forEach(function (fx) { c.fillRect(w * fx - w * 0.035, h * 0.3, w * 0.07, h * 0.52); c.fillRect(w * fx - w * 0.055, h * 0.24, w * 0.11, h * 0.045); }); c.fillStyle = 'rgba(251,191,36,.25)'; for (var i = 0; i < 14; i++) { c.beginPath(); c.arc(((i * 53.1) % 100) / 100 * w, ((i * 23.7) % 60) / 100 * h, Math.min(w, h) * 0.008, 0, 7); c.fill(); } } },
+};
 const BG_STAGES = ['model', 'analyze', 'remove', 'create', 'ready'];
+const BG_FILTERS = {
+  none: '', bw: 'grayscale(1)', sepia: 'sepia(0.7)', warm: 'sepia(0.35) saturate(1.3)', cool: 'saturate(0.85) hue-rotate(15deg)', vivid: 'saturate(1.6) contrast(1.08)',
+};
 
 function bgRemoveView() {
   state.view = 'bgremove';
   navRegister('bgremove', () => bgRemoveView());
+  const FX0 = () => ({
+    shadowOn: false, shadowBlur: 18, shadowX: 0, shadowY: 14, shadowOpacity: 45, shadowColor: '#000000',
+    bgBlur: 0, bright: 100, contrast: 100, satur: 100, filter: 'none',
+    subjScale: 100, subjX: 0, subjY: 0, feather: 1, edge: 0,
+  });
   const S = {
-    file: null, img: null, imgUrl: null, subject: null, outW: 0, outH: 0,
+    file: null, img: null, imgUrl: null,
+    aiAlpha: null, maskAlpha: null, outW: 0, outH: 0,
     bg: { kind: 'transparent' }, bgImg: null, bgImgUrl: null,
-    zoom: 1, busy: false, resultPngUrl: null,
+    fx: FX0(), crop: 'none', template: null, exportSize: null, ytTitle: '',
+    brush: null, brushSize: 36, zoom: 1, busy: false,
+    undoStack: [], redoStack: [], batch: [],
   };
   const checker = 'repeating-conic-gradient(#cbd5e1 0% 25%, #f8fafc 0% 50%) 0 0/22px 22px';
+  const INP = 'width:100%;padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--border)';
+  const TABBTN = 'flex:1;padding:9px 4px;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border);cursor:pointer;font-size:13px';
+  const swatch = (val, title, bgCss) => `<button data-bg-sw="${val}" title="${title}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:${bgCss};cursor:pointer"></button>`;
   $app.innerHTML = `
     <button class="link-btn" id="bgBack">← ${t('back')}</button>
     <div class="section-title"><h2>✂️ ${t('bgTitle')}</h2></div>
@@ -5462,73 +5503,253 @@ function bgRemoveView() {
       <p class="sub" style="text-align:left;margin:8px 2px 0">🔒 ${t('bgPrivacyNote')}</p>
     </div>
     <p class="form-msg" id="bgMsg"></p>
-    <div id="bgResult" style="display:none;margin-top:12px">
-      <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px">
+    <div id="bgEditor" style="display:none;margin-top:12px">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <button class="btn" id="bgUndo" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">↩️ ${t('bgUndo')}</button>
+        <button class="btn" id="bgRedo" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">↪️ ${t('bgRedo')}</button>
+        <button class="btn" id="bgReset" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">♻️ ${t('bgReset')}</button>
         <button class="btn" id="bgZoomOut" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">➖</button>
         <button class="btn" id="bgZoomIn" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">➕</button>
         <button class="btn" id="bgFit" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('bgFit')}</button>
         <span class="sub" id="bgZoomPct">100%</span>
-        <button class="btn" id="bgFull" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⛶ ${t('bgFull')}</button>
+        <button class="btn" id="bgFull" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⛶</button>
         <span class="sub" id="bgOutSize" style="margin-left:auto"></span>
       </div>
-      <div id="bgStageWrap" style="position:relative;overflow:hidden;border-radius:14px;border:1px solid var(--border);background:${checker}">
+      <div id="bgStageWrap" style="position:relative;overflow:hidden;border-radius:14px;border:1px solid var(--border);background:${checker};margin-top:8px">
         <div id="bgZoomBox" style="position:relative;transform-origin:center center;transition:transform .18s ease">
-          <div id="bgBgLayer" style="position:absolute;inset:0"></div>
-          <img id="bgResultImg" alt="" style="position:relative;display:block;width:100%">
-          <img id="bgOrigImg" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
+          <canvas id="bgCanvas" style="display:block;width:100%"></canvas>
+          <img id="bgOrigImg" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none">
         </div>
       </div>
       <label class="sub" style="display:block;margin-top:10px">${t('bgCompare')}</label>
       <input id="bgCompareRange" type="range" min="0" max="100" value="0" style="width:100%">
-      <div class="section-title"><h2>${t('bgChangeBg')}</h2></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <button data-bg-sw="transparent" title="${t('bgTransparent')}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--accent,#4f8cff);background:${checker};cursor:pointer"></button>
-        <button data-bg-sw="#ffffff" title="${t('bgWhite')}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:#ffffff;cursor:pointer"></button>
-        <button data-bg-sw="#000000" title="${t('bgBlack')}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:#000000;cursor:pointer"></button>
-        <button data-bg-sw="#ef4444" title="${t('bgRed')}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:#ef4444;cursor:pointer"></button>
-        <button data-bg-sw="#2563eb" title="${t('bgBlue')}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:#2563eb;cursor:pointer"></button>
-        ${Object.keys(BG_PRESETS).map((k) => `<button data-bg-preset="${k}" title="${k}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:${BG_PRESETS[k].css};cursor:pointer"></button>`).join('')}
-        <label title="${t('bgCustomColor')}" style="width:42px;height:42px;border-radius:50%;border:2px dashed var(--border);display:inline-flex;align-items:center;justify-content:center;cursor:pointer">🎨<input id="bgColorPick" type="color" value="#10b981" style="display:none"></label>
-        <button class="btn" id="bgUploadBg" style="width:auto;padding:8px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">🖼️ ${t('bgUploadBg')}</button>
-        <input id="bgBgFile" type="file" accept="image/*" style="display:none">
+      <div style="display:flex;gap:6px;margin-top:12px;flex-wrap:wrap">
+        ${[['bg', 'bgTabBg'], ['edit', 'bgTabEdit'], ['fx', 'bgTabFx'], ['crop', 'bgTabCrop'], ['tpl', 'bgTabTpl'], ['exp', 'bgTabExp']].map(([id, key]) => `<button data-bg-tab="${id}" style="${TABBTN}">${t(key)}</button>`).join('')}
       </div>
-      <div style="display:flex;gap:8px;margin-top:14px">
-        <button class="btn" id="bgDlPng" style="flex:1">⬇ ${t('bgDlPng')}</button>
-        <button class="btn" id="bgDlJpg" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ${t('bgDlJpg')}</button>
+      <div id="bgPanel-bg" style="margin-top:10px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          ${swatch('transparent', t('bgTransparent'), checker)}
+          ${swatch('#ffffff', t('bgWhite'), '#ffffff')}
+          ${swatch('#000000', t('bgBlack'), '#000000')}
+          ${swatch('#ef4444', t('bgRed'), '#ef4444')}
+          ${swatch('#2563eb', t('bgBlue'), '#2563eb')}
+          ${Object.keys(BG_PRESETS).map((k) => `<button data-bg-preset="${k}" title="${k}" style="width:42px;height:42px;border-radius:50%;border:2px solid var(--border);background:${BG_PRESETS[k].css};cursor:pointer"></button>`).join('')}
+          <label title="${t('bgCustomColor')}" style="width:42px;height:42px;border-radius:50%;border:2px dashed var(--border);display:inline-flex;align-items:center;justify-content:center;cursor:pointer">🎨<input id="bgColorPick" type="color" value="#10b981" style="display:none"></label>
+          <button class="btn" id="bgUploadBg" style="width:auto;padding:8px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">🖼️ ${t('bgUploadBg')}</button>
+          <input id="bgBgFile" type="file" accept="image/*" style="display:none">
+        </div>
+        <div class="section-title"><h2>${t('bgGallery')}</h2></div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">
+          ${Object.keys(BG_SCENES).map((k) => `<button data-bg-scene="${k}" style="height:52px;border-radius:10px;border:2px solid var(--border);background:${BG_SCENES[k].css};cursor:pointer;color:#fff;font-size:11px;text-shadow:0 1px 3px rgba(0,0,0,.6);display:flex;align-items:flex-end;padding:4px">${t('bgScene_' + k)}</button>`).join('')}
+        </div>
+        <label class="sub" style="display:block;margin-top:10px">${t('bgBlurBg')}</label>
+        <input id="bgBgBlur" type="range" min="0" max="30" value="0" style="width:100%">
       </div>
-      <button class="btn" id="bgRetry" style="width:100%;margin-top:8px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">↻ ${t('bgTryAgain')}</button>
+      <div id="bgPanel-edit" style="margin-top:10px;display:none">
+        <div style="display:flex;gap:6px">
+          <button class="btn" id="bgBrushErase" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">🧽 ${t('bgErase')}</button>
+          <button class="btn" id="bgBrushRestore" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">🖌️ ${t('bgRestore')}</button>
+          <button class="btn" id="bgBrushOff" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">👁️ ${t('bgPreviewMode')}</button>
+        </div>
+        <label class="sub" style="display:block;margin-top:10px">${t('bgBrushSize')}</label>
+        <input id="bgBrushSize" type="range" min="8" max="120" value="36" style="width:100%">
+        <label class="sub" style="display:block;margin-top:6px">${t('bgFeather')}</label>
+        <input id="bgFeather" type="range" min="0" max="8" value="1" style="width:100%">
+        <label class="sub" style="display:block;margin-top:6px">${t('bgEdge')}</label>
+        <input id="bgEdgeRange" type="range" min="0" max="100" value="0" style="width:100%">
+        <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="bgShowMask"> <span class="sub">${t('bgShowMask')}</span></label>
+      </div>
+      <div id="bgPanel-fx" style="margin-top:10px;display:none">
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="bgShadowOn"> <span class="sub">${t('bgShadow')}</span></label>
+        <label class="sub" style="display:block;margin-top:8px">${t('bgShadowBlur')}</label>
+        <input id="bgShadowBlur" type="range" min="0" max="60" value="18" style="width:100%">
+        <div style="display:flex;gap:8px">
+          <div style="flex:1"><label class="sub">${t('bgShadowX')}</label><input id="bgShadowX" type="range" min="-60" max="60" value="0" style="width:100%"></div>
+          <div style="flex:1"><label class="sub">${t('bgShadowY')}</label><input id="bgShadowY" type="range" min="-40" max="80" value="14" style="width:100%"></div>
+        </div>
+        <label class="sub" style="display:block;margin-top:6px">${t('bgShadowOpacity')}</label>
+        <input id="bgShadowOpacity" type="range" min="0" max="100" value="45" style="width:100%">
+        <label class="sub" style="display:block;margin-top:6px">${t('bgShadowColor')}</label>
+        <input id="bgShadowColor" type="color" value="#000000" style="width:64px;height:36px;border:1px solid var(--border);border-radius:8px;background:var(--surface)">
+        <div class="section-title"><h2>${t('bgFilters')}</h2></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${Object.keys(BG_FILTERS).map((k) => `<button data-bg-filter="${k}" style="${TABBTN};flex:none;padding:8px 12px">${t('bgFilter_' + k)}</button>`).join('')}
+        </div>
+        <label class="sub" style="display:block;margin-top:10px">${t('bgBright')}</label>
+        <input id="bgBright" type="range" min="40" max="160" value="100" style="width:100%">
+        <label class="sub" style="display:block;margin-top:6px">${t('bgContrast')}</label>
+        <input id="bgContrastR" type="range" min="40" max="160" value="100" style="width:100%">
+        <label class="sub" style="display:block;margin-top:6px">${t('bgSatur')}</label>
+        <input id="bgSaturR" type="range" min="0" max="200" value="100" style="width:100%">
+      </div>
+      <div id="bgPanel-crop" style="margin-top:10px;display:none">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${[['none', 'bgCropNone'], ['1:1', '1:1'], ['4:5', '4:5'], ['3:2', '3:2'], ['16:9', '16:9'], ['35:45', 'bgCropPassport']].map(([v, key]) => `<button data-bg-crop="${v}" style="${TABBTN};flex:none;padding:8px 12px">${key.startsWith('bg') ? t(key) : key}</button>`).join('')}
+        </div>
+        <label class="sub" style="display:block;margin-top:10px">${t('bgSubjScale')}</label>
+        <input id="bgSubjScale" type="range" min="30" max="160" value="100" style="width:100%">
+        <div style="display:flex;gap:8px">
+          <div style="flex:1"><label class="sub">${t('bgSubjX')}</label><input id="bgSubjX" type="range" min="-40" max="40" value="0" style="width:100%"></div>
+          <div style="flex:1"><label class="sub">${t('bgSubjY')}</label><input id="bgSubjY" type="range" min="-40" max="40" value="0" style="width:100%"></div>
+        </div>
+      </div>
+      <div id="bgPanel-tpl" style="margin-top:10px;display:none">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <button class="btn" data-bg-tpl="passport" style="background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">🪪 ${t('bgTplPassport')}</button>
+          <button class="btn" data-bg-tpl="profile" style="background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">👤 ${t('bgTplProfile')}</button>
+          <button class="btn" data-bg-tpl="product" style="background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">🛍️ ${t('bgTplProduct')}</button>
+          <button class="btn" data-bg-tpl="youtube" style="background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">▶️ ${t('bgTplYoutube')}</button>
+        </div>
+        <input id="bgYtTitle" type="text" placeholder="${t('bgYtTitlePh')}" style="${INP};margin-top:10px;display:none">
+        <p class="sub" style="text-align:left;margin-top:8px">${t('bgTplNote')}</p>
+      </div>
+      <div id="bgPanel-exp" style="margin-top:10px;display:none">
+        <div style="display:flex;gap:8px">
+          <button class="btn" id="bgDlPng" style="flex:1">⬇ PNG</button>
+          <button class="btn" id="bgDlJpg" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ JPG</button>
+          <button class="btn" id="bgDlWebp" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ WebP</button>
+        </div>
+        <button class="btn" id="bgSaveFiles" style="width:100%;margin-top:8px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">💾 ${t('bgSaveFiles')}</button>
+        <button class="btn" id="bgRetry" style="width:100%;margin-top:8px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">↻ ${t('bgTryAgain')}</button>
+      </div>
+    </div>
+    <div class="section-title"><h2>${t('bgBatchTitle')}</h2></div>
+    <p class="sub" style="text-align:left">${t('bgBatchNote')}</p>
+    <button class="btn" id="bgBatchChoose" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">🗂️ ${t('bgBatchChoose')}</button>
+    <input id="bgBatchFile" type="file" accept="image/jpeg,image/png,image/webp" multiple style="display:none">
+    <div id="bgBatchList" style="margin-top:8px"></div>
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button class="btn" id="bgBatchRun" style="flex:1;display:none">${t('bgBatchRun')}</button>
+      <button class="btn" id="bgBatchZip" style="flex:1;display:none;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⬇ ZIP</button>
     </div>`;
   const $ = (id) => document.getElementById(id);
   $('bgBack').onclick = () => { if (!navBack()) showView('home'); };
   const msg = (text, ok) => formMsg($('bgMsg'), text, ok);
+  const E = () => window.ONNO_EDIT;
 
   const setStage = (key, st) => {
-    const icon = $('bgStageIcon-' + key); const state = $('bgStageState-' + key);
-    if (!icon || !state) return;
-    if (st === 'active') { icon.textContent = '🔄'; state.textContent = t('bgInProgress'); }
-    else if (st === 'done') { icon.textContent = '✅'; state.textContent = t('bgDone'); }
-    else if (st === 'error') { icon.textContent = '❌'; state.textContent = t('bgError'); }
-    else { icon.textContent = '⚪'; state.textContent = t('bgWaiting'); }
+    const icon = $('bgStageIcon-' + key); const stateEl = $('bgStageState-' + key);
+    if (!icon || !stateEl) return;
+    if (st === 'active') { icon.textContent = '🔄'; stateEl.textContent = t('bgInProgress'); }
+    else if (st === 'done') { icon.textContent = '✅'; stateEl.textContent = t('bgDone'); }
+    else if (st === 'error') { icon.textContent = '❌'; stateEl.textContent = t('bgError'); }
+    else { icon.textContent = '⚪'; stateEl.textContent = t('bgWaiting'); }
   };
   const resetStages = () => BG_STAGES.forEach((k) => setStage(k, 'wait'));
 
-  const paintBgLayer = () => {
-    const layer = $('bgBgLayer');
-    if (!layer) return;
-    if (S.bg.kind === 'color') { layer.style.background = S.bg.value; }
-    else if (S.bg.kind === 'preset') { layer.style.background = BG_PRESETS[S.bg.value].css; }
-    else if (S.bg.kind === 'image' && S.bgImgUrl) { layer.style.background = `center/cover no-repeat url("${S.bgImgUrl}")`; }
-    else { layer.style.background = 'transparent'; }
-  };
-  const setBg = (bg) => { S.bg = bg; paintBgLayer(); };
+  /* ----- mask + subject ----- */
+  const SZ = 320;
+  function buildMaskCanvas() {
+    const curved = E().alphaCurve(S.maskAlpha, S.fx.edge);
+    const cv = document.createElement('canvas');
+    cv.width = SZ; cv.height = SZ;
+    const c = cv.getContext('2d');
+    const im = c.createImageData(SZ, SZ);
+    for (let i = 0; i < SZ * SZ; i++) { im.data[i * 4] = 255; im.data[i * 4 + 1] = 255; im.data[i * 4 + 2] = 255; im.data[i * 4 + 3] = curved[i]; }
+    c.putImageData(im, 0, 0);
+    return cv;
+  }
+  function buildSubject() {
+    const cv = document.createElement('canvas');
+    cv.width = S.outW; cv.height = S.outH;
+    const c = cv.getContext('2d');
+    c.drawImage(S.img, 0, 0, S.outW, S.outH);
+    c.globalCompositeOperation = 'destination-in';
+    if (S.fx.feather > 0) c.filter = `blur(${Math.max(1, Math.round(S.fx.feather * (S.outW / SZ)))}px)`;
+    c.drawImage(buildMaskCanvas(), 0, 0, S.outW, S.outH);
+    c.filter = 'none';
+    return cv;
+  }
+  function drawBgInto(c, w, h) {
+    if (S.bg.kind === 'color') { c.fillStyle = S.bg.value; c.fillRect(0, 0, w, h); return; }
+    if (S.bg.kind === 'transparent') return;
+    const tmp = document.createElement('canvas');
+    tmp.width = w; tmp.height = h;
+    const tc = tmp.getContext('2d');
+    if (S.bg.kind === 'preset') BG_PRESETS[S.bg.value].draw(tc, w, h);
+    else if (S.bg.kind === 'scene') BG_SCENES[S.bg.value].draw(tc, w, h);
+    else if (S.bg.kind === 'image' && S.bgImg) {
+      const sc = Math.max(w / S.bgImg.naturalWidth, h / S.bgImg.naturalHeight);
+      const dw = S.bgImg.naturalWidth * sc, dh = S.bgImg.naturalHeight * sc;
+      tc.drawImage(S.bgImg, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    }
+    if (S.fx.bgBlur > 0) {
+      c.filter = `blur(${S.fx.bgBlur}px)`;
+      const m = S.fx.bgBlur * 2;
+      c.drawImage(tmp, -m, -m, w + m * 2, h + m * 2);
+      c.filter = 'none';
+    } else c.drawImage(tmp, 0, 0);
+  }
+  /* ----- the composite render (preview AND export source) ----- */
+  function render() {
+    if (!S.img || !S.maskAlpha) return;
+    const subject = buildSubject();
+    let cw = S.outW, ch = S.outH;
+    if (S.exportSize) { cw = S.exportSize.w; ch = S.exportSize.h; }
+    else if (S.crop !== 'none') {
+      const [aw, ah] = S.crop.split(':').map(Number);
+      const target = aw / ah;
+      if (S.outW / S.outH > target) { cw = Math.round(S.outH * target); ch = S.outH; }
+      else { cw = S.outW; ch = Math.round(S.outW / target); }
+    }
+    const cv = $('bgCanvas');
+    cv.width = cw; cv.height = ch;
+    const c = cv.getContext('2d');
+    c.clearRect(0, 0, cw, ch);
+    const showMask = $('bgShowMask') && $('bgShowMask').checked;
+    if (showMask) {
+      c.fillStyle = '#111827'; c.fillRect(0, 0, cw, ch);
+      c.drawImage(buildMaskCanvas(), 0, 0, cw, ch);
+      return;
+    }
+    drawBgInto(c, cw, ch);
+    // Subject placement: scale + offset inside the frame.
+    const fit = Math.min(cw / S.outW, ch / S.outH);
+    const dw = S.outW * fit * (S.fx.subjScale / 100);
+    const dh = S.outH * fit * (S.fx.subjScale / 100);
+    const dx = (cw - dw) / 2 + (S.fx.subjX / 100) * cw;
+    const dy = (ch - dh) / 2 + (S.fx.subjY / 100) * ch;
+    if (S.fx.shadowOn) {
+      const sil = document.createElement('canvas');
+      sil.width = S.outW; sil.height = S.outH;
+      const sc2 = sil.getContext('2d');
+      sc2.drawImage(subject, 0, 0);
+      sc2.globalCompositeOperation = 'source-in';
+      sc2.fillStyle = S.fx.shadowColor; sc2.fillRect(0, 0, S.outW, S.outH);
+      c.save();
+      c.globalAlpha = S.fx.shadowOpacity / 100;
+      if (S.fx.shadowBlur > 0) c.filter = `blur(${Math.round(S.fx.shadowBlur * (cw / S.outW))}px)`;
+      c.drawImage(sil, dx + S.fx.shadowX * (cw / S.outW), dy + S.fx.shadowY * (ch / S.outH), dw, dh);
+      c.restore();
+    }
+    const filt = [BG_FILTERS[S.fx.filter] || '', `brightness(${S.fx.bright}%)`, `contrast(${S.fx.contrast}%)`, `saturate(${S.fx.satur}%)`].filter(Boolean).join(' ');
+    c.filter = filt;
+    c.drawImage(subject, dx, dy, dw, dh);
+    c.filter = 'none';
+    if (S.template === 'youtube' && S.ytTitle) {
+      const fs = Math.round(cw * 0.052);
+      c.font = `900 ${fs}px system-ui, sans-serif`;
+      c.lineWidth = Math.max(3, fs * 0.16);
+      c.strokeStyle = 'rgba(0,0,0,.85)';
+      c.fillStyle = '#ffffff';
+      const tw = Math.min(cw * 0.56, c.measureText(S.ytTitle).width);
+      void tw;
+      c.strokeText(S.ytTitle, cw * 0.045, ch * 0.88, cw * 0.56);
+      c.fillText(S.ytTitle, cw * 0.045, ch * 0.88, cw * 0.56);
+    }
+    const sizeEl = $('bgOutSize');
+    if (sizeEl) sizeEl.textContent = `${cw}×${ch}`;
+  }
 
+  /* ----- file intake ----- */
   const setFile = async (file) => {
     if (!file) return;
     if (!/^image\/(jpeg|png|webp)$/.test(file.type) && !/\.(jpe?g|png|webp)$/i.test(file.name)) { msg(t('bgBadType')); return; }
     if (file.size > 10 * 1024 * 1024) { msg(t('bgTooBig')); return; }
     if (S.imgUrl) URL.revokeObjectURL(S.imgUrl);
-    if (S.resultPngUrl) { URL.revokeObjectURL(S.resultPngUrl); S.resultPngUrl = null; }
-    S.file = file; S.subject = null;
+    S.file = file; S.aiAlpha = null; S.maskAlpha = null;
+    S.fx = FX0(); S.crop = 'none'; S.template = null; S.exportSize = null; S.bg = { kind: 'transparent' };
+    S.undoStack = []; S.redoStack = [];
     try {
       const loaded = await loadImgEl(file);
       S.img = loaded.img; S.imgUrl = loaded.url;
@@ -5536,7 +5757,7 @@ function bgRemoveView() {
     $('bgFileName').textContent = `🖼️ ${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KB · ${S.img.naturalWidth}×${S.img.naturalHeight}`;
     $('bgFileBar').style.display = '';
     $('bgProcess').style.display = '';
-    $('bgResult').style.display = 'none';
+    $('bgEditor').style.display = 'none';
     $('bgStages').style.display = 'none';
     msg('');
   };
@@ -5544,35 +5765,32 @@ function bgRemoveView() {
   $('bgReplace').onclick = () => $('bgFile').click();
   $('bgFile').onchange = () => setFile($('bgFile').files[0]);
   $('bgRemoveFile').onclick = () => {
-    S.file = null; S.img = null; S.subject = null;
+    S.file = null; S.img = null; S.aiAlpha = null; S.maskAlpha = null;
     if (S.imgUrl) URL.revokeObjectURL(S.imgUrl);
     $('bgFileBar').style.display = 'none'; $('bgProcess').style.display = 'none';
-    $('bgResult').style.display = 'none'; $('bgStages').style.display = 'none';
+    $('bgEditor').style.display = 'none'; $('bgStages').style.display = 'none';
   };
   const drop = $('bgDrop');
   ['dragover', 'dragenter'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent,#4f8cff)'; }));
   ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.style.borderColor = 'var(--border)'; }));
   drop.addEventListener('drop', (e) => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) setFile(f); });
 
-  const process = async () => {
+  /* ----- processing (the real U-2-Net pipeline) ----- */
+  const processImage = async () => {
     if (!S.img || S.busy) return;
     S.busy = true;
     $('bgProcess').style.display = 'none';
-    $('bgResult').style.display = 'none';
+    $('bgEditor').style.display = 'none';
     $('bgStages').style.display = '';
     resetStages();
     msg('');
     const O = window.ONNO_ONNX;
     try {
-      // Stage 1 — model (session creation downloads + caches
-      // the runtime/model on first use).
       setStage('model', 'active');
       const sess = await ortSession('u2netp-fixed.onnx');
       const ort = sess.__ort;
       setStage('model', 'done');
-      // Stage 2 — analyze (build the 320×320 input tensor).
       setStage('analyze', 'active');
-      const SZ = 320;
       const small = document.createElement('canvas');
       small.width = SZ; small.height = SZ;
       const sctx = small.getContext('2d', { willReadFrequently: true });
@@ -5580,45 +5798,22 @@ function bgRemoveView() {
       const px = sctx.getImageData(0, 0, SZ, SZ).data;
       const tensor = new ort.Tensor('float32', O.u2netInput(px, SZ), [1, 3, SZ, SZ]);
       setStage('analyze', 'done');
-      // Stage 3 — inference (the actual background removal).
       setStage('remove', 'active');
       const out = await sess.run({ [sess.inputNames[0]]: tensor });
       const alpha = O.maskAlpha(out[sess.outputNames[0]].data);
       setStage('remove', 'done');
-      // Stage 4 — composite the subject at export size
-      // (long edge capped at 4096 px for browser safety).
       setStage('create', 'active');
       const W = S.img.naturalWidth, H = S.img.naturalHeight;
       const cap = Math.min(1, 4096 / Math.max(W, H));
-      const oW = Math.max(1, Math.round(W * cap)), oH = Math.max(1, Math.round(H * cap));
-      const maskCv = document.createElement('canvas');
-      maskCv.width = SZ; maskCv.height = SZ;
-      const mctx = maskCv.getContext('2d');
-      const mImg = mctx.createImageData(SZ, SZ);
-      for (let i = 0; i < SZ * SZ; i++) { mImg.data[i * 4] = 255; mImg.data[i * 4 + 1] = 255; mImg.data[i * 4 + 2] = 255; mImg.data[i * 4 + 3] = alpha[i]; }
-      mctx.putImageData(mImg, 0, 0);
-      const full = document.createElement('canvas');
-      full.width = oW; full.height = oH;
-      const fctx = full.getContext('2d');
-      fctx.drawImage(S.img, 0, 0, oW, oH);
-      fctx.globalCompositeOperation = 'destination-in';
-      fctx.drawImage(maskCv, 0, 0, oW, oH);
-      S.subject = full; S.outW = oW; S.outH = oH;
-      const pngBlob = await new Promise((r) => full.toBlob(r, 'image/png'));
-      if (!pngBlob) throw new Error('png failed');
-      if (S.resultPngUrl) URL.revokeObjectURL(S.resultPngUrl);
-      S.resultPngUrl = URL.createObjectURL(pngBlob);
+      S.outW = Math.max(1, Math.round(W * cap)); S.outH = Math.max(1, Math.round(H * cap));
+      S.aiAlpha = new Uint8ClampedArray(alpha);
+      S.maskAlpha = new Uint8ClampedArray(alpha);
+      S.undoStack = []; S.redoStack = [];
       setStage('create', 'done');
       setStage('ready', 'done');
-      // Show the result.
-      $('bgResultImg').src = S.resultPngUrl;
       $('bgOrigImg').src = S.imgUrl;
-      $('bgOrigImg').style.clipPath = 'inset(0 100% 0 0)';
-      $('bgCompareRange').value = '0';
-      $('bgOutSize').textContent = `${oW}×${oH}`;
-      S.zoom = 1; $('bgZoomBox').style.transform = 'scale(1)';
-      paintBgLayer();
-      $('bgResult').style.display = '';
+      $('bgEditor').style.display = '';
+      render();
     } catch (e) {
       BG_STAGES.forEach((k) => { const ic = $('bgStageIcon-' + k); if (ic && ic.textContent === '🔄') setStage(k, 'error'); });
       msg(`${t('bgError')}: ${e && e.message ? String(e.message).slice(0, 140) : ''}`);
@@ -5627,28 +5822,23 @@ function bgRemoveView() {
       S.busy = false;
     }
   };
-  $('bgProcess').onclick = process;
-  $('bgRetry').onclick = process;
+  $('bgProcess').onclick = processImage;
+  $('bgRetry').onclick = processImage;
 
-  $('bgCompareRange').oninput = () => {
-    const v = Number($('bgCompareRange').value);
-    $('bgOrigImg').style.clipPath = `inset(0 ${100 - v}% 0 0)`;
-  };
-  const applyZoom = () => {
-    $('bgZoomBox').style.transform = `scale(${S.zoom})`;
-    const pct = $('bgZoomPct');
-    if (pct) pct.textContent = `${Math.round(S.zoom * 100)}%`;
-  };
-  $('bgZoomIn').onclick = () => { S.zoom = Math.min(3, S.zoom + 0.25); applyZoom(); };
-  $('bgZoomOut').onclick = () => { S.zoom = Math.max(0.5, S.zoom - 0.25); applyZoom(); };
-  $('bgFit').onclick = () => { S.zoom = 1; applyZoom(); };
-  $('bgFull').onclick = () => { const w = $('bgStageWrap'); if (w && w.requestFullscreen) w.requestFullscreen().catch(() => {}); };
+  /* ----- tabs ----- */
+  $app.querySelectorAll('[data-bg-tab]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.getAttribute('data-bg-tab');
+    ['bg', 'edit', 'fx', 'crop', 'tpl', 'exp'].forEach((k) => { const p = $('bgPanel-' + k); if (p) p.style.display = k === id ? '' : 'none'; });
+  }));
 
+  /* ----- background controls ----- */
+  const setBg = (bg) => { S.bg = bg; render(); };
   $app.querySelectorAll('[data-bg-sw]').forEach((b) => b.addEventListener('click', () => {
     const v = b.getAttribute('data-bg-sw');
     setBg(v === 'transparent' ? { kind: 'transparent' } : { kind: 'color', value: v });
   }));
   $app.querySelectorAll('[data-bg-preset]').forEach((b) => b.addEventListener('click', () => setBg({ kind: 'preset', value: b.getAttribute('data-bg-preset') })));
+  $app.querySelectorAll('[data-bg-scene]').forEach((b) => b.addEventListener('click', () => setBg({ kind: 'scene', value: b.getAttribute('data-bg-scene') })));
   $('bgColorPick').oninput = () => setBg({ kind: 'color', value: $('bgColorPick').value });
   $('bgUploadBg').onclick = () => $('bgBgFile').click();
   $('bgBgFile').onchange = async () => {
@@ -5661,7 +5851,130 @@ function bgRemoveView() {
       setBg({ kind: 'image' });
     } catch { msg(t('bgError')); }
   };
+  $('bgBgBlur').oninput = () => { S.fx.bgBlur = Number($('bgBgBlur').value); render(); };
 
+  /* ----- brush (mask editing) ----- */
+  const pushUndo = () => { S.undoStack.push(new Uint8ClampedArray(S.maskAlpha)); if (S.undoStack.length > 25) S.undoStack.shift(); S.redoStack = []; };
+  const setBrush = (mode) => {
+    S.brush = mode;
+    ['bgBrushErase', 'bgBrushRestore', 'bgBrushOff'].forEach((id) => { const el = $(id); if (el) el.style.borderColor = 'var(--border)'; });
+    const active = mode === 'erase' ? 'bgBrushErase' : mode === 'restore' ? 'bgBrushRestore' : 'bgBrushOff';
+    const el = $(active); if (el) el.style.borderColor = 'var(--accent,#4f8cff)';
+    $('bgCanvas').style.touchAction = mode ? 'none' : '';
+    $('bgCanvas').style.cursor = mode ? 'crosshair' : '';
+  };
+  $('bgBrushErase').onclick = () => setBrush('erase');
+  $('bgBrushRestore').onclick = () => setBrush('restore');
+  $('bgBrushOff').onclick = () => setBrush(null);
+  $('bgBrushSize').oninput = () => { S.brushSize = Number($('bgBrushSize').value); };
+  $('bgFeather').oninput = () => { S.fx.feather = Number($('bgFeather').value); render(); };
+  $('bgEdgeRange').oninput = () => { S.fx.edge = Number($('bgEdgeRange').value); render(); };
+  $('bgShowMask').onchange = () => render();
+  let brushing = false;
+  const brushAt = (ev) => {
+    const cv = $('bgCanvas');
+    const rect = cv.getBoundingClientRect();
+    const cx = (ev.clientX - rect.left) / rect.width;
+    const cy = (ev.clientY - rect.top) / rect.height;
+    if (cx < 0 || cy < 0 || cx > 1 || cy > 1) return;
+    // Map the displayed composite back to subject space
+    // (undo the crop fit + subject scale/offset).
+    let cw = S.outW, ch = S.outH;
+    if (S.exportSize) { cw = S.exportSize.w; ch = S.exportSize.h; }
+    else if (S.crop !== 'none') {
+      const [aw, ah] = S.crop.split(':').map(Number);
+      const target = aw / ah;
+      if (S.outW / S.outH > target) { cw = Math.round(S.outH * target); } else { ch = Math.round(S.outW / target); }
+    }
+    const fit = Math.min(cw / S.outW, ch / S.outH);
+    const dw = S.outW * fit * (S.fx.subjScale / 100);
+    const dh = S.outH * fit * (S.fx.subjScale / 100);
+    const dx = (cw - dw) / 2 + (S.fx.subjX / 100) * cw;
+    const dy = (ch - dh) / 2 + (S.fx.subjY / 100) * ch;
+    const sx = (cx * cw - dx) / dw, sy = (cy * ch - dy) / dh;
+    if (sx < 0 || sy < 0 || sx > 1 || sy > 1) return;
+    const mx = sx * SZ, my = sy * SZ;
+    const radius = (S.brushSize / rect.width) * SZ;
+    const x0 = Math.max(0, Math.floor(mx - radius)), x1 = Math.min(SZ - 1, Math.ceil(mx + radius));
+    const y0 = Math.max(0, Math.floor(my - radius)), y1 = Math.min(SZ - 1, Math.ceil(my + radius));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const d = Math.hypot(x - mx, y - my);
+      const wgt = E().brushWeight(d, radius);
+      if (!wgt) continue;
+      const i = y * SZ + x;
+      if (S.brush === 'erase') S.maskAlpha[i] = Math.round(S.maskAlpha[i] * (1 - wgt));
+      else if (S.brush === 'restore') S.maskAlpha[i] = Math.round(S.maskAlpha[i] + (S.aiAlpha[i] - S.maskAlpha[i]) * wgt);
+    }
+  };
+  $('bgCanvas').addEventListener('pointerdown', (ev) => {
+    if (!S.brush || !S.maskAlpha) return;
+    brushing = true; pushUndo(); brushAt(ev); render();
+    ev.preventDefault();
+  });
+  $('bgCanvas').addEventListener('pointermove', (ev) => { if (brushing && S.brush) { brushAt(ev); render(); } });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach((evn) => $('bgCanvas').addEventListener(evn, () => { brushing = false; }));
+
+  /* ----- undo / redo / reset ----- */
+  $('bgUndo').onclick = () => {
+    if (!S.undoStack.length) return;
+    S.redoStack.push(new Uint8ClampedArray(S.maskAlpha));
+    S.maskAlpha = S.undoStack.pop();
+    render();
+  };
+  $('bgRedo').onclick = () => {
+    if (!S.redoStack.length) return;
+    S.undoStack.push(new Uint8ClampedArray(S.maskAlpha));
+    S.maskAlpha = S.redoStack.pop();
+    render();
+  };
+  $('bgReset').onclick = () => {
+    if (S.aiAlpha) { pushUndo(); S.maskAlpha = new Uint8ClampedArray(S.aiAlpha); }
+    S.fx = FX0(); S.crop = 'none'; S.template = null; S.exportSize = null; S.bg = { kind: 'transparent' };
+    render();
+  };
+
+  /* ----- compare + zoom + fullscreen ----- */
+  $('bgCompareRange').oninput = () => {
+    const v = Number($('bgCompareRange').value);
+    const orig = $('bgOrigImg');
+    orig.style.display = v > 0 ? '' : 'none';
+    orig.style.clipPath = `inset(0 ${100 - v}% 0 0)`;
+  };
+  const applyZoom = () => {
+    $('bgZoomBox').style.transform = `scale(${S.zoom})`;
+    const pct = $('bgZoomPct');
+    if (pct) pct.textContent = `${Math.round(S.zoom * 100)}%`;
+  };
+  $('bgZoomIn').onclick = () => { S.zoom = Math.min(3, S.zoom + 0.25); applyZoom(); };
+  $('bgZoomOut').onclick = () => { S.zoom = Math.max(0.5, S.zoom - 0.25); applyZoom(); };
+  $('bgFit').onclick = () => { S.zoom = 1; applyZoom(); };
+  $('bgFull').onclick = () => { const w = $('bgStageWrap'); if (w && w.requestFullscreen) w.requestFullscreen().catch(() => {}); };
+
+  /* ----- effects + crop controls ----- */
+  const bindRange = (id, key, parse) => { const el = $(id); if (el) el.oninput = () => { S.fx[key] = parse ? parse(el.value) : Number(el.value); render(); }; };
+  $('bgShadowOn').onchange = () => { S.fx.shadowOn = $('bgShadowOn').checked; render(); };
+  bindRange('bgShadowBlur', 'shadowBlur'); bindRange('bgShadowX', 'shadowX'); bindRange('bgShadowY', 'shadowY');
+  bindRange('bgShadowOpacity', 'shadowOpacity');
+  $('bgShadowColor').oninput = () => { S.fx.shadowColor = $('bgShadowColor').value; render(); };
+  $app.querySelectorAll('[data-bg-filter]').forEach((b) => b.addEventListener('click', () => { S.fx.filter = b.getAttribute('data-bg-filter'); render(); }));
+  bindRange('bgBright', 'bright'); bindRange('bgContrastR', 'contrast'); bindRange('bgSaturR', 'satur');
+  $app.querySelectorAll('[data-bg-crop]').forEach((b) => b.addEventListener('click', () => { S.crop = b.getAttribute('data-bg-crop'); S.template = null; S.exportSize = null; render(); }));
+  bindRange('bgSubjScale', 'subjScale'); bindRange('bgSubjX', 'subjX'); bindRange('bgSubjY', 'subjY');
+
+  /* ----- templates ----- */
+  $app.querySelectorAll('[data-bg-tpl]').forEach((b) => b.addEventListener('click', () => {
+    const tpl = b.getAttribute('data-bg-tpl');
+    S.template = tpl;
+    $('bgYtTitle').style.display = tpl === 'youtube' ? '' : 'none';
+    if (tpl === 'passport') { S.crop = '35:45'; S.exportSize = { w: 1050, h: 1350 }; if (S.bg.kind === 'transparent') S.bg = { kind: 'color', value: '#ffffff' }; S.fx.subjScale = 96; }
+    else if (tpl === 'profile') { S.crop = '1:1'; S.exportSize = { w: 1024, h: 1024 }; S.fx.subjScale = 100; }
+    else if (tpl === 'product') { S.crop = '1:1'; S.exportSize = { w: 1600, h: 1600 }; S.bg = { kind: 'color', value: '#ffffff' }; S.fx.shadowOn = true; $('bgShadowOn').checked = true; S.fx.subjScale = 85; }
+    else if (tpl === 'youtube') { S.crop = '16:9'; S.exportSize = { w: 1280, h: 720 }; S.fx.subjScale = 92; S.fx.subjX = 20; }
+    render();
+  }));
+  $('bgYtTitle').oninput = () => { S.ytTitle = $('bgYtTitle').value.slice(0, 60); render(); };
+
+  /* ----- export ----- */
   const downloadBlob = (blob, name) => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -5669,28 +5982,100 @@ function bgRemoveView() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   };
-  $('bgDlPng').onclick = async () => {
-    if (!S.subject) return;
-    const blob = await new Promise((r) => S.subject.toBlob(r, 'image/png'));
-    if (blob) downloadBlob(blob, 'onno-nobg.png');
-  };
+  const canvasBlob = (type, q) => new Promise((r) => $('bgCanvas').toBlob(r, type, q));
+  $('bgDlPng').onclick = async () => { const b = await canvasBlob('image/png'); if (b) downloadBlob(b, 'onno-edited.png'); };
   $('bgDlJpg').onclick = async () => {
-    if (!S.subject) return;
-    const cv = document.createElement('canvas');
-    cv.width = S.outW; cv.height = S.outH;
-    const c = cv.getContext('2d');
-    // JPG has no alpha: composite over the chosen background
-    // (white when Transparent is selected).
-    if (S.bg.kind === 'color') { c.fillStyle = S.bg.value; c.fillRect(0, 0, cv.width, cv.height); }
-    else if (S.bg.kind === 'preset') { BG_PRESETS[S.bg.value].draw(c, cv.width, cv.height); }
-    else if (S.bg.kind === 'image' && S.bgImg) {
-      const sc = Math.max(cv.width / S.bgImg.naturalWidth, cv.height / S.bgImg.naturalHeight);
-      const dw = S.bgImg.naturalWidth * sc, dh = S.bgImg.naturalHeight * sc;
-      c.drawImage(S.bgImg, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
-    } else { c.fillStyle = '#ffffff'; c.fillRect(0, 0, cv.width, cv.height); }
-    c.drawImage(S.subject, 0, 0);
-    const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.92));
-    if (blob) downloadBlob(blob, 'onno-nobg.jpg');
+    // JPG has no alpha: if the background is transparent,
+    // composite over white for this download only.
+    if (S.bg.kind === 'transparent') {
+      const cv = document.createElement('canvas');
+      cv.width = $('bgCanvas').width; cv.height = $('bgCanvas').height;
+      const c = cv.getContext('2d');
+      c.fillStyle = '#ffffff'; c.fillRect(0, 0, cv.width, cv.height);
+      c.drawImage($('bgCanvas'), 0, 0);
+      const b = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.92));
+      if (b) downloadBlob(b, 'onno-edited.jpg');
+      return;
+    }
+    const b = await canvasBlob('image/jpeg', 0.92);
+    if (b) downloadBlob(b, 'onno-edited.jpg');
+  };
+  $('bgDlWebp').onclick = async () => { const b = await canvasBlob('image/webp', 0.92); if (b) downloadBlob(b, 'onno-edited.webp'); };
+  $('bgSaveFiles').onclick = async () => {
+    const b = await canvasBlob('image/png');
+    if (!b) return;
+    try {
+      const f = await uploadUserFile(new File([b], 'onno-edited.png', { type: 'image/png' }));
+      msg('💾 ' + (f && f.name ? f.name : 'onno-edited.png'), true);
+    } catch { msg(t('bgError')); }
+  };
+
+  /* ----- batch removal + ZIP ----- */
+  const paintBatch = () => {
+    const box = $('bgBatchList');
+    if (!box) return;
+    box.innerHTML = S.batch.length ? `<div class="list">${S.batch.map((it, i) => `<div class="item"><span class="k" style="flex:1">🖼️ ${esc(it.name)}<br><small style="color:var(--muted)">${esc(it.status)}</small></span>${it.blob ? `<span class="v"><button class="link-btn" data-bg-batch-dl="${i}">⬇</button></span>` : ''}</div>`).join('')}</div>` : '';
+    box.querySelectorAll('[data-bg-batch-dl]').forEach((el) => el.addEventListener('click', () => {
+      const it = S.batch[Number(el.getAttribute('data-bg-batch-dl'))];
+      if (it && it.blob) downloadBlob(it.blob, it.name.replace(/\.[^.]+$/, '') + '-nobg.png');
+    }));
+    $('bgBatchRun').style.display = S.batch.length ? '' : 'none';
+    $('bgBatchZip').style.display = S.batch.some((it) => it.blob) ? '' : 'none';
+  };
+  $('bgBatchChoose').onclick = () => $('bgBatchFile').click();
+  $('bgBatchFile').onchange = () => {
+    S.batch = [...$('bgBatchFile').files].slice(0, 12).map((f) => ({ file: f, name: f.name, status: t('bgWaiting'), blob: null }));
+    paintBatch();
+  };
+  $('bgBatchRun').onclick = async () => {
+    const O = window.ONNO_ONNX;
+    let sess;
+    try { sess = await ortSession('u2netp-fixed.onnx'); } catch { msg(t('bgError')); return; }
+    const ort = sess.__ort;
+    for (const it of S.batch) {
+      if (it.blob) continue;
+      it.status = t('bgInProgress'); paintBatch();
+      try {
+        const loaded = await loadImgEl(it.file);
+        const img = loaded.img;
+        const small = document.createElement('canvas');
+        small.width = SZ; small.height = SZ;
+        const sctx = small.getContext('2d', { willReadFrequently: true });
+        sctx.drawImage(img, 0, 0, SZ, SZ);
+        const px = sctx.getImageData(0, 0, SZ, SZ).data;
+        const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', O.u2netInput(px, SZ), [1, 3, SZ, SZ]) });
+        const alpha = O.maskAlpha(out[sess.outputNames[0]].data);
+        const W = img.naturalWidth, H = img.naturalHeight;
+        const cap = Math.min(1, 4096 / Math.max(W, H));
+        const oW = Math.max(1, Math.round(W * cap)), oH = Math.max(1, Math.round(H * cap));
+        const maskCv = document.createElement('canvas');
+        maskCv.width = SZ; maskCv.height = SZ;
+        const mctx = maskCv.getContext('2d');
+        const mImg = mctx.createImageData(SZ, SZ);
+        for (let i = 0; i < SZ * SZ; i++) { mImg.data[i * 4] = 255; mImg.data[i * 4 + 1] = 255; mImg.data[i * 4 + 2] = 255; mImg.data[i * 4 + 3] = alpha[i]; }
+        mctx.putImageData(mImg, 0, 0);
+        const full = document.createElement('canvas');
+        full.width = oW; full.height = oH;
+        const fctx = full.getContext('2d');
+        fctx.drawImage(img, 0, 0, oW, oH);
+        fctx.globalCompositeOperation = 'destination-in';
+        fctx.drawImage(maskCv, 0, 0, oW, oH);
+        URL.revokeObjectURL(loaded.url);
+        it.blob = await new Promise((r) => full.toBlob(r, 'image/png'));
+        it.status = it.blob ? t('bgDone') : t('bgError');
+      } catch { it.status = t('bgError'); }
+      paintBatch();
+    }
+  };
+  $('bgBatchZip').onclick = async () => {
+    const done = S.batch.filter((it) => it.blob);
+    if (!done.length) return;
+    const entries = [];
+    for (const it of done) {
+      entries.push({ name: it.name.replace(/\.[^.]+$/, '') + '-nobg.png', data: new Uint8Array(await it.blob.arrayBuffer()) });
+    }
+    const zip = E().zipStore(entries);
+    downloadBlob(new Blob([zip], { type: 'application/zip' }), 'onno-batch.zip');
   };
 }
 
