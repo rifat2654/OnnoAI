@@ -844,6 +844,7 @@ function agentsView() {
           <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px">
             <button class="chip" data-mchat="${a.id}" style="cursor:pointer">${t('chatBtn')}</button>
             <button class="chip" data-medit="${a.id}" style="cursor:pointer">${t('editBtn')}</button>
+            <button class="chip" data-mdup="${a.id}" style="cursor:pointer">${t('duplicateBtn')}</button>
             ${a.visibility === 'private' || a.approval === 'rejected'
               ? `<button class="chip" data-msubmit="${a.id}" style="cursor:pointer">${t('submitPublicBtn')}</button>`
               : `<button class="chip" data-mwithdraw="${a.id}" style="cursor:pointer">${t('withdrawBtn')}</button>`}
@@ -876,6 +877,13 @@ function agentsView() {
   const refreshMine = async () => { await openAgents(); state.agentTab = 'mine'; agentsView(); };
   $app.querySelectorAll('[data-mchat]').forEach((b) => b.addEventListener('click', () => { const a = mine.find((x) => x.id === Number(b.dataset.mchat)); if (a) { haptic(); agentChat(a); } }));
   $app.querySelectorAll('[data-medit]').forEach((b) => b.addEventListener('click', () => { const a = mine.find((x) => x.id === Number(b.dataset.medit)); if (a) { haptic(); builderView(a, null); } }));
+  $app.querySelectorAll('[data-mdup]').forEach((b) => b.addEventListener('click', async () => {
+    const id = Number(b.dataset.mdup);
+    const { ok, data } = await apiSend(`/api/me/agents/${id}/duplicate`, 'POST', {});
+    const m = document.getElementById('mm' + id);
+    if (ok) { haptic('success'); if (m) formMsg(m, t('duplicatedMsg'), true); await refreshMine(); }
+    else if (m) formMsg(m, et(data.error) || t('couldNotSaveAgent'));
+  }));
   $app.querySelectorAll('[data-msubmit]').forEach((b) => b.addEventListener('click', async () => {
     const id = Number(b.dataset.msubmit);
     const { ok, data } = await apiSend(`/api/me/agents/${id}/submit`, 'POST', {});
@@ -919,6 +927,12 @@ function builderView(existing, prefill) {
       </select></div>
     <div class="field"><label>${t('toolsLabel')}</label><div id="bTools" style="display:flex;flex-direction:column;gap:6px"><p class="sub">${t('thinking')}</p></div>
     <p class="sub" style="margin:6px 2px 0">${t('toolsHint')}</p></div>
+    <div class="field"><label for="bModel">${t('modelLabel')}</label>
+      <select id="bModel" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <option value="">${t('modelAutoOption')}</option>
+      </select></div>
+    <div class="field"><label>${t('kbAgentLabel')}</label><div id="bKb" style="display:flex;flex-direction:column;gap:6px"><p class="sub">${t('thinking')}</p></div>
+    <p class="sub" style="margin:6px 2px 0">${t('kbAgentHint')}</p></div>
     <button class="btn" id="bSave" style="width:100%">${t('saveAgentBtn')}</button>
     <p class="form-msg" id="bMsg"></p>
     <button class="btn" id="bBack" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:10px">${t('backToAgents')}</button>`;
@@ -931,6 +945,36 @@ function builderView(existing, prefill) {
     box.innerHTML = state.toolCatalog.map((tool) => `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-tool="${tool.id}" ${preChecked.includes(tool.id) ? 'checked' : ''}> <span>${esc(tool.name)} — <span class="sub">${esc(tool.description)}</span></span></label>`).join('') || `<p class="sub">${t('loadError')}</p>`;
   };
   renderTools(v.tools || []);
+  // Model Picker (Stage 2 step 3): options come from GET /api/models —
+  // the same registry-eligible list the chat model picker uses.
+  const renderModels = async () => {
+    if (!state.modelsCache) { const r = await apiGet('/api/models'); state.modelsCache = r.ok ? (r.data.models || []) : []; }
+    const sel = document.getElementById('bModel');
+    if (!sel) return;
+    sel.innerHTML = `<option value="">${t('modelAutoOption')}</option>` + state.modelsCache.map((m) => `<option value="${esc(m.id)}" ${v.model === m.id ? 'selected' : ''}>${esc(m.displayName)} · ${esc(m.provider)}</option>`).join('');
+    if (v.model && !state.modelsCache.some((m) => m.id === v.model)) sel.value = '';
+  };
+  renderModels();
+  // Per-Agent Knowledge Base (Stage 2 step 3): checkboxes of the
+  // user's own KB documents; for an existing agent the attached set
+  // comes from the agent's KB endpoint.
+  const renderKb = async () => {
+    const box = document.getElementById('bKb');
+    if (!box) return;
+    let docs = [], attachedIds = [];
+    if (existing) {
+      const r = await apiGet(`/api/me/agents/${existing.id}/kb`);
+      if (r.ok) { docs = r.data.available || []; attachedIds = (r.data.attached || []).map((d) => d.id); }
+    } else {
+      const r = await apiGet('/api/kb/documents');
+      if (r.ok) docs = r.data.documents || [];
+    }
+    if (!document.getElementById('bKb')) return;
+    box.innerHTML = docs.length
+      ? docs.map((d) => `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-kbdoc="${d.id}" ${attachedIds.includes(d.id) ? 'checked' : ''}> <span>${esc(d.title)} <span class="sub">(${d.chunks})</span></span></label>`).join('')
+      : `<p class="sub">${t('kbNoDocs')}</p>`;
+  };
+  renderKb();
   const tierSel = document.getElementById('bTier');
   tierSel.onchange = () => {
     if (v.tiers && v.tiers[tierSel.value]) renderTools(v.tiers[tierSel.value].tools || []);
@@ -938,19 +982,27 @@ function builderView(existing, prefill) {
   document.getElementById('bSave').onclick = async () => {
     const tools = [...document.querySelectorAll('[data-tool]:checked')].map((c) => c.dataset.tool);
     const promptVal = document.getElementById('bPrompt').value;
+    const modelVal = (document.getElementById('bModel') || {}).value || '';
     let body = { name: document.getElementById('bName').value, icon: document.getElementById('bIcon').value,
       category: document.getElementById('bCategory').value, description: document.getElementById('bDesc').value,
-      systemPrompt: promptVal, tier: tierSel.value, tools };
+      systemPrompt: promptVal, tier: tierSel.value, tools, model: modelVal };
     // From a template with an UNEDITED prompt: let the server compose the
-    // tier's prompt + tools authoritatively.
+    // tier's prompt + tools authoritatively. (model rides along — the
+    // server's template branch spreads the body before overriding.)
     if (!existing && v.templateId && promptVal.trim() === (v.systemPrompt || '').trim()) {
-      body = { templateId: v.templateId, tier: tierSel.value, name: body.name };
+      body = { templateId: v.templateId, tier: tierSel.value, name: body.name, model: modelVal };
     }
     const m = document.getElementById('bMsg');
     const { ok, data } = existing
       ? await apiSend(`/api/me/agents/${existing.id}`, 'PUT', body)
       : await apiSend('/api/me/agents', 'POST', body);
     if (!ok) { formMsg(m, et(data.error) || t('couldNotSaveAgent')); return; }
+    // Per-Agent KB selection saves with the agent; a failure here is
+    // reported honestly instead of silently dropping the selection.
+    const agentId = existing ? existing.id : data.agent.id;
+    const kbIds = [...document.querySelectorAll('[data-kbdoc]:checked')].map((c) => Number(c.dataset.kbdoc));
+    const kbRes = await apiSend(`/api/me/agents/${agentId}/kb`, 'PUT', { documentIds: kbIds });
+    if (!kbRes.ok) { formMsg(m, t('kbSaveFailed')); return; }
     haptic('success');
     state.builderDraft = null;
     await openAgents(); state.agentTab = 'mine'; agentsView();
@@ -997,6 +1049,7 @@ async function agentDetail(id) {
   $app.innerHTML = `
     <div class="detail-hero"><span class="agent-icon" style="margin:0 auto">${esc(a.icon)}</span>
       <h1 style="margin-top:10px">${esc(a.name)}</h1><span class="badge">${esc(a.category).toUpperCase()}</span>
+      ${a.model ? `<p class="muted" style="margin-top:6px">🧠 ${t('modelLabel')}: ${esc(a.model)}</p>` : ''}
       <p>${esc(a.description || '')}</p></div>
     ${state.aiConfigured
       ? `<button class="btn" id="startChatBtn" style="width:100%">${t('startChat')}</button>`

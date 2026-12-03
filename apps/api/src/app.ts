@@ -13,7 +13,7 @@ import {
   getUser, registerUser, countUsers,
   createProduct, updateProduct, getProduct, setProductStatus, setProductFiles, deleteProduct, listProducts,
   createAgent, updateAgent, getAgent, setAgentStatus, deleteAgent, listAgents, listAgentsByOwner, canAccessAgent, createWebUser,
-  createUserAgent, countAgentsByOwner, setAgentPublication, listPendingSubmissions, MAX_USER_AGENTS, type AgentInput, type User, countUserActivity, settingsAreDefault,
+  createUserAgent, countAgentsByOwner, setAgentPublication, listPendingSubmissions, MAX_USER_AGENTS, duplicateAgent, type AgentInput, type User, countUserActivity, settingsAreDefault,
   addAgentMessage, listAgentMessages, countAgentMessages, clearAgentMessages,
   createConversation, getConversation, listConversations, ensureActiveConversation, listConversationMessages, deleteConversation,
   renameConversation, setConversationPinned, setConversationArchived, setConversationSettings,
@@ -43,7 +43,7 @@ import {
   CheckoutError,
 } from './agentPayments.js';
 import { detectKind, extractText, documentTurnText } from './files.js';
-import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, kbContextBlock, type KbHit } from './kb.js';
+import { ingestDocument, listKbDocuments, removeKbDocument, retrieveKb, retrieveKbScoped, kbContextBlock, listAgentKbDocIds, listAgentKbDocuments, setAgentKbDocs, type KbHit } from './kb.js';
 import { listMemories, addMemory, deleteMemory, memoryContextBlock } from './memories.js';
 import { searchStatus, webSearch, initSearchQuota } from './search.js';
 import { tavilyExtract, tavilyMap, tavilyCrawl } from './tavily.js';
@@ -978,8 +978,38 @@ export function createApp(db: Db) {
     return { input: { name, icon, category, description, systemPrompt, model, tier, tools } };
   }
 
+  /** The create gate shared by agent creation AND duplication
+   *  (Stage 2 step 3): first creation activates the one-time trial;
+   *  plan agent limits apply; MAX_USER_AGENTS is the absolute
+   *  ceiling. Returns the rejection to send, or null when allowed. */
+  function agentCreateGate(u: User): { status: number; body: { error: string; code: string } } | null {
+    startTrialIfEligible(db, u.id);
+    const ent = agentEntitlement(db, u);
+    if (!ent.canUse) {
+      return { status: 403, body: { error: 'Your Onno Agents free trial has ended. Subscribe to a plan to create new agents — your existing agents and data are safe.', code: 'AGENT_TRIAL_EXPIRED' } };
+    }
+    const planAgentLimit = Math.min(ent.plan?.quotas.agents ?? 0, MAX_USER_AGENTS);
+    if (countAgentsByOwner(db, u.id) >= planAgentLimit) {
+      return { status: 403, body: { error: `Your current plan allows up to ${planAgentLimit} agents.`, code: 'AGENT_LIMIT' } };
+    }
+    return null;
+  }
+
+  /** Model Picker validation for the user builder (Stage 2 step 3):
+   *  a user-picked model must be one the registry currently offers
+   *  as selectable — the same rule the chat model picker enforces.
+   *  (The Owner Dashboard keeps its free-text field by design.)
+   *  Sends the 400 itself and returns false when rejected. */
+  async function builderModelOk(res: express.Response, model: string | null | undefined): Promise<boolean> {
+    if (!model) return true;
+    const { eligible } = await eligibleModels();
+    if (eligible.some((m) => m.id === model)) return true;
+    res.status(400).json({ error: 'This model is not available. Please choose one from the list.', code: 'MODEL_NOT_AVAILABLE' });
+    return false;
+  }
+
   /** Builder: create a private agent (Phase 3). Born private; public needs Owner approval. */
-  app.post('/api/me/agents', (req, res) => {
+  app.post('/api/me/agents', async (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     // Phase 6: creating from a template + tier composes the prompt and
@@ -998,31 +1028,26 @@ export function createApp(db: Db) {
     }
     const v = validAgentBody(req.body);
     if ('error' in v) return res.status(400).json({ error: v.error });
+    if (!(await builderModelOk(res, v.input.model))) return;
     // Agents billing (2026-12-02): creating your first agent ACTIVATES
     // the one-time 30-day free trial. Plan agent limits then apply
     // (MAX_USER_AGENTS stays as an absolute safety ceiling).
-    startTrialIfEligible(db, u.id);
-    const ent = agentEntitlement(db, u);
-    if (!ent.canUse) {
-      return res.status(403).json({ error: 'Your Onno Agents free trial has ended. Subscribe to a plan to create new agents — your existing agents and data are safe.', code: 'AGENT_TRIAL_EXPIRED' });
-    }
-    const planAgentLimit = Math.min(ent.plan?.quotas.agents ?? 0, MAX_USER_AGENTS);
-    if (countAgentsByOwner(db, u.id) >= planAgentLimit) {
-      return res.status(403).json({ error: `Your current plan allows up to ${planAgentLimit} agents.`, code: 'AGENT_LIMIT' });
-    }
+    const gate = agentCreateGate(u);
+    if (gate) return res.status(gate.status).json(gate.body);
     return res.status(201).json({ agent: ownerAgent(createUserAgent(db, u.id, v.input)) });
   });
 
   /** Builder: edit my own agent. Editing a PUBLIC agent returns it to pending
    *  approval (it leaves the catalog until the Owner re-approves) — the public
    *  can never be silently swapped. */
-  app.put('/api/me/agents/:id', (req, res) => {
+  app.put('/api/me/agents/:id', async (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const a = getAgent(db, Number(req.params.id));
     if (!a || a.owner_user_id !== u.id) return res.status(404).json({ error: 'Agent not found' });
     const v = validAgentBody(req.body);
     if ('error' in v) return res.status(400).json({ error: v.error });
+    if (!(await builderModelOk(res, v.input.model))) return;
     let updated = updateAgent(db, a.id, v.input)!;
     if (updated.visibility === 'public' && updated.approval === 'approved') {
       updated = setAgentPublication(db, a.id, 'public', 'pending')!;
@@ -1057,6 +1082,46 @@ export function createApp(db: Db) {
     const a = getAgent(db, Number(req.params.id));
     if (!a || a.owner_user_id !== u.id) return res.status(404).json({ error: 'Agent not found' });
     return res.json({ agent: ownerAgent(setAgentPublication(db, a.id, 'private', 'approved')!) });
+  });
+
+  /** Builder: duplicate an agent (Stage 2 step 3). Any agent the
+   *  user may access (their own, or a public approved one — incl.
+   *  official agents, as a starting point) becomes a NEW private
+   *  agent owned by them. Creation gates apply exactly as for a
+   *  fresh agent: a duplicate is a new agent. */
+  app.post('/api/me/agents/:id/duplicate', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || isSystemAgent(a) || !canAccessAgent(a, u.id)) return res.status(404).json({ error: 'Agent not found' });
+    const gate = agentCreateGate(u);
+    if (gate) return res.status(gate.status).json(gate.body);
+    return res.status(201).json({ agent: ownerAgent(duplicateAgent(db, a, u.id)) });
+  });
+
+  /** Per-Agent Knowledge Base (Stage 2 step 3): the agent owner's
+   *  attached documents + their full KB list to pick from. */
+  app.get('/api/me/agents/:id/kb', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || a.owner_user_id !== u.id) return res.status(404).json({ error: 'Agent not found' });
+    const pub = (d: { id: number; file_id: number; title: string; chunk_count: number; created_at: string }) =>
+      ({ id: d.id, fileId: d.file_id, title: d.title, chunks: d.chunk_count, createdAt: d.created_at });
+    return res.json({ attached: listAgentKbDocuments(db, a.id).map(pub), available: listKbDocuments(db, u.id).map(pub) });
+  });
+
+  /** Replace an agent's attached KB documents (owner only; ids are
+   *  validated against the owner's own KB inside setAgentKbDocs —
+   *  foreign ids are dropped, never linked). */
+  app.put('/api/me/agents/:id/kb', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const a = getAgent(db, Number(req.params.id));
+    if (!a || a.owner_user_id !== u.id) return res.status(404).json({ error: 'Agent not found' });
+    const ids = Array.isArray(req.body?.documentIds) ? req.body.documentIds.map((x: unknown) => Number(x)).filter((n: number) => Number.isInteger(n)) : [];
+    const linked = setAgentKbDocs(db, a.id, u.id, ids);
+    return res.json({ attachedIds: linked });
   });
 
   /** Owner-only live diagnostics: performs ONE real provider call and reports
@@ -1299,9 +1364,18 @@ export function createApp(db: Db) {
       .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
     const attached = Number.isInteger(req.body?.fileId) ? resolveChatAttachment(u.id, Number(req.body.fileId), message) : null;
     const agentTools = validTools((() => { try { return JSON.parse(a.tools_json ?? '[]'); } catch { return []; } })());
+    // Per-Agent KB (Stage 2 step 3): documents attached to THIS
+    // agent scope both the prompt augmentation and the kb_search
+    // tool. The knowledge belongs to the agent's owner (attached
+    // deliberately in the builder), so retrieval runs under the
+    // owner's id — a published agent answers from its documents
+    // for every chatter, like its system prompt does. The
+    // chatter's own KB is never read into someone else's agent.
+    const agentKbDocIds = a.owner_user_id != null ? listAgentKbDocIds(db, a.id) : [];
+    const agentKb = agentKbDocIds.length ? { docIds: agentKbDocIds, ownerId: a.owner_user_id! } : undefined;
     let result: Awaited<ReturnType<typeof engineComplete>>;
     try {
-      const agentAug = augmentChatPrompt(u.id, a.system_prompt + languageRule(db, u.id), message);
+      const agentAug = augmentChatPrompt(u.id, a.system_prompt + languageRule(db, u.id), message, agentKb);
       const fullPrompt = agentAug.systemPrompt + toolInstruction(agentTools);
       result = await engineComplete(db, {
         systemPrompt: fullPrompt, history,
@@ -1313,7 +1387,7 @@ export function createApp(db: Db) {
       // model answer with the actual result (one tool round per send).
       const call = agentTools.length ? extractToolCall(result.text) : null;
       if (call && agentTools.includes(call.tool)) {
-        const toolResult = await runTool(db, call.tool, call.args, { userId: u.id });
+        const toolResult = await runTool(db, call.tool, call.args, { userId: u.id, kbDocIds: agentKb?.docIds, kbUserId: agentKb?.ownerId });
         logToolRun(db, a.id, u.id, call.tool, call.args, toolResult);
         const second = await engineComplete(db, {
           systemPrompt: fullPrompt, history,
@@ -1390,13 +1464,23 @@ export function createApp(db: Db) {
   /** Phase 4: append the user's saved memories (when Memory is on) and
    *  Knowledge Base excerpts (when KB chat is on) to a chat system prompt.
    *  Returns the KB hits used so the reply can cite real sources. */
-  function augmentChatPrompt(userId: number, basePrompt: string, message: string): { systemPrompt: string; kbHits: KbHit[] } {
+  function augmentChatPrompt(userId: number, basePrompt: string, message: string, agentKb?: { docIds: number[]; ownerId: number }): { systemPrompt: string; kbHits: KbHit[] } {
     let systemPrompt = basePrompt;
     let kbHits: KbHit[] = [];
     try {
       const st = getSettings(db, userId);
       if (st.memoryEnabled) systemPrompt += memoryContextBlock(db, userId);
-      if (st.kbChatEnabled) {
+      if (agentKb && agentKb.docIds.length) {
+        // Per-Agent KB (Stage 2 step 3): an agent WITH documents
+        // attached reads ONLY those — its own knowledge base, not
+        // gated by the chatter's general KB-in-chat toggle, and the
+        // general KB is not mixed in. The chunks are looked up
+        // under the AGENT OWNER's id: the knowledge belongs to the
+        // agent, so a published agent answers from it for everyone,
+        // exactly like its system prompt already does.
+        kbHits = retrieveKbScoped(db, agentKb.ownerId, agentKb.docIds, message, 4);
+        systemPrompt += kbContextBlock(kbHits);
+      } else if (st.kbChatEnabled) {
         kbHits = retrieveKb(db, userId, message, 4);
         systemPrompt += kbContextBlock(kbHits);
       }

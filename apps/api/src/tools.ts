@@ -12,7 +12,7 @@
  * honestly reports when none is configured), code_check really parses.
  */
 import type { Db } from './db.js';
-import { retrieveKb } from './kb.js';
+import { retrieveKb, retrieveKbScoped } from './kb.js';
 import { webSearch } from './search.js';
 import { tavilyExtract } from './tavily.js';
 import { staticCheck } from './code.js';
@@ -102,7 +102,7 @@ export function extractToolCall(text: string): { tool: string; args: Record<stri
 
 /* ---- Execution ---- */
 export interface ToolRunResult { ok: boolean; text: string }
-export async function runTool(db: Db, toolId: string, args: Record<string, unknown>, ctx: { userId: number }): Promise<ToolRunResult> {
+export async function runTool(db: Db, toolId: string, args: Record<string, unknown>, ctx: { userId: number; kbDocIds?: number[]; kbUserId?: number }): Promise<ToolRunResult> {
   try {
     switch (toolId) {
       case 'calculator': {
@@ -115,8 +115,13 @@ export async function runTool(db: Db, toolId: string, args: Record<string, unkno
         return { ok: true, text: `Now: ${dhaka} (Asia/Dhaka) · ${now.toISOString()} (UTC)` };
       }
       case 'kb_search': {
-        const hits = retrieveKb(db, ctx.userId, String(args.query ?? ''), 4);
-        if (!hits.length) return { ok: true, text: 'No matching passages were found in the Knowledge Base.' };
+        // Per-Agent KB (Stage 2 step 3): when the chatting agent has
+        // documents attached, the tool searches ONLY those; otherwise
+        // it searches the user's Knowledge Base as before.
+        const hits = ctx.kbDocIds
+          ? retrieveKbScoped(db, ctx.kbUserId ?? ctx.userId, ctx.kbDocIds, String(args.query ?? ''), 4)
+          : retrieveKb(db, ctx.userId, String(args.query ?? ''), 4);
+        if (!hits.length) return { ok: true, text: ctx.kbDocIds ? 'No matching passages were found in this agent\'s Knowledge Base documents.' : 'No matching passages were found in the Knowledge Base.' };
         return { ok: true, text: hits.map((h, i) => `[${i + 1}] (from "${h.title}", part ${h.chunkIndex + 1}) ${h.text}`).join('\n\n') };
       }
       case 'web_search': {

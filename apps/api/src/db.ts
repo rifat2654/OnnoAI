@@ -912,6 +912,16 @@ export function migrate(db: Db): void {
     text TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_kb_chunks_user ON kb_chunks(user_id, kb_document_id);
+  -- Per-Agent Knowledge Base links (Agents Stage 2, step 3): an
+  -- agent reads ONLY the KB documents linked here. The documents
+  -- stay owned by the agent's owner in kb_documents.
+  CREATE TABLE IF NOT EXISTS agent_kb_documents (
+    agent_id INTEGER NOT NULL REFERENCES agents(id),
+    kb_document_id INTEGER NOT NULL REFERENCES kb_documents(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (agent_id, kb_document_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_agent_kb_agent ON agent_kb_documents(agent_id);
   CREATE TABLE IF NOT EXISTS user_memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -1354,9 +1364,27 @@ export function setAgentStatus(db: Db, id: number, status: 'draft' | 'published'
   db.prepare(`UPDATE agents SET status=?, updated_at=datetime('now') WHERE id=?`).run(status, id);
   return getAgent(db, id);
 }
+/** Duplicate an agent into a NEW private agent owned by
+ *  `newOwnerUserId` (Agents Stage 2, step 3). Copies the full
+ *  configuration (prompt, model, tier, tools) and the KB links
+ *  whose documents the new owner owns — never conversations,
+ *  messages, usage or reviews: a copy starts with a clean slate. */
+export function duplicateAgent(db: Db, source: Agent, newOwnerUserId: number): Agent {
+  const r = db.prepare(`INSERT INTO agents (name, icon, category, description, system_prompt, model, status, owner_user_id, visibility, approval, created_by, tier, tools_json)
+    VALUES (?, ?, ?, ?, ?, ?, 'published', ?, 'private', 'approved', ?, ?, ?)`)
+    .run(`${source.name} (copy)`.slice(0, 80), source.icon, source.category, source.description, source.system_prompt,
+      source.model ?? null, newOwnerUserId, newOwnerUserId, source.tier ?? 'starter', source.tools_json ?? '[]');
+  const copy = getAgent(db, Number(r.lastInsertRowid))!;
+  db.prepare(`INSERT OR IGNORE INTO agent_kb_documents (agent_id, kb_document_id)
+    SELECT ?, l.kb_document_id FROM agent_kb_documents l JOIN kb_documents d ON d.id = l.kb_document_id
+    WHERE l.agent_id = ? AND d.user_id = ?`).run(copy.id, source.id, newOwnerUserId);
+  return copy;
+}
+
 export function deleteAgent(db: Db, id: number): boolean {
   // Usage rows survive as accounting history; release their FK references.
   db.prepare('UPDATE ai_usage SET agent_id = NULL WHERE agent_id = ?').run(id);
+  db.prepare('DELETE FROM agent_kb_documents WHERE agent_id = ?').run(id);
   db.prepare(`UPDATE ai_usage SET conversation_id = NULL
     WHERE conversation_id IN (SELECT id FROM agent_conversations WHERE agent_id = ?)`).run(id);
   db.prepare('DELETE FROM agent_messages WHERE agent_id = ?').run(id);
