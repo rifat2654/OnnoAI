@@ -54,6 +54,7 @@ import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './age
 import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, executeWorkflowRun, getRun, listRuns, decideRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig } from './flow.js';
 import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
+import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { readFileSync } from 'node:fs';
 import {
   admit, finalize, getStoredPair, getUsageSummary, getOwnerUsageTotals, getOwnerAnalytics,
@@ -607,6 +608,56 @@ export function createApp(db: Db) {
       memoryEnabled: typeof req.body?.memoryEnabled === 'boolean' ? req.body.memoryEnabled : cur.memoryEnabled,
     };
     return res.json({ settings: saveSettings(db, u.id, next) });
+  });
+
+  /* ---------- Secure Credential Vault (Agents Stage 2, step 1) ----------
+   * Metadata-only API: a stored secret is NEVER returned by any route.
+   * Decryption exists solely inside server-side connector code
+   * (vault.ts getCredentialPayload — deliberately not routed). */
+  app.get('/api/vault/status', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json({ configured: vaultConfigured(), providers: VAULT_PROVIDERS.map((p) => ({ id: p.id, name: p.name, fields: p.fields.map((f) => ({ key: f.key, required: f.required })) })) });
+  });
+  app.get('/api/vault/credentials', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json({ configured: vaultConfigured(), credentials: listCredentials(db, u.id) });
+  });
+  app.post('/api/vault/credentials', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    try {
+      const meta = storeCredential(db, u.id, String(req.body?.provider ?? ''), String(req.body?.label ?? ''), req.body?.fields);
+      return res.status(201).json({ credential: meta });
+    } catch (e) {
+      if (e instanceof VaultNotConfiguredError) return res.status(503).json({ code: e.code, error: e.message });
+      if (e instanceof VaultValidationError) return res.status(400).json({ code: e.code, error: e.message });
+      throw e;
+    }
+  });
+  app.put('/api/vault/credentials/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: 'Credential not found.' });
+    try {
+      const meta = updateCredential(db, u.id, id, { label: req.body?.label, fields: req.body?.fields });
+      if (!meta) return res.status(404).json({ error: 'Credential not found.' });
+      return res.json({ credential: meta });
+    } catch (e) {
+      if (e instanceof VaultNotConfiguredError) return res.status(503).json({ code: e.code, error: e.message });
+      if (e instanceof VaultValidationError) return res.status(400).json({ code: e.code, error: e.message });
+      throw e;
+    }
+  });
+  app.delete('/api/vault/credentials/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: 'Credential not found.' });
+    if (!deleteCredential(db, u.id, id)) return res.status(404).json({ error: 'Credential not found.' });
+    return res.json({ ok: true });
   });
 
   // Sign out every web login session for this account (Telegram identity is unaffected).

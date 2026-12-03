@@ -285,6 +285,32 @@ export function migrate(db: Db): void {
     executions INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, month_key)
   );
+  -- Secure Credential Vault (Agents Stage 2, step 1 — 2026-12-03).
+  -- Per-user connector credentials (WooCommerce keys, Meta/Shopify/
+  -- TikTok tokens) stored ONLY as envelope-encrypted ciphertext:
+  -- a random per-record DEK encrypts the JSON payload (AES-256-GCM);
+  -- the DEK itself is wrapped by the env-held master key
+  -- (VAULT_MASTER_KEY, never in the DB). No plaintext secret is ever
+  -- stored in any column; secret_hint holds only the last 4 chars of
+  -- the provider's primary secret for display ("…ab12").
+  CREATE TABLE IF NOT EXISTS vault_credentials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    provider TEXT NOT NULL CHECK (provider IN ('woocommerce', 'meta', 'shopify', 'tiktok')),
+    label TEXT NOT NULL DEFAULT '',
+    secret_hint TEXT NOT NULL DEFAULT '',
+    payload_ct TEXT NOT NULL,
+    payload_nonce TEXT NOT NULL,
+    payload_tag TEXT NOT NULL,
+    dek_wrapped TEXT NOT NULL,
+    dek_nonce TEXT NOT NULL,
+    dek_tag TEXT NOT NULL,
+    key_version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_used_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_vault_user ON vault_credentials(user_id, id);
   -- Agent subscription checkout orders + refunds (2026-12-02). An
   -- order is a checkout record with an invoice; it becomes 'paid'
   -- ONLY through the server-to-server verification pipeline in

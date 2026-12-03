@@ -1635,6 +1635,10 @@ function renderAccount(s) {
     <div class="section-title"><h2>${t('usageTitle')}</h2></div>
     <div class="list" id="usageBox"><div class="item"><span class="k">${t('usageTodayLine', { n: '…' })}</span><span class="v"></span></div></div>
 
+    <div class="section-title"><h2>${t('vaultTitle')}</h2></div>
+    <p class="sub" style="text-align:left;margin:0 2px 10px">${t('vaultIntro')}</p>
+    <div id="vaultBox"><p class="sub" style="text-align:left">…</p></div>
+
     <div class="section-title"><h2>${t('purchasesTitle')}</h2><span>${s.purchases.length} ${s.purchases.length === 1 ? t('orderWord') : t('ordersWord')}</span></div>
     <div class="list">${purchases}</div>
 
@@ -1718,6 +1722,59 @@ function renderAccount(s) {
         : `<div class="item"><span class="k">${t('usageUnlimited')}</span><span class="v"></span></div>`)
       + `<div class="item"><span class="k">${t('creditsLine', { n: fmtNum(data.credits?.balance ?? 0) })}</span><span class="v"></span></div>`;
   })();
+
+  /* Secure Credential Vault card: metadata only — a saved secret is
+   * never shown again; the server returns provider, label and a
+   * last-4 hint. Disconnect deletes the encrypted record. */
+  const VAULT_ICONS = { woocommerce: '🛒', meta: '📘', shopify: '🛍️', tiktok: '🎵' };
+  const VAULT_SECRET_FIELDS = new Set(['consumerKey', 'consumerSecret', 'accessToken', 'refreshToken']);
+  const renderVaultBox = async () => {
+    const box = document.getElementById('vaultBox');
+    if (!box) return;
+    const [st, lr] = await Promise.all([apiGet('/api/vault/status'), apiGet('/api/vault/credentials')]);
+    if (state.view !== 'account' || !document.getElementById('vaultBox')) return;
+    if (!st.ok) { box.innerHTML = `<p class="sub" style="text-align:left">${t('loadError')}</p>`; return; }
+    const creds = lr.ok ? lr.data.credentials : [];
+    const providers = st.data.providers || [];
+    box.innerHTML = `
+      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small></span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
+      ${st.data.configured ? `
+      <div class="form-card" style="margin-top:12px;max-width:none">
+        <div class="field" style="margin-top:0"><label>${t('vaultProvider')}</label>
+          <select id="vaultProvider" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${providers.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>${t('vaultLabel')}</label><input id="vaultLabel" maxlength="80" placeholder="${t('vaultLabelPh')}"></div>
+        <div id="vaultFields"></div>
+        <p class="form-msg" id="vaultMsg"></p>
+        <button class="btn" id="vaultSave" style="width:100%">${t('vaultConnect')}</button>
+      </div>` : `<p class="sub" style="text-align:left;margin-top:10px">${t('vaultNotConfigured')}</p>`}`;
+    box.querySelectorAll('[data-vault-del]').forEach((b) => b.addEventListener('click', () => {
+      const id = Number(b.getAttribute('data-vault-del'));
+      const c = creds.find((x) => x.id === id);
+      openConfirm({ title: t('vaultDisconnect'), text: t('vaultDisconnectConfirm', { name: c ? c.providerName : '' }), okLabel: t('vaultDisconnect'), onOk: async () => { await apiSend('/api/vault/credentials/' + id, 'DELETE', {}); renderVaultBox(); } });
+    }));
+    const provSel = document.getElementById('vaultProvider');
+    if (provSel) {
+      const paintFields = () => {
+        const p = providers.find((x) => x.id === provSel.value);
+        const wrap = document.getElementById('vaultFields');
+        if (!p || !wrap) return;
+        wrap.innerHTML = p.fields.map((f) => `<div class="field"><label>${t('vaultF_' + f.key)}</label><input id="vaultF_${f.key}" type="${VAULT_SECRET_FIELDS.has(f.key) ? 'password' : 'text'}" autocomplete="off"></div>`).join('');
+      };
+      provSel.onchange = paintFields;
+      paintFields();
+      document.getElementById('vaultSave').onclick = async () => {
+        const msg = document.getElementById('vaultMsg');
+        const p = providers.find((x) => x.id === provSel.value);
+        const fields = {};
+        p.fields.forEach((f) => { const el = document.getElementById('vaultF_' + f.key); const v = el ? el.value.trim() : ''; if (v) fields[f.key] = v; });
+        const r = await apiSend('/api/vault/credentials', 'POST', { provider: p.id, label: document.getElementById('vaultLabel').value.trim(), fields });
+        if (!r.ok) { formMsg(msg, et(r.data.error) || t('loadError')); return; }
+        haptic('success');
+        renderVaultBox();
+      };
+    }
+  };
+  renderVaultBox();
 
   const saveSettingsMsg = async (body) => { await apiSend('/api/me/settings', 'PUT', body); };
   const refCopy = document.getElementById('refCopy');

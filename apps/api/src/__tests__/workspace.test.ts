@@ -522,7 +522,7 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=50');
+    expect(html).toContain('app.js?v=51');
   });
 });
 
@@ -577,5 +577,19 @@ describe('Button audit #2 fixes, round 2 (live pass 2 failures, 2026-12-03)', ()
   it('the server catalog serializes the view route (research/studio/kb/code sheets need it)', () => {
     const appTs = readFileSync(new URL('../app.ts', import.meta.url), 'utf8');
     expect(appTs).toContain('view: t.view ?? null');
+  });
+});
+
+describe('Credential Vault Mini App card (Stage 2 step 1)', () => {
+  const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+  it('My Account renders the vault card and wires list/connect/disconnect to the API', () => {
+    expect(appJs).toContain('id="vaultBox"');
+    expect(appJs).toContain("apiGet('/api/vault/status')");
+    expect(appJs).toContain("apiGet('/api/vault/credentials')");
+    expect(appJs).toContain("apiSend('/api/vault/credentials', 'POST'");
+    expect(appJs).toContain("'/api/vault/credentials/' + id, 'DELETE'");
+    expect(appJs).toContain('data-vault-del');
+    // Secret fields render as password inputs.
+    expect(appJs).toContain('VAULT_SECRET_FIELDS');
   });
 });
