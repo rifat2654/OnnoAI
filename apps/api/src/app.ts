@@ -56,8 +56,10 @@ import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, g
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, wooListCoupons, wooCreateCoupon, validateWooCoupon, WooError, type WooCred } from './woocommerce.js';
-import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, verifyMetaSignature, parseMetaWebhook, metaSendMessage, metaReplyToComment, metaOAuthConfigured, metaOAuthUrl, metaExchangeCode, metaListUserPages, MetaError, type MetaCred } from './meta.js';
-import { registerSocialPage, findSocialPage, ingestIncoming, getSocialConfig, setSocialConfig, deleteSocialConfig, listConversationsWithPreview, getConversation as getSocialConversation, listMessages, markConversationRead, setConversationMode, setConversationFollowUp, recordOutgoing } from './social.js';
+import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, verifyMetaSignature, parseMetaWebhook, metaSendMessage, metaReplyToComment, metaOAuthConfigured, metaOAuthUrl, metaExchangeCode, metaListUserPages, metaExchangeBusinessToken, metaListWabaPhones, MetaError, type MetaCred } from './meta.js';
+import { registerSocialPage, findSocialPage, ingestIncoming, ingestIncomingRouted, findWhatsAppNumber, registerWhatsAppNumber, updateMessageStatus, getSocialConfig, setSocialConfig, deleteSocialConfig, listConversationsWithPreview, getConversation as getSocialConversation, listMessages, markConversationRead, setConversationMode, setConversationFollowUp, setConversationOptedOut, recordOutgoing } from './social.js';
+import { parseWhatsAppWebhook, waTestConnection, waGetPhoneInfo, waListTemplates, waSendTemplate, waSendText, WhatsAppError, type WhatsAppCred } from './whatsapp.js';
+import { processIncomingWhatsApp } from './whatsappReply.js';
 import { processIncomingSocial } from './socialReply.js';
 import { getBusinessAnalytics, listExpenses, addExpense, deleteExpense } from './businessAnalytics.js';
 import { getCrmView } from './crm.js';
@@ -640,7 +642,7 @@ export function createApp(db: Db) {
     // resource (Stage 2 step 4/5): the plan's stores quota counts
     // them, and connecting one is an Agents activation point.
     const providerId = String(req.body?.provider ?? '');
-    if (providerId === 'meta' || providerId === 'tiktok' || providerId === 'steadfast') {
+    if (providerId === 'meta' || providerId === 'tiktok' || providerId === 'steadfast' || providerId === 'whatsapp') {
       // Social connections are Agents features too (no stores
       // quota — they are not stores): activation + entitlement.
       startTrialIfEligible(db, u.id);
@@ -893,6 +895,26 @@ export function createApp(db: Db) {
       return res.status(401).json({ error: 'Invalid signature.' });
     }
     try {
+      // WhatsApp Business events share this endpoint + signature
+      // (same Meta app): object 'whatsapp_business_account'.
+      if (req.body?.object === 'whatsapp_business_account') {
+        for (const ev of parseWhatsAppWebhook(req.body)) {
+          const num = findWhatsAppNumber(db, ev.phoneNumberId);
+          if (!num) continue; // a number we do not serve
+          if (ev.kind === 'status') { updateMessageStatus(db, ev.mid, ev.status); continue; }
+          if (!ev.from || !ev.mid) continue;
+          const ing = ingestIncomingRouted(db, {
+            userId: num.userId, credentialId: num.credentialId, channel: 'whatsapp',
+            threadKey: ev.from, peerId: ev.from, peerName: ev.fromName,
+            body: ev.text, externalId: ev.mid,
+            atIso: ev.timestamp ? new Date(ev.timestamp).toISOString() : undefined,
+          });
+          if (ing.stored) {
+            await processIncomingWhatsApp(db, num, ing.conversation, { text: ev.text, type: ev.type, mid: ev.mid });
+          }
+        }
+        return res.status(200).json({ ok: true });
+      }
       const events = parseMetaWebhook(req.body);
       for (const ev of events) {
         const page = findSocialPage(db, ev.targetId);
@@ -940,9 +962,9 @@ export function createApp(db: Db) {
     const b = (req.body ?? {}) as any;
     const credId = Number(b.credentialId);
     const cred = Number.isInteger(credId) && credId > 0
-      ? listCredentials(db, u.id).find((c) => c.id === credId && c.provider === 'meta')
+      ? listCredentials(db, u.id).find((c) => c.id === credId && (c.provider === 'meta' || c.provider === 'whatsapp'))
       : undefined;
-    if (!cred) return res.status(400).json({ error: 'Choose one of your connected Facebook/Instagram accounts.' });
+    if (!cred) return res.status(400).json({ error: 'Choose one of your connected Facebook/Instagram or WhatsApp accounts.' });
     const config = setSocialConfig(db, a.id, {
       credentialId: cred.id,
       autoMessages: Boolean(b.autoMessages), autoComments: Boolean(b.autoComments),
@@ -950,9 +972,13 @@ export function createApp(db: Db) {
       tone: (['friendly', 'formal', 'casual'].includes(b.tone) ? b.tone : 'friendly') as 'friendly' | 'formal' | 'casual',
       language: (['auto', 'bn', 'en'].includes(b.language) ? b.language : 'auto') as 'auto' | 'bn' | 'en',
     });
-    // Make sure the Page routes to this business for webhooks.
+    // Make sure the account routes to this business for webhooks.
     const payload = (() => { try { return getCredentialPayload(db, u.id, cred.id); } catch { return null; } })();
-    if (payload?.pageId) registerSocialPage(db, u.id, cred.id, payload.pageId, payload.igUserId || null, '');
+    if (cred.provider === 'whatsapp') {
+      if (payload?.phoneNumberId) registerWhatsAppNumber(db, u.id, cred.id, payload.phoneNumberId, payload.wabaId || null, payload.displayPhone || '', '');
+    } else if (payload?.pageId) {
+      registerSocialPage(db, u.id, cred.id, payload.pageId, payload.igUserId || null, '');
+    }
     return res.json({ config });
   });
   app.delete('/api/me/agents/:id/social', (req, res) => {
@@ -998,6 +1024,98 @@ export function createApp(db: Db) {
     return res.json({ ok: true });
   });
 
+  /* ---------- WhatsApp Business (WhatsApp program) ----------
+   * Connection (Phase B): manual token connect via the Vault
+   * (works today) + the official Embedded Signup scaffold,
+   * env-gated on the platform Meta app exactly like OAuth —
+   * until META_APP_ID / META_APP_SECRET / META_WA_CONFIG_ID
+   * exist, the routes say so honestly and nothing fakes a
+   * connection. A successful test registers the number's
+   * webhook routing. */
+  async function withWhatsApp(res: any, u: any, credIdRaw: string, fn: (cred: WhatsAppCred, payload: Record<string, string>) => Promise<any>): Promise<any> {
+    const credId = Number(credIdRaw);
+    const meta = Number.isInteger(credId) && credId > 0
+      ? listCredentials(db, u.id).find((c) => c.id === credId && c.provider === 'whatsapp')
+      : undefined;
+    if (!meta) return res.status(404).json({ error: 'WhatsApp connection not found.' });
+    try {
+      const payload = getCredentialPayload(db, u.id, meta.id);
+      if (!payload?.accessToken || !payload?.phoneNumberId) return res.status(404).json({ error: 'WhatsApp connection not found.' });
+      const out = await fn({ accessToken: payload.accessToken, phoneNumberId: payload.phoneNumberId }, payload);
+      return res.json(out);
+    } catch (e) {
+      if (e instanceof VaultNotConfiguredError) return res.status(503).json({ code: e.code, error: 'Secure credential storage is not configured on the server yet.' });
+      if (e instanceof WhatsAppError) {
+        const status = e.code === 'NOT_FOUND' ? 404 : 502;
+        return res.status(status).json({ code: e.code, error: e.message });
+      }
+      throw e;
+    }
+  }
+  const waEmbeddedConfigured = () => Boolean((process.env.META_APP_ID || '').trim() && (process.env.META_APP_SECRET || '').trim() && (process.env.META_WA_CONFIG_ID || '').trim());
+  app.get('/api/whatsapp/embedded/status', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json({ configured: waEmbeddedConfigured(), appId: waEmbeddedConfigured() ? (process.env.META_APP_ID || '').trim() : null, configId: waEmbeddedConfigured() ? (process.env.META_WA_CONFIG_ID || '').trim() : null });
+  });
+  app.post('/api/whatsapp/embedded/exchange', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    if (!waEmbeddedConfigured()) return res.status(503).json({ error: 'WhatsApp Embedded Signup is not configured yet: the platform Meta app (META_APP_ID / META_APP_SECRET / META_WA_CONFIG_ID) has not been set up by the owner.', code: 'WA_EMBEDDED_NOT_CONFIGURED' });
+    if (!vaultConfigured()) return res.status(503).json({ error: 'Secure credential storage is not configured on the server yet.' });
+    const code = String((req.body as any)?.code ?? '');
+    const wabaId = String((req.body as any)?.wabaId ?? '');
+    if (!code || !wabaId) return res.status(400).json({ error: 'The signup did not return a code and WhatsApp Business Account ID.' });
+    startTrialIfEligible(db, u.id);
+    const ent = agentEntitlement(db, u);
+    if (!ent.canUse) return res.status(403).json({ error: 'Your Onno Agents plan is not active right now, so a WhatsApp number cannot be connected.', code: 'AGENT_TRIAL_EXPIRED' });
+    try {
+      const token = await metaExchangeBusinessToken(code);
+      const phones = await metaListWabaPhones(token, wabaId);
+      if (!phones.length) return res.status(400).json({ error: 'No phone number was shared in the signup. Please complete the Embedded Signup flow including a phone number.' });
+      let connected = 0;
+      for (const p of phones) {
+        const phoneNumberId = p.phoneNumberId;
+        const existing = listCredentials(db, u.id).find((c) => {
+          if (c.provider !== 'whatsapp') return false;
+          try { return getCredentialPayload(db, u.id, c.id)?.phoneNumberId === phoneNumberId; } catch { return false; }
+        });
+        const fields = { accessToken: token, phoneNumberId, wabaId, displayPhone: p.displayPhone };
+        if (existing) updateCredential(db, u.id, existing.id, { label: p.verifiedName || existing.label, fields });
+        else storeCredential(db, u.id, 'whatsapp', p.verifiedName || 'WhatsApp Business', fields);
+        const credRow = existing ?? listCredentials(db, u.id).find((c) => {
+          if (c.provider !== 'whatsapp') return false;
+          try { return getCredentialPayload(db, u.id, c.id)?.phoneNumberId === phoneNumberId; } catch { return false; }
+        });
+        if (credRow) registerWhatsAppNumber(db, u.id, credRow.id, phoneNumberId, wabaId, p.displayPhone, p.verifiedName);
+        connected++;
+      }
+      return res.json({ connected });
+    } catch (e) {
+      if (e instanceof MetaError || e instanceof WhatsAppError) return res.status(502).json({ code: e.code, error: e.message });
+      throw e;
+    }
+  });
+
+  app.post('/api/whatsapp/:credId/test', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withWhatsApp(res, u, req.params.credId, async (cred, payload) => {
+      const info = await waTestConnection(cred);
+      registerWhatsAppNumber(db, u.id, Number(req.params.credId), cred.phoneNumberId, payload.wabaId || null, info.displayPhone || payload.displayPhone || '', info.verifiedName);
+      return { connection: info };
+    });
+  });
+  app.get('/api/whatsapp/:credId/info', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withWhatsApp(res, u, req.params.credId, async (cred) => ({ connection: await waGetPhoneInfo(cred) }));
+  });
+  app.get('/api/whatsapp/:credId/templates', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return withWhatsApp(res, u, req.params.credId, async (cred, payload) => ({ templates: await waListTemplates(cred, payload.wabaId || '') }));
+  });
   /* ---------- Steadfast Courier (Product Delivery #4) ----------
    * Balance + consignment status reads; consignment creation is
    * an owner-confirmed write (books a real pickup) — validated
@@ -1122,6 +1240,26 @@ export function createApp(db: Db) {
     let payload: Record<string, string> | null;
     try { payload = getCredentialPayload(db, u.id, conv.credentialId); } catch { payload = null; }
     if (!payload) return res.status(503).json({ error: 'The connected account credentials could not be read.' });
+    // WhatsApp: free-form replies live inside the 24-hour
+    // customer-service window (Phase H). Outside it, only an
+    // approved template may open the conversation.
+    if (conv.channel === 'whatsapp') {
+      if (conv.optedOut) return res.status(400).json({ error: 'This customer has opted out of WhatsApp messages. They can opt back in by messaging START.', code: 'OPTED_OUT' });
+      const lastIn = conv.lastInboundAt ? Date.parse(conv.lastInboundAt) : 0;
+      if (!lastIn || Date.now() - lastIn > 24 * 3600 * 1000) {
+        return res.status(400).json({ error: 'The 24-hour WhatsApp service window has closed for this customer. Send an approved template message to reopen the conversation.', code: 'WINDOW_CLOSED' });
+      }
+      if (!payload.phoneNumberId) return res.status(503).json({ error: 'The WhatsApp connection is missing its phone number ID.' });
+      try {
+        const r = await waSendText({ accessToken: payload.accessToken, phoneNumberId: payload.phoneNumberId }, conv.peerId, text);
+        recordOutgoing(db, conv.id, 'human', text, r.messageId);
+        setConversationMode(db, u.id, conv.id, 'human');
+        return res.json({ ok: true });
+      } catch (e) {
+        if (e instanceof WhatsAppError) return res.status(502).json({ code: e.code, error: e.message });
+        throw e;
+      }
+    }
     const cred: MetaCred = { accessToken: payload.accessToken, pageId: payload.pageId || undefined, igUserId: payload.igUserId || undefined };
     try {
       let externalId: string | null = null;
@@ -1137,6 +1275,32 @@ export function createApp(db: Db) {
       return res.json({ ok: true });
     } catch (e) {
       if (e instanceof MetaError) return res.status(502).json({ code: e.code, error: e.message });
+      throw e;
+    }
+  });
+  /* WhatsApp template send (Phase H): the ONLY way to message
+   * a customer outside the 24h window or after it closed —
+   * an APPROVED template, and never to an opted-out customer. */
+  app.post('/api/inbox/conversations/:id/template', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const conv = getSocialConversation(db, u.id, Number(req.params.id));
+    if (!conv) return res.status(404).json({ error: 'Conversation not found.' });
+    if (conv.channel !== 'whatsapp') return res.status(400).json({ error: 'Template messages are a WhatsApp feature.' });
+    if (conv.optedOut) return res.status(400).json({ error: 'This customer has opted out of WhatsApp messages.', code: 'OPTED_OUT' });
+    const name = String((req.body as any)?.name ?? '').trim();
+    const language = String((req.body as any)?.language ?? 'en_US').trim() || 'en_US';
+    if (!name) return res.status(400).json({ error: 'Choose a template.' });
+    let payload: Record<string, string> | null;
+    try { payload = getCredentialPayload(db, u.id, conv.credentialId); } catch { payload = null; }
+    if (!payload?.phoneNumberId) return res.status(503).json({ error: 'The WhatsApp connection could not be read.' });
+    try {
+      const r = await waSendTemplate({ accessToken: payload.accessToken, phoneNumberId: payload.phoneNumberId }, conv.peerId, name, language);
+      recordOutgoing(db, conv.id, 'human', `[Template: ${name}]`, r.messageId);
+      writeAudit(db, 'user', 'whatsapp_template_sent', { actorUserId: u.id, target: `conversation:${conv.id}`, detail: { template: name, language } });
+      return res.json({ ok: true });
+    } catch (e) {
+      if (e instanceof WhatsAppError) return res.status(502).json({ code: e.code, error: e.message });
       throw e;
     }
   });

@@ -96,6 +96,15 @@ export const VAULT_PROVIDERS: VaultProviderDef[] = [
       { key: 'secretKey', required: true, primary: true },
     ],
   },
+  {
+    id: 'whatsapp', name: 'WhatsApp Business',
+    fields: [
+      { key: 'accessToken', required: true, primary: true },
+      { key: 'phoneNumberId', required: true },
+      { key: 'wabaId', required: false },
+      { key: 'displayPhone', required: false },
+    ],
+  },
 ];
 export const vaultProvider = (id: string): VaultProviderDef | undefined =>
   VAULT_PROVIDERS.find((p) => p.id === id);

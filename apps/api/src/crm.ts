@@ -34,6 +34,9 @@ export interface CrmStoreError { credentialId: number; label: string; error: str
 export interface CrmContact {
   conversationId: number; name: string; channel: string; mode: string;
   followUp: boolean; unreadCount: number; lastMessage: string;
+  /** The channel identity: for WhatsApp this is the customer's
+   *  real phone number (wa_id) from the webhook — never guessed. */
+  peerId: string;
 }
 
 export async function getCrmView(db: Db, userId: number): Promise<{
@@ -83,7 +86,7 @@ export async function getCrmView(db: Db, userId: number): Promise<{
     return tb - ta || b.orders - a.orders;
   });
   const contacts: CrmContact[] = listConversationsWithPreview(db, userId, 100).map((c) => ({
-    conversationId: c.id, name: c.peerName || c.peerId || '—', channel: c.channel, mode: c.mode,
+    conversationId: c.id, name: c.peerName || c.peerId || '—', channel: c.channel, mode: c.mode, peerId: c.peerId,
     followUp: c.followUp, unreadCount: c.unreadCount, lastMessage: c.lastMessage,
   }));
   return { customers, contacts, storeErrors };

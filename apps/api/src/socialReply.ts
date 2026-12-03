@@ -51,9 +51,10 @@ const SENSITIVE_PATTERNS: RegExp[] = [
 ];
 
 const HOURLY_AI_CAP = 20;
-const HOLDING_MESSAGE = 'Thanks for your message! A member of our team will reply to you shortly. 🙏';
+export const HOLDING_MESSAGE = 'Thanks for your message! A member of our team will reply to you shortly. 🙏';
 
-function isSensitive(text: string, extraKeywords: string): boolean {
+/** Shared with the WhatsApp pipeline (same §8 policy). */
+export function isSensitive(text: string, extraKeywords: string): boolean {
   if (SENSITIVE_PATTERNS.some((re) => re.test(text))) return true;
   const kws = extraKeywords.split(/[,\n]/).map((k) => k.trim().toLowerCase()).filter((k) => k.length >= 2);
   const lower = text.toLowerCase();

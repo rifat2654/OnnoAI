@@ -351,6 +351,27 @@ export async function metaExchangeCode(code: string, redirectUri: string): Promi
   return String(long?.access_token ?? short.access_token);
 }
 
+/** Embedded Signup (WhatsApp) code exchange: the JS SDK flow
+ *  returns a code that is exchanged WITHOUT a redirect_uri for
+ *  the business access token. */
+export async function metaExchangeBusinessToken(code: string): Promise<string> {
+  const appId = (process.env.META_APP_ID || '').trim();
+  const appSecret = (process.env.META_APP_SECRET || '').trim();
+  const data = await oauthCall('/oauth/access_token', { client_id: appId, client_secret: appSecret, code });
+  if (!data?.access_token) throw new MetaError('BAD_RESPONSE', 'Meta did not return an access token for the signup code.');
+  return String(data.access_token);
+}
+
+/** The phone numbers shared with a WhatsApp Business Account
+ *  during Embedded Signup. */
+export async function metaListWabaPhones(token: string, wabaId: string): Promise<{ phoneNumberId: string; displayPhone: string; verifiedName: string }[]> {
+  const data = await oauthCall(`/${wabaId}/phone_numbers`, { access_token: token, fields: 'id,display_phone_number,verified_name', limit: '100' });
+  const rows = Array.isArray(data?.data) ? data.data : [];
+  return rows.filter((r: any) => r?.id).map((r: any) => ({
+    phoneNumberId: String(r.id), displayPhone: String(r.display_phone_number ?? ''), verifiedName: String(r.verified_name ?? ''),
+  }));
+}
+
 export interface MetaUserPage { pageId: string; name: string; pageAccessToken: string; igUserId: string | null; igUsername: string | null }
 export async function metaListUserPages(userToken: string): Promise<MetaUserPage[]> {
   const data = await oauthCall('/me/accounts', { access_token: userToken, fields: 'name,access_token,instagram_business_account{id,username}', limit: '100' });

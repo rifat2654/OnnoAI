@@ -1047,7 +1047,7 @@ function showCustomers() {
         ${cs.length ? `<div class="list" style="margin-bottom:12px">${cs.map((c) => `<div class="item"><span class="k"><b>${esc(c.name)}</b><br><small style="color:var(--muted)">${c.orders} ${t('ordersWord')} · ${esc(c.stores.join(', '))}${c.lastOrderAt ? ' · ' + esc(String(c.lastOrderAt).slice(0, 10)) : ''}</small></span><span class="v">${money(c.totals)}</span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('crmNoCustomers')}</p>`}
         <p class="sub" style="text-align:left">${t('crmNameNote')}</p>
         <div class="section-title"><h2>${t('crmContacts')}</h2></div>
-        ${ks.length ? `<div class="list">${ks.map((c) => `<div class="item" data-crm-contact="${c.conversationId}" style="cursor:pointer"><span class="k">${c.channel === 'instagram' || c.channel === 'ig_comment' ? '📸' : c.channel.includes('comment') ? '📝' : '💬'} <b>${esc(c.name)}</b>${c.followUp ? ' ⭐' : ''}${c.unreadCount ? ` <span style="background:var(--accent,#4f8cff);color:#fff;border-radius:9px;padding:0 6px;font-size:11px">${c.unreadCount}</span>` : ''}<br><small style="color:var(--muted)">${esc((c.lastMessage || '').slice(0, 80))}</small></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('crmNoContacts')}</p>`}`;
+        ${ks.length ? `<div class="list">${ks.map((c) => `<div class="item" data-crm-contact="${c.conversationId}" style="cursor:pointer"><span class="k">${c.channel === 'whatsapp' ? '💚' : c.channel === 'instagram' || c.channel === 'ig_comment' ? '📸' : c.channel.includes('comment') ? '📝' : '💬'} <b>${esc(c.name)}</b>${c.followUp ? ' ⭐' : ''}${c.unreadCount ? ` <span style="background:var(--accent,#4f8cff);color:#fff;border-radius:9px;padding:0 6px;font-size:11px">${c.unreadCount}</span>` : ''}<br><small style="color:var(--muted)">${c.channel === 'whatsapp' && c.peerId ? '+' + esc(c.peerId) + ' · ' : ''}${esc((c.lastMessage || '').slice(0, 80))}</small></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('crmNoContacts')}</p>`}`;
       body.querySelectorAll('[data-crm-contact]').forEach((el) => el.addEventListener('click', () => showInboxThread(Number(el.getAttribute('data-crm-contact')))));
     };
     render('');
@@ -1117,10 +1117,53 @@ function showCourier(credId, label) {
   };
 }
 
+/* WhatsApp Business view (WhatsApp program Phase B): the
+ * connection's real state from the Cloud API — business name,
+ * number, quality, status — plus its message templates with
+ * approval status, and the Embedded Signup state (official
+ * one-click connect when the platform Meta app exists; an
+ * honest note + the working token path until then). */
+function showWhatsApp(credId, label) {
+  state.view = 'whatsapp';
+  navRegister('whatsapp:' + credId, () => showWhatsApp(credId, label));
+  $app.innerHTML = `
+    <button class="link-btn" id="waBack">← ${t('back')}</button>
+    <div class="section-title"><h2>💚 ${esc(label || 'WhatsApp Business')}</h2></div>
+    <div id="waBody"><p class="sub" style="text-align:left">…</p></div>
+    <div class="section-title"><h2>${t('waTemplatesTitle')}</h2></div>
+    <div id="waTplBody"><p class="sub" style="text-align:left">…</p></div>
+    <div id="waSignupBox" style="margin-top:12px"></div>`;
+  document.getElementById('waBack').onclick = () => { if (!navBack()) showView('account'); };
+  apiGet(`/api/whatsapp/${credId}/info`).then((r) => {
+    const body = document.getElementById('waBody');
+    if (!body) return;
+    if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+    const c = r.data.connection;
+    body.innerHTML = `<div class="list">
+      <div class="item"><span class="k">${t('waBizName')}</span><span class="v">${esc(c.verifiedName || '—')}</span></div>
+      <div class="item"><span class="k">${t('waNumber')}</span><span class="v">${esc(c.displayPhone || '—')}</span></div>
+      <div class="item"><span class="k">${t('waStatus')}</span><span class="v">${esc(c.status || '—')}${c.qualityRating ? ' · ' + esc(c.qualityRating) : ''}</span></div>
+    </div>`;
+  });
+  apiGet(`/api/whatsapp/${credId}/templates`).then((r) => {
+    const body = document.getElementById('waTplBody');
+    if (!body) return;
+    if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('waTplNone'))}</p>`; return; }
+    const ts = r.data.templates || [];
+    body.innerHTML = ts.length ? `<div class="list">${ts.map((x) => `<div class="item"><span class="k"><b>${esc(x.name)}</b><br><small style="color:var(--muted)">${esc(x.category)} · ${esc(x.language)}</small></span><span class="v">${x.status === 'APPROVED' ? '✅' : '⏳'} ${esc(x.status)}</span></div>`).join('')}</div>`
+      : `<p class="sub" style="text-align:left">${t('waTplNone')}</p>`;
+  });
+  apiGet('/api/whatsapp/embedded/status').then((r) => {
+    const box = document.getElementById('waSignupBox');
+    if (!box) return;
+    box.innerHTML = `<p class="sub" style="text-align:left">${r.ok && r.data.configured ? t('waSignupReady') : t('waSignupNotReady')}</p>`;
+  });
+}
+
 /* Unified Inbox (Social Commerce Phase C): every stored
  * customer conversation — Messenger, Instagram, FB/IG comments —
  * in one list, with human takeover and hand-back to the AI. */
-const INBOX_ICONS = { messenger: '💬', instagram: '📸', fb_comment: '📝', ig_comment: '📷' };
+const INBOX_ICONS = { messenger: '💬', instagram: '📸', fb_comment: '📝', ig_comment: '📷', whatsapp: '💚' };
 function showInbox() {
   state.view = 'inbox';
   navRegister('inbox', () => showInbox());
@@ -1153,6 +1196,7 @@ function showInboxThread(convId) {
     </div>
     <button class="btn" id="inboxModeBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:10px"></button>
     <button class="btn" id="inboxFollowBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px"></button>
+    <div id="inboxWaBox"></div>
     <p class="form-msg" id="inboxMsg"></p>`;
   document.getElementById('inboxThBack').onclick = () => { if (!navBack()) showInbox(); };
   const paint = async () => {
@@ -1176,7 +1220,41 @@ function showInboxThread(convId) {
     };
     document.getElementById('inboxThBody').innerHTML = `<div style="display:flex;flex-direction:column;gap:8px">${(r.data.messages || []).map((m) => m.direction === 'in'
       ? `<div style="align-self:flex-start;max-width:85%;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:9px 12px">${esc(m.body)}</div>`
-      : `<div style="align-self:flex-end;max-width:85%;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:9px 12px">${esc(m.body)}<br><small style="color:var(--muted)">${m.origin === 'ai' ? '🤖 AI' : '🙋 ' + t('inboxYou')}${m.status === 'failed' ? ' · ⚠️ ' + t('inboxFailed') : ''}</small></div>`).join('')}</div>`;
+      : `<div style="align-self:flex-end;max-width:85%;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:9px 12px">${esc(m.body)}<br><small style="color:var(--muted)">${m.origin === 'ai' ? '🤖 AI' : '🙋 ' + t('inboxYou')}${m.status === 'failed' ? ' · ⚠️ ' + t('inboxFailed') : m.status === 'read' ? ' · ✓✓ ' + t('waRead') : m.status === 'delivered' ? ' · ✓✓' : ''}</small></div>`).join('')}</div>`;
+    // WhatsApp extras: number, 24h window state, opt-out state,
+    // and the approved-template sender (the only way to write
+    // first or after the window closes).
+    const waBox = document.getElementById('inboxWaBox');
+    if (waBox) {
+      if (c.channel !== 'whatsapp') { waBox.innerHTML = ''; }
+      else {
+        const lastIn = c.lastInboundAt ? Date.parse(c.lastInboundAt) : 0;
+        const open = lastIn && (Date.now() - lastIn < 24 * 3600 * 1000);
+        waBox.innerHTML = `<p class="sub" style="text-align:left;margin-top:10px">💚 +${esc(c.peerId)} · ${c.optedOut ? '🚫 ' + t('waOptedOut') : open ? '🟢 ' + t('waWindowOpen') : '🔴 ' + t('waWindowClosed')}</p>
+          <div style="display:flex;gap:8px">
+            <select id="waTplSel" style="flex:1;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="">${t('waTplLoading')}</option></select>
+            <button class="btn" id="waTplSend" style="width:auto;padding:0 16px">${t('waTplSend')}</button>
+          </div>`;
+        apiGet(`/api/whatsapp/${c.credentialId}/templates`).then((tr) => {
+          const sel = document.getElementById('waTplSel');
+          if (!sel) return;
+          const approved = tr.ok ? (tr.data.templates || []).filter((x) => x.status === 'APPROVED') : [];
+          sel.innerHTML = approved.length
+            ? approved.map((x) => `<option value="${esc(x.name)}|${esc(x.language)}">${esc(x.name)} (${esc(x.language)})</option>`).join('')
+            : `<option value="">${t('waTplNone')}</option>`;
+        });
+        const sendBtn = document.getElementById('waTplSend');
+        if (sendBtn) sendBtn.onclick = async () => {
+          const sel = document.getElementById('waTplSel');
+          const [name, language] = (sel.value || '').split('|');
+          const msg = document.getElementById('inboxMsg');
+          if (!name) { if (msg) msg.textContent = t('waTplNone'); return; }
+          const rr = await apiSend(`/api/inbox/conversations/${convId}/template`, 'POST', { name, language });
+          if (!rr.ok) { if (msg) msg.textContent = et(rr.data.error) || t('storeLoadFailed'); return; }
+          paint();
+        };
+      }
+    }
   };
   document.getElementById('inboxSend').onclick = async () => {
     const input = document.getElementById('inboxReply');
@@ -1486,7 +1564,7 @@ function builderView(existing, prefill) {
     const sel = document.getElementById('bSocialCred');
     if (!sel) return;
     const r = await apiGet('/api/vault/credentials');
-    const metas = r.ok ? (r.data.credentials || []).filter((c) => c.provider === 'meta') : [];
+    const metas = r.ok ? (r.data.credentials || []).filter((c) => c.provider === 'meta' || c.provider === 'whatsapp') : [];
     sel.innerHTML = `<option value="">—</option>` + metas.map((c) => `<option value="${c.id}">${esc(c.label || c.providerName)}</option>`).join('');
     if (existing) {
       const cr = await apiGet(`/api/me/agents/${existing.id}/social`);
@@ -2380,7 +2458,7 @@ function renderAccount(s) {
   /* Secure Credential Vault card: metadata only — a saved secret is
    * never shown again; the server returns provider, label and a
    * last-4 hint. Disconnect deletes the encrypted record. */
-  const VAULT_ICONS = { woocommerce: '🛒', meta: '📘', shopify: '🛍️', tiktok: '🎵', steadfast: '🚚' };
+  const VAULT_ICONS = { woocommerce: '🛒', meta: '📘', shopify: '🛍️', tiktok: '🎵', steadfast: '🚚', whatsapp: '💚' };
   const VAULT_SECRET_FIELDS = new Set(['consumerKey', 'consumerSecret', 'accessToken', 'refreshToken', 'apiKey', 'secretKey']);
   const renderVaultBox = async () => {
     const bizBtn = document.getElementById('bizBtn');
@@ -2416,7 +2494,7 @@ function renderAccount(s) {
     const creds = lr.ok ? lr.data.credentials : [];
     const providers = st.data.providers || [];
     box.innerHTML = `
-      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> · <button class="link-btn" data-inbox-open="1">${t('inboxBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'shopify' ? `<br><button class="link-btn" data-shop-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-shop-open="${c.id}" data-shop-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-shop-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'tiktok' ? `<br><button class="link-btn" data-tt-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-tt-open="${c.id}" data-tt-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-tt-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'steadfast' ? `<br><button class="link-btn" data-sf-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-sf-open="${c.id}" data-sf-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-sf-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
+      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> · <button class="link-btn" data-inbox-open="1">${t('inboxBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'shopify' ? `<br><button class="link-btn" data-shop-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-shop-open="${c.id}" data-shop-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-shop-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'tiktok' ? `<br><button class="link-btn" data-tt-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-tt-open="${c.id}" data-tt-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-tt-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'steadfast' ? `<br><button class="link-btn" data-sf-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-sf-open="${c.id}" data-sf-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-sf-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'whatsapp' ? `<br><button class="link-btn" data-wa-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-wa-open="${c.id}" data-wa-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> · <button class="link-btn" data-inbox-open="1">${t('inboxBtn')}</button> <small data-wa-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
       ${st.data.configured ? `
       <div class="form-card" style="margin-top:12px;max-width:none">
         <div class="field" style="margin-top:0"><label>${t('vaultProvider')}</label>
@@ -2481,6 +2559,16 @@ function renderAccount(s) {
     }));
     box.querySelectorAll('[data-sf-open]').forEach((b) => b.addEventListener('click', () => {
       showCourier(Number(b.getAttribute('data-sf-open')), b.getAttribute('data-sf-label') || 'Steadfast');
+    }));
+    box.querySelectorAll('[data-wa-test]').forEach((b) => b.addEventListener('click', async () => {
+      const id = Number(b.getAttribute('data-wa-test'));
+      const msg = box.querySelector(`[data-wa-test-msg="${id}"]`);
+      if (msg) msg.textContent = t('storeTesting');
+      const r = await apiSend(`/api/whatsapp/${id}/test`, 'POST', {});
+      if (msg) msg.textContent = r.ok ? `${t('socialConnectedOk')} — ${esc(r.data.connection.verifiedName || '')} ${esc(r.data.connection.displayPhone || '')}` : (et(r.data.error) || t('storeLoadFailed'));
+    }));
+    box.querySelectorAll('[data-wa-open]').forEach((b) => b.addEventListener('click', () => {
+      showWhatsApp(Number(b.getAttribute('data-wa-open')), b.getAttribute('data-wa-label') || 'WhatsApp');
     }));
     const provSel = document.getElementById('vaultProvider');
     if (provSel) {

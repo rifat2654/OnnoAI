@@ -87,7 +87,7 @@ describe('vault: store + metadata-only API', () => {
   it('status endpoint reports configured + provider field schemas', async () => {
     const r = await request(app).get('/api/vault/status').set('Authorization', `Bearer ${userA.token}`);
     expect(r.body.configured).toBe(true);
-    expect(r.body.providers.map((p: any) => p.id)).toEqual(['woocommerce', 'meta', 'shopify', 'tiktok', 'steadfast']);
+    expect(r.body.providers.map((p: any) => p.id)).toEqual(['woocommerce', 'meta', 'shopify', 'tiktok', 'steadfast', 'whatsapp']);
   });
 
   it('unauthenticated requests are refused', async () => {

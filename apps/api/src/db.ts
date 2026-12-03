@@ -296,7 +296,7 @@ export function migrate(db: Db): void {
   CREATE TABLE IF NOT EXISTS vault_credentials (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
-    provider TEXT NOT NULL CHECK (provider IN ('woocommerce', 'meta', 'shopify', 'tiktok', 'steadfast')),
+    provider TEXT NOT NULL CHECK (provider IN ('woocommerce', 'meta', 'shopify', 'tiktok', 'steadfast', 'whatsapp')),
     label TEXT NOT NULL DEFAULT '',
     secret_hint TEXT NOT NULL DEFAULT '',
     payload_ct TEXT NOT NULL,
@@ -700,13 +700,13 @@ export function migrate(db: Db): void {
   // transaction — every encrypted row is copied verbatim; no
   // credential is decrypted or changed by this migration.
   const vaultSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'vault_credentials'").get() as any)?.sql ?? '';
-  if (vaultSql && !vaultSql.includes("'steadfast'")) {
+  if (vaultSql && (!vaultSql.includes("'steadfast'") || !vaultSql.includes("'whatsapp'"))) {
     db.exec('PRAGMA foreign_keys = OFF');
     db.exec(`BEGIN;
       CREATE TABLE vault_credentials_new (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL REFERENCES users(id),
-        provider TEXT NOT NULL CHECK (provider IN ('woocommerce', 'meta', 'shopify', 'tiktok', 'steadfast')),
+        provider TEXT NOT NULL CHECK (provider IN ('woocommerce', 'meta', 'shopify', 'tiktok', 'steadfast', 'whatsapp')),
         label TEXT NOT NULL DEFAULT '',
         secret_hint TEXT NOT NULL DEFAULT '',
         payload_ct TEXT NOT NULL,
@@ -726,6 +726,44 @@ export function migrate(db: Db): void {
       CREATE INDEX IF NOT EXISTS idx_vault_user ON vault_credentials(user_id, id);
     COMMIT;`);
     db.exec('PRAGMA foreign_keys = ON');
+  }
+  // social_conversations: WhatsApp channel + consent/window
+  // columns (WhatsApp program). A table whose channel CHECK
+  // predates 'whatsapp' is rebuilt in a transaction with every
+  // row copied; newer tables just gain the columns.
+  const convSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'social_conversations'").get() as any)?.sql ?? '';
+  if (convSql && !convSql.includes("'whatsapp'")) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.exec(`BEGIN;
+      CREATE TABLE social_conversations_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        credential_id INTEGER NOT NULL,
+        channel TEXT NOT NULL CHECK (channel IN ('messenger','instagram','fb_comment','ig_comment','whatsapp')),
+        thread_key TEXT NOT NULL,
+        peer_id TEXT NOT NULL DEFAULT '',
+        peer_name TEXT NOT NULL DEFAULT '',
+        post_id TEXT,
+        mode TEXT NOT NULL DEFAULT 'ai' CHECK (mode IN ('ai','human')),
+        follow_up INTEGER NOT NULL DEFAULT 0,
+        unread_count INTEGER NOT NULL DEFAULT 0,
+        last_message_at TEXT,
+        last_inbound_at TEXT,
+        opted_out INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (user_id, channel, thread_key)
+      );
+      INSERT INTO social_conversations_new (id, user_id, credential_id, channel, thread_key, peer_id, peer_name, post_id, mode, follow_up, unread_count, last_message_at, created_at)
+        SELECT id, user_id, credential_id, channel, thread_key, peer_id, peer_name, post_id, mode, follow_up, unread_count, last_message_at, created_at FROM social_conversations;
+      DROP TABLE social_conversations;
+      ALTER TABLE social_conversations_new RENAME TO social_conversations;
+      CREATE INDEX IF NOT EXISTS idx_social_conv_user ON social_conversations(user_id, last_message_at DESC);
+    COMMIT;`);
+    db.exec('PRAGMA foreign_keys = ON');
+  } else if (convSql) {
+    const ccols2 = db.prepare('PRAGMA table_info(social_conversations)').all() as unknown as Array<{ name: string }>;
+    if (!ccols2.some((c) => c.name === 'last_inbound_at')) db.exec('ALTER TABLE social_conversations ADD COLUMN last_inbound_at TEXT');
+    if (!ccols2.some((c) => c.name === 'opted_out')) db.exec('ALTER TABLE social_conversations ADD COLUMN opted_out INTEGER NOT NULL DEFAULT 0');
   }
   // agents.slug: reserved marker for system agents (Onno Chat = slug 'onno').
   const acols = db.prepare('PRAGMA table_info(agents)').all() as unknown as Array<{ name: string }>;
@@ -974,7 +1012,7 @@ export function migrate(db: Db): void {
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
     credential_id INTEGER NOT NULL,
-    channel TEXT NOT NULL CHECK (channel IN ('messenger','instagram','fb_comment','ig_comment')),
+    channel TEXT NOT NULL CHECK (channel IN ('messenger','instagram','fb_comment','ig_comment','whatsapp')),
     thread_key TEXT NOT NULL,
     peer_id TEXT NOT NULL DEFAULT '',
     peer_name TEXT NOT NULL DEFAULT '',
@@ -983,9 +1021,25 @@ export function migrate(db: Db): void {
     follow_up INTEGER NOT NULL DEFAULT 0,
     unread_count INTEGER NOT NULL DEFAULT 0,
     last_message_at TEXT,
+    last_inbound_at TEXT,
+    opted_out INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, channel, thread_key)
   );
+  -- WhatsApp Business routing (WhatsApp program Phase A):
+  -- which business owns which phone_number_id. Mirrors
+  -- social_pages for the WhatsApp Cloud API.
+  CREATE TABLE IF NOT EXISTS whatsapp_numbers (
+    phone_number_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    credential_id INTEGER NOT NULL,
+    waba_id TEXT,
+    display_phone TEXT NOT NULL DEFAULT '',
+    business_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_wa_numbers_user ON whatsapp_numbers(user_id);
   CREATE INDEX IF NOT EXISTS idx_social_conv_user ON social_conversations(user_id, last_message_at DESC);
   CREATE TABLE IF NOT EXISTS social_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
