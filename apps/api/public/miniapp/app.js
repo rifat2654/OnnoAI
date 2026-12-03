@@ -945,6 +945,58 @@ function showShopify(credId, label, tab) {
   paint();
 }
 
+/* Business analytics (Product Delivery #1): real sales from the
+ * owner's connected stores + their expense log = per-currency
+ * profit. Stores that fail to read show their error, not zeros. */
+function showBusiness(days = 30) {
+  state.view = 'business';
+  navRegister('business', () => showBusiness(days));
+  $app.innerHTML = `
+    <button class="link-btn" id="bizBack">← ${t('back')}</button>
+    <div class="section-title"><h2>${t('bizTitle')}</h2></div>
+    <div style="display:flex;gap:8px;margin-bottom:12px">${[7, 30, 90].map((d) => `<button class="btn" data-biz-days="${d}" style="flex:1;${d === days ? '' : 'background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)'}">${d} ${t('bizDays')}</button>`).join('')}</div>
+    <div id="bizBody"><p class="sub" style="text-align:left">…</p></div>`;
+  document.getElementById('bizBack').onclick = () => { if (!navBack()) showView('account'); };
+  $app.querySelectorAll('[data-biz-days]').forEach((b) => b.addEventListener('click', () => showBusiness(Number(b.getAttribute('data-biz-days')))));
+  const body = document.getElementById('bizBody');
+  const money = (n, cur) => `${cur ? esc(cur) + ' ' : ''}${Number(n).toLocaleString()}`;
+  apiGet(`/api/business/analytics?days=${days}`).then((r) => {
+    if (state.view !== 'business' || !document.getElementById('bizBody')) return;
+    if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+    const d = r.data;
+    const totals = (d.totalsByCurrency || []).map((x) => `<div class="item"><span class="k"><b>${esc(x.currency)}</b><br><small style="color:var(--muted)">${t('bizRevenue')}: ${money(x.revenue)} · ${t('bizExpenses')}: ${money(x.expenses)}</small></span><span class="v"><b>${money(x.profit)}</b><br><small style="color:var(--muted)">${t('bizProfit')}</small></span></div>`).join('');
+    const stores = (d.stores || []).map((s) => s.error
+      ? `<div class="item"><span class="k">${esc(s.label)}<br><small style="color:#ff8fa3">${esc(s.error)}</small></span></div>`
+      : `<div class="item"><span class="k"><b>${esc(s.label)}</b><br><small style="color:var(--muted)">${s.orders} ${t('ordersWord')} · ${t('bizAov')} ${money(s.aov, s.currency)}${s.truncated ? ' · ' + t('bizTruncated') : ''}<br>${(s.topProducts || []).map((p) => `${esc(p.name)} ×${p.quantity}`).join(' · ')}</small></span><span class="v"><b>${money(s.revenue, s.currency)}</b></span></div>`).join('');
+    const expenses = (d.expenses || []).map((e) => `<div class="item"><span class="k">${esc(e.title)}<br><small style="color:var(--muted)">${esc(e.spentAt)} · ${esc(e.category)}</small></span><span class="v">${money(e.amount, e.currency)} <button class="link-btn" data-exp-del="${e.id}" style="color:#ff8fa3">✕</button></span></div>`).join('');
+    body.innerHTML = `
+      ${totals ? `<div class="list" style="margin-bottom:12px">${totals}</div>` : ''}
+      ${stores ? `<div class="list" style="margin-bottom:12px">${stores}</div>` : `<p class="sub" style="text-align:left">${t('bizNoStores')}</p>`}
+      <div class="section-title"><h2>${t('bizExpenses')}</h2></div>
+      ${expenses ? `<div class="list" style="margin-bottom:12px">${expenses}</div>` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="expTitle" type="text" placeholder="${t('bizExpTitlePh')}" style="flex:2;min-width:140px;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <input id="expAmount" type="number" min="0" step="any" placeholder="${t('bizExpAmountPh')}" style="flex:1;min-width:90px;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <input id="expCurrency" type="text" value="BDT" maxlength="5" style="width:70px;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+        <button class="btn" id="expAdd" style="width:auto;padding:0 16px">${t('bizExpAdd')}</button>
+      </div>
+      <p class="form-msg" id="expMsg"></p>`;
+    body.querySelectorAll('[data-exp-del]').forEach((b) => b.addEventListener('click', async () => {
+      await apiSend(`/api/business/expenses/${b.getAttribute('data-exp-del')}`, 'DELETE');
+      showBusiness(days);
+    }));
+    const add = document.getElementById('expAdd');
+    if (add) add.onclick = async () => {
+      const title = document.getElementById('expTitle').value.trim();
+      const amount = Number(document.getElementById('expAmount').value);
+      const currency = document.getElementById('expCurrency').value.trim() || 'BDT';
+      const rr = await apiSend('/api/business/expenses', 'POST', { title, amount, currency });
+      if (rr.ok) showBusiness(days);
+      else { const m = document.getElementById('expMsg'); if (m) m.textContent = et(rr.data.error) || t('storeLoadFailed'); }
+    };
+  });
+}
+
 /* Unified Inbox (Social Commerce Phase C): every stored
  * customer conversation — Messenger, Instagram, FB/IG comments —
  * in one list, with human takeover and hand-back to the AI. */
@@ -2093,6 +2145,7 @@ function renderAccount(s) {
     <div class="section-title"><h2>${t('vaultTitle')}</h2></div>
     <p class="sub" style="text-align:left;margin:0 2px 10px">${t('vaultIntro')}</p>
     <div id="oauthBox" style="margin-bottom:10px"></div>
+    <button class="btn" id="bizBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-bottom:10px">${t('bizTitle')}</button>
     <div id="vaultBox"><p class="sub" style="text-align:left">…</p></div>
 
     <div class="section-title"><h2>${t('purchasesTitle')}</h2><span>${s.purchases.length} ${s.purchases.length === 1 ? t('orderWord') : t('ordersWord')}</span></div>
@@ -2185,6 +2238,8 @@ function renderAccount(s) {
   const VAULT_ICONS = { woocommerce: '🛒', meta: '📘', shopify: '🛍️', tiktok: '🎵' };
   const VAULT_SECRET_FIELDS = new Set(['consumerKey', 'consumerSecret', 'accessToken', 'refreshToken']);
   const renderVaultBox = async () => {
+    const bizBtn = document.getElementById('bizBtn');
+    if (bizBtn) bizBtn.onclick = () => showBusiness();
     // Meta OAuth connect (official flow): shown only in its real
     // state — a working button when the platform Meta app is
     // configured, an honest note when it is not.

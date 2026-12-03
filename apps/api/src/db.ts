@@ -969,6 +969,20 @@ export function migrate(db: Db): void {
   -- answers ONE Meta connection. This is a fixed pipeline's
   -- settings — NOT a second automation system (Flow remains the
   -- automation center, per the owner's standing decision).
+  -- Business analytics (Product Delivery build #1): the owner's
+  -- own expense log. Revenue comes from the connected stores;
+  -- profit is computed per currency, never mixing currencies.
+  CREATE TABLE IF NOT EXISTS business_expenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'general',
+    amount REAL NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'BDT',
+    spent_at TEXT NOT NULL DEFAULT (date('now')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_expenses_user ON business_expenses(user_id, spent_at DESC);
   CREATE TABLE IF NOT EXISTS agent_social_config (
     agent_id INTEGER PRIMARY KEY REFERENCES agents(id),
     credential_id INTEGER NOT NULL,

@@ -59,6 +59,7 @@ import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGe
 import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, verifyMetaSignature, parseMetaWebhook, metaSendMessage, metaReplyToComment, metaOAuthConfigured, metaOAuthUrl, metaExchangeCode, metaListUserPages, MetaError, type MetaCred } from './meta.js';
 import { registerSocialPage, findSocialPage, ingestIncoming, getSocialConfig, setSocialConfig, deleteSocialConfig, listConversationsWithPreview, getConversation as getSocialConversation, listMessages, markConversationRead, setConversationMode, setConversationFollowUp, recordOutgoing } from './social.js';
 import { processIncomingSocial } from './socialReply.js';
+import { getBusinessAnalytics, listExpenses, addExpense, deleteExpense } from './businessAnalytics.js';
 import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, ShopifyError, type ShopifyCred } from './shopify.js';
 import { tiktokTestConnection, tiktokGetProfile, tiktokListVideos, TikTokError, type TikTokCred } from './tiktok.js';
 import { readFileSync } from 'node:fs';
@@ -929,6 +930,40 @@ export function createApp(db: Db) {
     const a = getAgent(db, Number(req.params.id));
     if (!a || isSystemAgent(a) || a.owner_user_id !== u.id) return res.status(404).json({ error: 'Agent not found.' });
     deleteSocialConfig(db, a.id);
+    return res.json({ ok: true });
+  });
+
+  /* ---------- Business analytics (Product Delivery #1) ----------
+   * Sales/revenue aggregated live from the owner's connected
+   * stores + their own expense log → per-currency profit. */
+  app.get('/api/business/analytics', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const daysRaw = Number(req.query.days);
+    const days = [7, 30, 90].includes(daysRaw) ? daysRaw : 30;
+    return res.json(await getBusinessAnalytics(db, u.id, days));
+  });
+  app.get('/api/business/expenses', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json({ expenses: listExpenses(db, u.id) });
+  });
+  app.post('/api/business/expenses', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const b = (req.body ?? {}) as any;
+    const title = String(b.title ?? '').trim();
+    const amount = Number(b.amount);
+    if (!title) return res.status(400).json({ error: 'Give the expense a title.' });
+    if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: 'Amount must be a positive number.' });
+    const spentAt = typeof b.spentAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.spentAt) ? b.spentAt : undefined;
+    const expense = addExpense(db, u.id, { title, category: String(b.category ?? 'general'), amount, currency: String(b.currency ?? 'BDT'), spentAt });
+    return res.status(201).json({ expense });
+  });
+  app.delete('/api/business/expenses/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    if (!deleteExpense(db, u.id, Number(req.params.id))) return res.status(404).json({ error: 'Expense not found.' });
     return res.json({ ok: true });
   });
 
