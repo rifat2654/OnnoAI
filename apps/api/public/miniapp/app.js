@@ -5467,11 +5467,12 @@ function bgRemoveView() {
         <button class="btn" id="bgZoomOut" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">➖</button>
         <button class="btn" id="bgZoomIn" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">➕</button>
         <button class="btn" id="bgFit" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('bgFit')}</button>
+        <span class="sub" id="bgZoomPct">100%</span>
         <button class="btn" id="bgFull" style="width:auto;padding:6px 12px;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">⛶ ${t('bgFull')}</button>
         <span class="sub" id="bgOutSize" style="margin-left:auto"></span>
       </div>
       <div id="bgStageWrap" style="position:relative;overflow:hidden;border-radius:14px;border:1px solid var(--border);background:${checker}">
-        <div id="bgZoomBox" style="transform-origin:center center">
+        <div id="bgZoomBox" style="position:relative;transform-origin:center center;transition:transform .18s ease">
           <div id="bgBgLayer" style="position:absolute;inset:0"></div>
           <img id="bgResultImg" alt="" style="position:relative;display:block;width:100%">
           <img id="bgOrigImg" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
@@ -5633,7 +5634,11 @@ function bgRemoveView() {
     const v = Number($('bgCompareRange').value);
     $('bgOrigImg').style.clipPath = `inset(0 ${100 - v}% 0 0)`;
   };
-  const applyZoom = () => { $('bgZoomBox').style.transform = `scale(${S.zoom})`; };
+  const applyZoom = () => {
+    $('bgZoomBox').style.transform = `scale(${S.zoom})`;
+    const pct = $('bgZoomPct');
+    if (pct) pct.textContent = `${Math.round(S.zoom * 100)}%`;
+  };
   $('bgZoomIn').onclick = () => { S.zoom = Math.min(3, S.zoom + 0.25); applyZoom(); };
   $('bgZoomOut').onclick = () => { S.zoom = Math.max(0.5, S.zoom - 0.25); applyZoom(); };
   $('bgFit').onclick = () => { S.zoom = 1; applyZoom(); };
