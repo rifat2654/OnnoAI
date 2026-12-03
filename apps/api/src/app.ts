@@ -33,7 +33,7 @@ import { getExtProviders, getExtProvider, setExtProvider, extQuotaStatus, reserv
 import { convertEbook, inspectEbook, EbookError, EBOOK_MAX_BYTES, type EbookOutputFormat } from './ebook.js';
 import {
   ensureAgentPlans, listAgentPlans, updateAgentPlan, startTrialIfEligible,
-  agentEntitlement, agentBillingStatus, consumeAgentExecution, releaseAgentExecution,
+  agentEntitlement, agentBillingStatus, consumeAgentExecution, releaseAgentExecution, agentKbDocsUsed,
   grantAgentSubscription, cancelAgentSubscription, getAgentSubscription,
 } from './agentBilling.js';
 import {
@@ -1113,13 +1113,30 @@ export function createApp(db: Db) {
 
   /** Replace an agent's attached KB documents (owner only; ids are
    *  validated against the owner's own KB inside setAgentKbDocs —
-   *  foreign ids are dropped, never linked). */
+   *  foreign ids are dropped, never linked). Plan limit (Stage 2
+   *  step 4): the Agents plan's kb_docs quota counts the documents
+   *  attached across ALL of the user's agents; attaching is an
+   *  Agents action, so an expired trial blocks it like creation. */
   app.put('/api/me/agents/:id/kb', (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const a = getAgent(db, Number(req.params.id));
     if (!a || a.owner_user_id !== u.id) return res.status(404).json({ error: 'Agent not found' });
     const ids = Array.isArray(req.body?.documentIds) ? req.body.documentIds.map((x: unknown) => Number(x)).filter((n: number) => Number.isInteger(n)) : [];
+    startTrialIfEligible(db, u.id);
+    const ent = agentEntitlement(db, u);
+    if (!ent.canUse) {
+      return res.status(403).json({ error: 'Your Onno Agents free trial has ended. Subscribe to a plan to change agent knowledge bases — your existing agents and data are safe.', code: 'AGENT_TRIAL_EXPIRED' });
+    }
+    if (ent.state !== 'owner') {
+      const quota = ent.plan?.quotas.kb_docs ?? 0;
+      const ownedIds = new Set(listKbDocuments(db, u.id).map((d) => d.id));
+      const validNew = new Set(ids.filter((id) => ownedIds.has(id)));
+      const totalAfter = agentKbDocsUsed(db, u.id) - listAgentKbDocIds(db, a.id).length + validNew.size;
+      if (totalAfter > quota) {
+        return res.status(403).json({ error: `Your current plan allows ${quota} knowledge-base documents across your agents.`, code: 'AGENT_KB_LIMIT' });
+      }
+    }
     const linked = setAgentKbDocs(db, a.id, u.id, ids);
     return res.json({ attachedIds: linked });
   });

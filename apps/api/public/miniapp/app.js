@@ -1002,7 +1002,7 @@ function builderView(existing, prefill) {
     const agentId = existing ? existing.id : data.agent.id;
     const kbIds = [...document.querySelectorAll('[data-kbdoc]:checked')].map((c) => Number(c.dataset.kbdoc));
     const kbRes = await apiSend(`/api/me/agents/${agentId}/kb`, 'PUT', { documentIds: kbIds });
-    if (!kbRes.ok) { formMsg(m, t('kbSaveFailed')); return; }
+    if (!kbRes.ok) { formMsg(m, et(kbRes.data.error) || t('kbSaveFailed')); return; }
     haptic('success');
     state.builderDraft = null;
     await openAgents(); state.agentTab = 'mine'; agentsView();

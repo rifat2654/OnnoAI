@@ -354,6 +354,17 @@ export function agentEntitlement(
   return { state: 'none', plan: null, trial: null, trialDaysRemaining: null, subscription: sub, canUse: false };
 }
 
+/** Knowledge-base usage under the Agents plans (Stage 2 step 4):
+ *  the number of documents attached across ALL of the user's
+ *  agents (agent_kb_documents links). The personal Knowledge Base
+ *  itself (Phase 4, also used by Onno Chat) is NOT metered by the
+ *  Agents plans — only what the user's agents hold. */
+export function agentKbDocsUsed(db: Db, userId: number): number {
+  const r = db.prepare(`SELECT COUNT(*) AS c FROM agent_kb_documents l
+    JOIN agents a ON a.id = l.agent_id WHERE a.owner_user_id = ?`).get(userId) as unknown as { c: number };
+  return r.c;
+}
+
 /* ---------------- usage metering ---------------- */
 
 export function agentMonthKey(now = new Date()): string {
@@ -436,6 +447,8 @@ export function agentBillingStatus(db: Db, user: { id: number; telegram_id?: num
     usage: {
       month: agentMonthKey(now), executionsUsed: used,
       executionsLimit: ent.plan?.quotas.executions_monthly ?? 0,
+      kbDocsUsed: agentKbDocsUsed(db, user.id),
+      kbDocsLimit: ent.plan?.quotas.kb_docs ?? 0,
     },
     orders: (() => {
       const row = db.prepare(
