@@ -1,0 +1,127 @@
+/**
+ * Social Commerce storage (Step 6 extension, Phase A) — the
+ * Unified Inbox data layer: which business owns which Page,
+ * stored conversations and messages across Messenger,
+ * Instagram, and post comments.
+ *
+ * Ingestion is idempotent: Meta retries webhook deliveries, so
+ * every stored message carries its Meta id in a UNIQUE column
+ * and duplicates are ignored, never double-stored (and, in
+ * Phase B, never double-answered). Data isolation is structural:
+ * every row is owned by exactly one Onno user (the business),
+ * resolved from the Page/IG routing map — never from payload
+ * claims.
+ */
+import type { Db } from './db.js';
+
+export type SocialChannel = 'messenger' | 'instagram' | 'fb_comment' | 'ig_comment';
+
+export interface SocialPage { pageId: string; userId: number; credentialId: number; igUserId: string | null; pageName: string }
+
+/** Record (or refresh) the Page → business routing. Called when
+ *  a Meta connection is tested/used successfully. */
+export function registerSocialPage(db: Db, userId: number, credentialId: number, pageId: string, igUserId: string | null, pageName: string): void {
+  db.prepare(`INSERT INTO social_pages (page_id, user_id, credential_id, ig_user_id, page_name)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(page_id) DO UPDATE SET user_id = excluded.user_id, credential_id = excluded.credential_id,
+      ig_user_id = excluded.ig_user_id, page_name = excluded.page_name, updated_at = datetime('now')`)
+    .run(pageId, userId, credentialId, igUserId, pageName);
+}
+
+function rowToPage(r: any): SocialPage {
+  return { pageId: r.page_id, userId: r.user_id, credentialId: r.credential_id, igUserId: r.ig_user_id ?? null, pageName: r.page_name ?? '' };
+}
+/** Resolve an incoming webhook target: a Facebook Page ID, or an
+ *  Instagram user ID (IG webhooks address the IG account). */
+export function findSocialPage(db: Db, externalId: string): SocialPage | null {
+  const byPage = db.prepare('SELECT * FROM social_pages WHERE page_id = ?').get(externalId) as any;
+  if (byPage) return rowToPage(byPage);
+  const byIg = db.prepare('SELECT * FROM social_pages WHERE ig_user_id = ?').get(externalId) as any;
+  return byIg ? rowToPage(byIg) : null;
+}
+
+export interface SocialConversation {
+  id: number; userId: number; credentialId: number; channel: SocialChannel;
+  threadKey: string; peerId: string; peerName: string; postId: string | null;
+  mode: 'ai' | 'human'; unreadCount: number; lastMessageAt: string | null;
+}
+function rowToConv(r: any): SocialConversation {
+  return {
+    id: r.id, userId: r.user_id, credentialId: r.credential_id, channel: r.channel,
+    threadKey: r.thread_key, peerId: r.peer_id ?? '', peerName: r.peer_name ?? '', postId: r.post_id ?? null,
+    mode: r.mode, unreadCount: r.unread_count, lastMessageAt: r.last_message_at ?? null,
+  };
+}
+
+export function getOrCreateConversation(db: Db, input: {
+  userId: number; credentialId: number; channel: SocialChannel; threadKey: string;
+  peerId?: string; peerName?: string; postId?: string | null;
+}): SocialConversation {
+  db.prepare(`INSERT OR IGNORE INTO social_conversations (user_id, credential_id, channel, thread_key, peer_id, peer_name, post_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(input.userId, input.credentialId, input.channel, input.threadKey, input.peerId ?? '', input.peerName ?? '', input.postId ?? null);
+  const row = db.prepare('SELECT * FROM social_conversations WHERE user_id = ? AND channel = ? AND thread_key = ?')
+    .get(input.userId, input.channel, input.threadKey) as any;
+  // Keep the freshest peer name we have seen.
+  if (input.peerName && row.peer_name !== input.peerName) {
+    db.prepare('UPDATE social_conversations SET peer_name = ? WHERE id = ?').run(input.peerName, row.id);
+    row.peer_name = input.peerName;
+  }
+  return rowToConv(row);
+}
+
+export interface IngestResult { stored: boolean; conversation: SocialConversation; messageId: number | null }
+
+/** Store one incoming customer message/comment. Returns
+ *  stored=false when this exact Meta event was already ingested
+ *  (webhook retry) — callers must not act on duplicates. */
+export function ingestIncoming(db: Db, input: {
+  page: SocialPage; channel: SocialChannel; threadKey: string; peerId?: string; peerName?: string;
+  postId?: string | null; body: string; externalId: string | null; atIso?: string;
+}): IngestResult {
+  const conv = getOrCreateConversation(db, {
+    userId: input.page.userId, credentialId: input.page.credentialId, channel: input.channel,
+    threadKey: input.threadKey, peerId: input.peerId, peerName: input.peerName, postId: input.postId,
+  });
+  const ins = db.prepare(`INSERT OR IGNORE INTO social_messages (conversation_id, direction, origin, body, external_id)
+    VALUES (?, 'in', 'customer', ?, ?)`).run(conv.id, input.body, input.externalId);
+  if (ins.changes === 0) return { stored: false, conversation: conv, messageId: null };
+  db.prepare(`UPDATE social_conversations SET unread_count = unread_count + 1, last_message_at = ? WHERE id = ?`)
+    .run(input.atIso ?? new Date().toISOString(), conv.id);
+  return { stored: true, conversation: { ...conv, unreadCount: conv.unreadCount + 1 }, messageId: Number(ins.lastInsertRowid) };
+}
+
+/** Store an outgoing message (AI or human) we sent. */
+export function recordOutgoing(db: Db, conversationId: number, origin: 'ai' | 'human' | 'page', body: string, externalId: string | null): number {
+  const ins = db.prepare(`INSERT OR IGNORE INTO social_messages (conversation_id, direction, origin, body, external_id)
+    VALUES (?, 'out', ?, ?, ?)`).run(conversationId, origin, body, externalId);
+  db.prepare('UPDATE social_conversations SET last_message_at = ? WHERE id = ?').run(new Date().toISOString(), conversationId);
+  return Number(ins.lastInsertRowid);
+}
+
+export function listConversations(db: Db, userId: number, limit = 50): SocialConversation[] {
+  const rows = db.prepare('SELECT * FROM social_conversations WHERE user_id = ? ORDER BY COALESCE(last_message_at, created_at) DESC LIMIT ?')
+    .all(userId, limit) as any[];
+  return rows.map(rowToConv);
+}
+
+export interface SocialMessage { id: number; direction: 'in' | 'out'; origin: string; body: string; externalId: string | null; createdAt: string }
+export function listMessages(db: Db, userId: number, conversationId: number, limit = 100): SocialMessage[] | null {
+  const conv = db.prepare('SELECT * FROM social_conversations WHERE id = ? AND user_id = ?').get(conversationId, userId) as any;
+  if (!conv) return null;
+  const rows = db.prepare('SELECT * FROM social_messages WHERE conversation_id = ? ORDER BY id ASC LIMIT ?').all(conversationId, limit) as any[];
+  return rows.map((r) => ({ id: r.id, direction: r.direction, origin: r.origin, body: r.body, externalId: r.external_id ?? null, createdAt: r.created_at }));
+}
+
+export function getConversation(db: Db, userId: number, conversationId: number): SocialConversation | null {
+  const row = db.prepare('SELECT * FROM social_conversations WHERE id = ? AND user_id = ?').get(conversationId, userId) as any;
+  return row ? rowToConv(row) : null;
+}
+
+export function setConversationMode(db: Db, userId: number, conversationId: number, mode: 'ai' | 'human'): boolean {
+  const r = db.prepare('UPDATE social_conversations SET mode = ? WHERE id = ? AND user_id = ?').run(mode, conversationId, userId);
+  return r.changes > 0;
+}
+
+export function markConversationRead(db: Db, userId: number, conversationId: number): void {
+  db.prepare('UPDATE social_conversations SET unread_count = 0 WHERE id = ? AND user_id = ?').run(conversationId, userId);
+}

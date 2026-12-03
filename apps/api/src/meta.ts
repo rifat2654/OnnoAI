@@ -167,6 +167,139 @@ export async function metaReplyToConversation(cred: MetaCred, conversationId: st
   return { ok: true };
 }
 
+/* ---------- Social Commerce automation (Phase A) ----------
+ * Webhook verification/parsing, the Send API, and comment APIs.
+ * These are the pieces automatic replies are built on; nothing
+ * here sends anything on its own — the Phase B pipeline decides. */
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+/** Verify Meta's X-Hub-Signature-256 over the RAW request body. */
+export function verifyMetaSignature(rawBody: Buffer | string, signatureHeader: string | null | undefined, appSecret: string): boolean {
+  if (!signatureHeader || !appSecret) return false;
+  const expected = 'sha256=' + createHmac('sha256', appSecret).update(rawBody).digest('hex');
+  const a = Buffer.from(String(signatureHeader));
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export type MetaWebhookEvent =
+  | { kind: 'message'; targetId: string; channel: 'messenger' | 'instagram'; senderId: string; mid: string | null; text: string; timestamp: number; isEcho: boolean }
+  | { kind: 'comment'; targetId: string; channel: 'fb_comment' | 'ig_comment'; postId: string; commentId: string; fromId: string; fromName: string; text: string; parentId: string | null; timestamp: number };
+
+/** Normalize a Meta webhook payload (Page or Instagram object)
+ *  into events. Unknown shapes yield no events, never a throw. */
+export function parseMetaWebhook(body: any): MetaWebhookEvent[] {
+  const events: MetaWebhookEvent[] = [];
+  if (!body || !Array.isArray(body.entry)) return events;
+  const isIg = body.object === 'instagram';
+  for (const entry of body.entry) {
+    const targetId = String(entry?.id ?? '');
+    if (!targetId) continue;
+    if (Array.isArray(entry.messaging)) {
+      for (const m of entry.messaging) {
+        const msg = m?.message;
+        if (!msg || typeof msg.text !== 'string') continue;
+        events.push({
+          kind: 'message', targetId, channel: isIg ? 'instagram' : 'messenger',
+          senderId: String(m.sender?.id ?? ''), mid: msg.mid ? String(msg.mid) : null,
+          text: String(msg.text), timestamp: Number(m.timestamp ?? 0), isEcho: Boolean(msg.is_echo),
+        });
+      }
+    }
+    if (Array.isArray(entry.changes)) {
+      for (const ch of entry.changes) {
+        const v = ch?.value ?? {};
+        if (!isIg && ch.field === 'feed' && v.item === 'comment' && v.verb === 'add' && v.comment_id) {
+          events.push({
+            kind: 'comment', targetId, channel: 'fb_comment',
+            postId: String(v.post_id ?? ''), commentId: String(v.comment_id),
+            fromId: String(v.from?.id ?? ''), fromName: String(v.from?.name ?? ''),
+            text: String(v.message ?? ''), parentId: v.parent_id ? String(v.parent_id) : null,
+            timestamp: Number(v.created_time ?? 0) * 1000,
+          });
+        }
+        if (isIg && ch.field === 'comments' && v.id) {
+          events.push({
+            kind: 'comment', targetId, channel: 'ig_comment',
+            postId: String(v.media?.id ?? ''), commentId: String(v.id),
+            fromId: String(v.from?.id ?? ''), fromName: String(v.from?.username ?? ''),
+            text: String(v.text ?? ''), parentId: null, timestamp: 0,
+          });
+        }
+      }
+    }
+  }
+  return events;
+}
+
+/** Send a Messenger/IG DM via the Send API (Page token). */
+export async function metaSendMessage(cred: MetaCred, recipientId: string, text: string): Promise<{ messageId: string | null }> {
+  const pageId = requirePage(cred);
+  const tok = await pageToken(cred);
+  const body = String(text ?? '').trim();
+  if (!body) throw new MetaError('BAD_RESPONSE', 'Write the message first.');
+  const data = await graph(cred, `/${pageId}/messages`, {}, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recipient: { id: recipientId }, messaging_type: 'RESPONSE', message: { text: body.slice(0, 2000) } }),
+  }, tok!);
+  return { messageId: data?.message_id ? String(data.message_id) : null };
+}
+
+export interface MetaComment { id: string; fromName: string; fromId: string; message: string; createdTime: string; likeCount: number }
+export async function metaListComments(cred: MetaCred, postId: string, limit = 25): Promise<MetaComment[]> {
+  const tok = await pageToken(cred);
+  const data = await graph(cred, `/${postId}/comments`, {
+    fields: 'from,message,created_time,like_count', order: 'reverse_chronological',
+    limit: String(Math.min(50, Math.max(1, limit))),
+  }, {}, tok ?? undefined);
+  const rows = Array.isArray(data?.data) ? data.data : [];
+  return rows.map((r: any) => ({
+    id: String(r.id), fromName: String(r.from?.name ?? ''), fromId: String(r.from?.id ?? ''),
+    message: String(r.message ?? ''), createdTime: String(r.created_time ?? ''), likeCount: Number(r.like_count ?? 0),
+  }));
+}
+
+/** Reply publicly to a comment (FB post comment or IG comment). */
+export async function metaReplyToComment(cred: MetaCred, commentId: string, text: string): Promise<{ id: string }> {
+  const body = String(text ?? '').trim();
+  if (!body) throw new MetaError('BAD_RESPONSE', 'Write the reply first.');
+  const isPage = Boolean(cred.pageId);
+  const tok = isPage ? await pageToken(cred) : null;
+  const data = await graph(cred, `/${commentId}/replies`, {}, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ message: body.slice(0, 1000) }).toString(),
+  }, tok ?? undefined);
+  if (!data?.id) throw new MetaError('BAD_RESPONSE', 'Meta did not confirm the comment reply.');
+  return { id: String(data.id) };
+}
+
+/** Hide or unhide a comment (spam/abuse handling). */
+export async function metaSetCommentHidden(cred: MetaCred, commentId: string, hidden: boolean): Promise<{ ok: true }> {
+  const tok = cred.pageId ? await pageToken(cred) : null;
+  await graph(cred, `/${commentId}`, {}, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ is_hidden: hidden ? 'true' : 'false' }).toString(),
+  }, tok ?? undefined);
+  return { ok: true };
+}
+
+/** Send a private DM reply to a comment's author (FB). */
+export async function metaPrivateReplyToComment(cred: MetaCred, commentId: string, text: string): Promise<{ messageId: string | null }> {
+  const pageId = requirePage(cred);
+  const tok = await pageToken(cred);
+  const body = String(text ?? '').trim();
+  if (!body) throw new MetaError('BAD_RESPONSE', 'Write the message first.');
+  const data = await graph(cred, `/${pageId}/messages`, {}, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recipient: { comment_id: commentId }, messaging_type: 'RESPONSE', message: { text: body.slice(0, 2000) } }),
+  }, tok!);
+  return { messageId: data?.message_id ? String(data.message_id) : null };
+}
+
 export interface MetaIgProfile { id: string; username: string; followers: number | null; mediaCount: number | null }
 export async function metaGetInstagram(cred: MetaCred): Promise<MetaIgProfile> {
   const igId = requireIg(cred);

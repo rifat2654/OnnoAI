@@ -922,6 +922,47 @@ export function migrate(db: Db): void {
     PRIMARY KEY (agent_id, kb_document_id)
   );
   CREATE INDEX IF NOT EXISTS idx_agent_kb_agent ON agent_kb_documents(agent_id);
+  -- Social Commerce automation (Step 6 extension): webhook
+  -- routing map + stored conversations/messages for the Unified
+  -- Inbox. external_id is UNIQUE so Meta webhook retries can
+  -- never duplicate a stored message (dedupe).
+  CREATE TABLE IF NOT EXISTS social_pages (
+    page_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    credential_id INTEGER NOT NULL,
+    ig_user_id TEXT,
+    page_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_social_pages_user ON social_pages(user_id);
+  CREATE INDEX IF NOT EXISTS idx_social_pages_ig ON social_pages(ig_user_id);
+  CREATE TABLE IF NOT EXISTS social_conversations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    credential_id INTEGER NOT NULL,
+    channel TEXT NOT NULL CHECK (channel IN ('messenger','instagram','fb_comment','ig_comment')),
+    thread_key TEXT NOT NULL,
+    peer_id TEXT NOT NULL DEFAULT '',
+    peer_name TEXT NOT NULL DEFAULT '',
+    post_id TEXT,
+    mode TEXT NOT NULL DEFAULT 'ai' CHECK (mode IN ('ai','human')),
+    unread_count INTEGER NOT NULL DEFAULT 0,
+    last_message_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, channel, thread_key)
+  );
+  CREATE INDEX IF NOT EXISTS idx_social_conv_user ON social_conversations(user_id, last_message_at DESC);
+  CREATE TABLE IF NOT EXISTS social_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL REFERENCES social_conversations(id),
+    direction TEXT NOT NULL CHECK (direction IN ('in','out')),
+    origin TEXT NOT NULL CHECK (origin IN ('customer','ai','human','page')),
+    body TEXT NOT NULL DEFAULT '',
+    external_id TEXT UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_social_msg_conv ON social_messages(conversation_id, id);
   CREATE TABLE IF NOT EXISTS user_memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),

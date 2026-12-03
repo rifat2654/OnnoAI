@@ -56,7 +56,8 @@ import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, g
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, WooError, type WooCred } from './woocommerce.js';
-import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, MetaError, type MetaCred } from './meta.js';
+import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, verifyMetaSignature, parseMetaWebhook, MetaError, type MetaCred } from './meta.js';
+import { registerSocialPage, findSocialPage, ingestIncoming } from './social.js';
 import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, ShopifyError, type ShopifyCred } from './shopify.js';
 import { tiktokTestConnection, tiktokGetProfile, tiktokListVideos, TikTokError, type TikTokCred } from './tiktok.js';
 import { readFileSync } from 'node:fs';
@@ -221,7 +222,7 @@ export function createApp(db: Db) {
       return compression.filter(req, res);
     },
   }));
-  app.use(express.json({ limit: '16mb' })); // large Studio prompts + ZIP imports (base64) need more than the 100 KB default
+  app.use(express.json({ limit: '16mb', verify: (req: any, _res: any, buf: Buffer) => { req.rawBody = buf; } })); // large Studio prompts + ZIP imports (base64) need more than the 100 KB default; rawBody is kept for Meta webhook signature verification
 
   mkdirSync(join(config.uploadsDir, 'covers'), { recursive: true });
   mkdirSync(join(config.uploadsDir, 'files'), { recursive: true });
@@ -757,6 +758,53 @@ export function createApp(db: Db) {
     return withWoo(res, u, req.params.credId, async (cred) => ({ order: await wooUpdateOrderStatus(cred, Number(req.params.orderId), status) }));
   });
 
+  /* ---------- Meta webhooks (Social Commerce Phase A) ----------
+   * Public endpoints Meta calls. Honest gating: without
+   * META_WEBHOOK_VERIFY_TOKEN / META_APP_SECRET in the server
+   * environment they answer 503 — the integration is NOT active
+   * until the owner creates the Meta app and configures these
+   * (see SOCIAL_COMMERCE_AUDIT.md blockers). Signatures are
+   * verified over the raw body; events are ingested idempotently
+   * (dedupe by Meta message/comment id). */
+  app.get('/api/webhooks/meta', (req, res) => {
+    const verifyToken = (process.env.META_WEBHOOK_VERIFY_TOKEN || '').trim();
+    if (!verifyToken) return res.status(503).json({ error: 'Meta webhooks are not configured on this server yet.' });
+    if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === verifyToken) {
+      return res.status(200).type('text/plain').send(String(req.query['hub.challenge'] ?? ''));
+    }
+    return res.status(403).json({ error: 'Verification failed.' });
+  });
+  app.post('/api/webhooks/meta', (req: any, res) => {
+    const appSecret = (process.env.META_APP_SECRET || '').trim();
+    if (!appSecret) return res.status(503).json({ error: 'Meta webhooks are not configured on this server yet.' });
+    const raw: Buffer = req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
+    if (!verifyMetaSignature(raw, req.headers['x-hub-signature-256'], appSecret)) {
+      return res.status(401).json({ error: 'Invalid signature.' });
+    }
+    try {
+      const events = parseMetaWebhook(req.body);
+      for (const ev of events) {
+        const page = findSocialPage(db, ev.targetId);
+        if (!page) continue; // a Page we do not serve — accept and ignore
+        if (ev.kind === 'message') {
+          if (ev.isEcho) continue; // our own sends echo back — never store/answer them
+          ingestIncoming(db, {
+            page, channel: ev.channel, threadKey: ev.senderId, peerId: ev.senderId,
+            body: ev.text, externalId: ev.mid,
+            atIso: ev.timestamp ? new Date(ev.timestamp).toISOString() : undefined,
+          });
+        } else {
+          ingestIncoming(db, {
+            page, channel: ev.channel, threadKey: ev.commentId, peerId: ev.fromId, peerName: ev.fromName,
+            postId: ev.postId, body: ev.text, externalId: ev.commentId,
+            atIso: ev.timestamp ? new Date(ev.timestamp).toISOString() : undefined,
+          });
+        }
+      }
+    } catch { /* a malformed event must never break Meta's delivery retries */ }
+    return res.status(200).json({ ok: true });
+  });
+
   /* ---------- Meta connector (Agents Stage 2, step 6) ----------
    * Facebook Page + Instagram for the credential's owner, through
    * the vault. Reads: page profile/posts/conversations, IG
@@ -791,7 +839,15 @@ export function createApp(db: Db) {
   app.post('/api/stores/meta/:credId/test', async (req, res) => {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Not signed in.' });
-    return withMeta(res, u, req.params.credId, async (cred) => ({ connection: await metaTestConnection(cred) }));
+    return withMeta(res, u, req.params.credId, async (cred) => {
+      const connection = await metaTestConnection(cred);
+      // A working connection registers its Page in the webhook
+      // routing map, so incoming Meta events find their business.
+      if (cred.pageId) {
+        registerSocialPage(db, u.id, Number(req.params.credId), cred.pageId, cred.igUserId ?? null, connection.page?.name ?? '');
+      }
+      return { connection };
+    });
   });
   app.get('/api/stores/meta/:credId/page', async (req, res) => {
     const u = anyUser(req);
