@@ -330,6 +330,7 @@ function verifyView(email, note, webMode) {
     if (data.token) { state.sessionToken = data.token; localStorage.setItem('onno-session', data.token); }
     state.account = data.account;
     haptic(); navigate('home');
+    openDeepToolIfAny();
   };
 }
 function loginView(note) {
@@ -5257,6 +5258,28 @@ document.getElementById('searchResults').addEventListener('click', (e) => {
 });
 
 /* ---------- boot ---------- */
+/* Deep link to ONE tool: the bot's 🧰 AI Tools "Open in the app"
+ * button sends /app?tool=<id> (a bare /app landed on Home and the
+ * user had to hunt for the tool again — owner report 2026-12-03);
+ * t.me startapp links can send start_param "tool_<id>" instead.
+ * Parsed once here, then consumed after the auth gates let the user
+ * in (end of init, or verifyView success after first registration),
+ * so the route survives the registration gate. One-shot: the flag
+ * clears on first use and never re-fires on later Home visits. */
+let pendingDeepTool = null;
+try {
+  const q = new URLSearchParams(location.search).get('tool');
+  const sp = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || '';
+  pendingDeepTool = q || (sp.startsWith('tool_') ? sp.slice(5) : null) || sessionStorage.getItem('onno-deep-tool');
+  if (pendingDeepTool) sessionStorage.setItem('onno-deep-tool', pendingDeepTool);
+} catch (e) { /* deep link is best-effort; a plain open still works */ }
+function openDeepToolIfAny() {
+  if (!pendingDeepTool) return;
+  const id = pendingDeepTool;
+  pendingDeepTool = null;
+  try { sessionStorage.removeItem('onno-deep-tool'); } catch (e) {}
+  if (findTool(id)) openToolSheet(id);
+}
 async function init() {
   loadingView();
   try {
@@ -5287,6 +5310,7 @@ async function init() {
     if (state.user && !state.account) return registerView();
     if (state.user && state.account && !state.account.emailVerified) return verifyView(state.account.email);
     navigate('home');
+    openDeepToolIfAny();
   } catch { errorView(); }
 }
 applyTheme();

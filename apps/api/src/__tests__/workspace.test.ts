@@ -522,6 +522,18 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=47');
+    expect(html).toContain('app.js?v=48');
+  });
+});
+
+describe('Mini App tool deep link (owner report 2026-12-03)', () => {
+  it('boot parses ?tool= / start_param tool_ and opens that tool after the auth gates', () => {
+    const appJs = readFileSync(new URL('../../public/miniapp/app.js', import.meta.url), 'utf8');
+    expect(appJs).toContain("new URLSearchParams(location.search).get('tool')");
+    expect(appJs).toContain("sp.startsWith('tool_')");
+    expect(appJs).toContain('function openDeepToolIfAny()');
+    expect(appJs).toContain('if (findTool(id)) openToolSheet(id);');
+    // Consumed at both entry points: normal boot and post-verification.
+    expect(appJs.match(/openDeepToolIfAny\(\);/g)?.length).toBeGreaterThanOrEqual(2);
   });
 });

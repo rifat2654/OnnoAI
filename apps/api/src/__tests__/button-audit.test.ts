@@ -47,3 +47,10 @@ describe('bot texts tell the truth about live sections', () => {
     expect(bot).not.toContain('callbackQuery(`section:');
   });
 });
+
+describe('bot tool deep link (owner report 2026-12-03)', () => {
+  it('the per-tool "Open in the app" button carries the tool id — a bare /app landed on Home', () => {
+    const bot = readFileSync(new URL('../bot.ts', import.meta.url), 'utf8');
+    expect(bot).toContain("/app?tool=${encodeURIComponent(tool.id)}");
+  });
+});

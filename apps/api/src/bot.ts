@@ -242,7 +242,7 @@ export function createBot(db: Db): Bot {
     const kb = new InlineKeyboard();
     if (tool.status === 'active' && tool.engine === 'ai') kb.text(lang === 'bn' ? '▶️ এখানে ব্যবহার করুন' : '▶️ Use it here', `tools:use:${tool.id}`).row();
     if (tool.status === 'active' && tool.engine === 'external') kb.text(lang === 'bn' ? '🌐 External Tool খুলুন' : '🌐 Open External Tool', `tools:ext:${tool.id}`).row();
-    if (tool.status === 'active' && tool.engine !== 'ai' && tool.engine !== 'external' && config.webAppUrl) kb.webApp(lang === 'bn' ? '🌐 অ্যাপে খুলুন' : '🌐 Open in the app', `${config.webAppUrl.replace(/\/$/, '')}/app`).row();
+    if (tool.status === 'active' && tool.engine !== 'ai' && tool.engine !== 'external' && config.webAppUrl) kb.webApp(lang === 'bn' ? '🌐 অ্যাপে খুলুন' : '🌐 Open in the app', `${config.webAppUrl.replace(/\/$/, '')}/app?tool=${encodeURIComponent(tool.id)}`).row();
     if (tool.status === 'active') kb.text(isFav ? '⭐' : '☆', `tools:fav:${tool.id}`);
     kb.text(lang === 'bn' ? '⬅️ তালিকা' : '⬅️ List', `tools:cat:${tool.cat}`);
     try { await ctx.editMessageText(lines.join('\n'), { parse_mode: 'HTML', reply_markup: kb }); }
