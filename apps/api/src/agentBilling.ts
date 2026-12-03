@@ -22,7 +22,7 @@
  *   bypass customer entitlements (state 'owner', unlimited).
  */
 import type { Db } from './db.js';
-import { writeAudit, getConfigValue } from './db.js';
+import { writeAudit, getConfigValue, setConfigValue } from './db.js';
 import { config } from './config.js';
 
 export const TRIAL_DAYS = 30;
@@ -58,7 +58,7 @@ const DEFAULT_PLANS: Array<Omit<AgentPlan, 'active'>> = [
   {
     id: 'trial', name: 'Free Trial',
     priceMonthlyPaisa: null, priceYearlyPaisa: null,
-    quotas: { agents: 5, executions_monthly: 300, kb_docs: 10, automations: 3, stores: 0, team_members: 1 },
+    quotas: { agents: 5, executions_monthly: 300, kb_docs: 10, automations: 3, stores: 0, team_members: 2 },
     features: ['templates.all', 'tools.basic'],
   },
   {
@@ -90,6 +90,20 @@ export function ensureAgentPlans(db: Db): void {
   for (const p of DEFAULT_PLANS) {
     stmt.run(p.id, p.name, p.priceMonthlyPaisa, p.priceYearlyPaisa, JSON.stringify(p.quotas), JSON.stringify(p.features));
   }
+  // Owner decision (Rifat, 2026-12-03): trial team size = 2 (a
+  // team needs at least 2 agents; the seeded 1 made trial teams
+  // impossible). One-time, marker-guarded migration: bump ONLY a
+  // trial plan still carrying the old seed value, and never fight
+  // a later owner edit in the Dashboard.
+  try {
+    if (!getConfigValue(db, 'trial_team_quota_v2')) {
+      const trial = getAgentPlan(db, 'trial');
+      if (trial && trial.quotas.team_members === 1) {
+        updateAgentPlan(db, 'trial', { quotas: { team_members: 2 } });
+      }
+      setConfigValue(db, 'trial_team_quota_v2', '1');
+    }
+  } catch { /* migration is best-effort; the seed default above covers new DBs */ }
 }
 
 function rowToPlan(r: PlanRow): AgentPlan {

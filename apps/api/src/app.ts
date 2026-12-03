@@ -2732,6 +2732,17 @@ export function createApp(db: Db) {
     // Agents billing: a team run is one metered execution (activation
     // point too — first use starts the trial).
     startTrialIfEligible(db, u.id);
+    // Plan team-size limit (owner decision 2026-12-03: trial = 2 so
+    // trial users can run a team at all; other plans keep their
+    // quotas; the route's hard cap of 3 is unchanged). Checked
+    // BEFORE the execution is consumed — a rejected team is free.
+    const teamEnt = agentEntitlement(db, u);
+    if (teamEnt.state !== 'owner') {
+      const teamLimit = teamEnt.plan?.quotas.team_members ?? 0;
+      if (ids.length > teamLimit) {
+        return res.status(403).json({ error: `Your current plan allows teams of up to ${teamLimit} agents.`, code: 'AGENT_TEAM_LIMIT' });
+      }
+    }
     const teamGate = consumeAgentExecution(db, u);
     if (!teamGate.ok) {
       if (teamGate.reason === 'limit') {
