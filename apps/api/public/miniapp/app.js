@@ -945,6 +945,73 @@ function showShopify(credId, label, tab) {
   paint();
 }
 
+/* Unified Inbox (Social Commerce Phase C): every stored
+ * customer conversation — Messenger, Instagram, FB/IG comments —
+ * in one list, with human takeover and hand-back to the AI. */
+const INBOX_ICONS = { messenger: '💬', instagram: '📸', fb_comment: '📝', ig_comment: '📷' };
+function showInbox() {
+  state.view = 'inbox';
+  navRegister('inbox', () => showInbox());
+  $app.innerHTML = `
+    <button class="link-btn" id="inboxBack">← ${t('back')}</button>
+    <div class="section-title"><h2>${t('inboxTitle')}</h2></div>
+    <div id="inboxBody"><p class="sub" style="text-align:left">…</p></div>`;
+  document.getElementById('inboxBack').onclick = () => { if (!navBack()) showView('account'); };
+  const body = document.getElementById('inboxBody');
+  apiGet('/api/inbox/conversations').then((r) => {
+    if (state.view !== 'inbox' || !document.getElementById('inboxBody')) return;
+    if (!r.ok) { body.innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+    const cs = r.data.conversations || [];
+    body.innerHTML = cs.length ? `<div class="list">${cs.map((c) => `<div class="item" data-inbox-conv="${c.id}" style="cursor:pointer"><span class="k">${INBOX_ICONS[c.channel] || '💬'} <b>${esc(c.peerName || c.peerId || '')}</b> ${c.mode === 'human' ? '🙋' : '🤖'}${c.unreadCount ? ` <span style="background:var(--accent,#4f8cff);color:#fff;border-radius:9px;padding:0 6px;font-size:11px">${c.unreadCount}</span>` : ''}<br><small style="color:var(--muted)">${esc((c.lastMessage || '').slice(0, 90))}</small></span></div>`).join('')}</div>`
+      : `<p class="sub" style="text-align:left">${t('inboxEmpty')}</p>`;
+    body.querySelectorAll('[data-inbox-conv]').forEach((el) => el.addEventListener('click', () => showInboxThread(Number(el.getAttribute('data-inbox-conv')))));
+  });
+}
+
+function showInboxThread(convId) {
+  state.view = 'inbox-thread';
+  navRegister('inbox-thread:' + convId, () => showInboxThread(convId));
+  $app.innerHTML = `
+    <button class="link-btn" id="inboxThBack">← ${t('back')}</button>
+    <div class="section-title"><h2 id="inboxThTitle">…</h2><span id="inboxThMode"></span></div>
+    <div id="inboxThBody"><p class="sub" style="text-align:left">…</p></div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <input id="inboxReply" type="text" placeholder="${t('inboxReplyPh')}" style="flex:1;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
+      <button class="btn" id="inboxSend" style="width:auto;padding:0 18px">${t('inboxSendBtn')}</button>
+    </div>
+    <button class="btn" id="inboxModeBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:10px"></button>
+    <p class="form-msg" id="inboxMsg"></p>`;
+  document.getElementById('inboxThBack').onclick = () => { if (!navBack()) showInbox(); };
+  const paint = async () => {
+    const r = await apiGet(`/api/inbox/conversations/${convId}/messages`);
+    if (state.view !== 'inbox-thread' || !document.getElementById('inboxThBody')) return;
+    if (!r.ok) { document.getElementById('inboxThBody').innerHTML = `<p class="sub" style="text-align:left">${esc(et(r.data.error) || t('storeLoadFailed'))}</p>`; return; }
+    const c = r.data.conversation;
+    document.getElementById('inboxThTitle').textContent = `${INBOX_ICONS[c.channel] || '💬'} ${c.peerName || c.peerId || ''}`;
+    document.getElementById('inboxThMode').innerHTML = `<small style="color:var(--muted)">${c.mode === 'human' ? t('inboxHumanBadge') : t('inboxAiBadge')}</small>`;
+    const modeBtn = document.getElementById('inboxModeBtn');
+    modeBtn.textContent = c.mode === 'human' ? t('inboxToAi') : t('inboxToHuman');
+    modeBtn.onclick = async () => {
+      const rr = await apiSend(`/api/inbox/conversations/${convId}/mode`, 'POST', { mode: c.mode === 'human' ? 'ai' : 'human' });
+      if (rr.ok) paint();
+    };
+    document.getElementById('inboxThBody').innerHTML = `<div style="display:flex;flex-direction:column;gap:8px">${(r.data.messages || []).map((m) => m.direction === 'in'
+      ? `<div style="align-self:flex-start;max-width:85%;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:9px 12px">${esc(m.body)}</div>`
+      : `<div style="align-self:flex-end;max-width:85%;background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:9px 12px">${esc(m.body)}<br><small style="color:var(--muted)">${m.origin === 'ai' ? '🤖 AI' : '🙋 ' + t('inboxYou')}</small></div>`).join('')}</div>`;
+  };
+  document.getElementById('inboxSend').onclick = async () => {
+    const input = document.getElementById('inboxReply');
+    const text = input.value.trim();
+    if (!text) return;
+    const r = await apiSend(`/api/inbox/conversations/${convId}/reply`, 'POST', { text });
+    const msg = document.getElementById('inboxMsg');
+    if (!r.ok) { if (msg) msg.textContent = et(r.data.error) || t('storeLoadFailed'); return; }
+    input.value = '';
+    paint();
+  };
+  paint();
+}
+
 /* TikTok view (Stage 2 step 8): the owner's own account —
  * profile + videos, read-only (Display API). Posting is not
  * offered: it needs TikTok's app audit, which has not been sought. */
@@ -1151,6 +1218,15 @@ function builderView(existing, prefill) {
       </select></div>
     <div class="field"><label>${t('kbAgentLabel')}</label><div id="bKb" style="display:flex;flex-direction:column;gap:6px"><p class="sub">${t('thinking')}</p></div>
     <p class="sub" style="margin:6px 2px 0">${t('kbAgentHint')}</p></div>
+    <div class="field"><label>${t('socialCfgTitle')}</label>
+      <select id="bSocialCred" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)"><option value="">—</option></select>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="bSocialMsg"> <span>${t('socialAutoMsg')}</span></label>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" id="bSocialCmt"> <span>${t('socialAutoCmt')}</span></label>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" id="bSocialSpam"> <span>${t('socialHideSpam')}</span></label>
+      <input id="bSocialKw" type="text" placeholder="${t('socialKwPh')}" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border);margin-top:8px">
+      <button class="btn" id="bSocialSave" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:8px">${t('socialSaveBtn')}</button>
+      <p class="sub" style="margin:6px 2px 0">${t('socialCfgHint')}</p>
+      <p class="form-msg" id="bSocialMsgEl"></p></div>
     <button class="btn" id="bSave" style="width:100%">${t('saveAgentBtn')}</button>
     <p class="form-msg" id="bMsg"></p>
     <button class="btn" id="bBack" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border);margin-top:10px">${t('backToAgents')}</button>`;
@@ -1193,6 +1269,42 @@ function builderView(existing, prefill) {
       : `<p class="sub">${t('kbNoDocs')}</p>`;
   };
   renderKb();
+  // Social auto-reply configuration (Social Commerce Phase B/C):
+  // binds THIS agent to one of the owner's Meta connections.
+  const renderSocial = async () => {
+    const sel = document.getElementById('bSocialCred');
+    if (!sel) return;
+    const r = await apiGet('/api/vault/credentials');
+    const metas = r.ok ? (r.data.credentials || []).filter((c) => c.provider === 'meta') : [];
+    sel.innerHTML = `<option value="">—</option>` + metas.map((c) => `<option value="${c.id}">${esc(c.label || c.providerName)}</option>`).join('');
+    if (existing) {
+      const cr = await apiGet(`/api/me/agents/${existing.id}/social`);
+      if (cr.ok && cr.data.config) {
+        const cfg = cr.data.config;
+        sel.value = String(cfg.credentialId);
+        const m = document.getElementById('bSocialMsg'); if (m) m.checked = !!cfg.autoMessages;
+        const cm = document.getElementById('bSocialCmt'); if (cm) cm.checked = !!cfg.autoComments;
+        const sp = document.getElementById('bSocialSpam'); if (sp) sp.checked = !!cfg.hideSpam;
+        const kw = document.getElementById('bSocialKw'); if (kw) kw.value = cfg.handoverKeywords || '';
+      }
+    }
+    const saveBtn = document.getElementById('bSocialSave');
+    if (saveBtn) saveBtn.onclick = async () => {
+      const msg = document.getElementById('bSocialMsgEl');
+      if (!existing) { if (msg) msg.textContent = t('socialNeedAgent'); return; }
+      const credId = Number(sel.value);
+      if (!credId) { if (msg) msg.textContent = t('socialNeedAccount'); return; }
+      const rr = await apiSend(`/api/me/agents/${existing.id}/social`, 'PUT', {
+        credentialId: credId,
+        autoMessages: document.getElementById('bSocialMsg').checked,
+        autoComments: document.getElementById('bSocialCmt').checked,
+        hideSpam: document.getElementById('bSocialSpam').checked,
+        handoverKeywords: document.getElementById('bSocialKw').value,
+      });
+      if (msg) msg.textContent = rr.ok ? t('socialSavedMsg') : (et(rr.data.error) || t('loadError'));
+    };
+  };
+  renderSocial();
   const tierSel = document.getElementById('bTier');
   tierSel.onchange = () => {
     if (v.tiers && v.tiers[tierSel.value]) renderTools(v.tiers[tierSel.value].tools || []);
@@ -2061,7 +2173,7 @@ function renderAccount(s) {
     const creds = lr.ok ? lr.data.credentials : [];
     const providers = st.data.providers || [];
     box.innerHTML = `
-      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'shopify' ? `<br><button class="link-btn" data-shop-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-shop-open="${c.id}" data-shop-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-shop-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'tiktok' ? `<br><button class="link-btn" data-tt-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-tt-open="${c.id}" data-tt-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-tt-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
+      ${creds.length ? `<div class="list">${creds.map((c) => `<div class="item"><span class="k">${VAULT_ICONS[c.provider] || '🔐'} ${esc(c.providerName)}${c.label ? ' — ' + esc(c.label) : ''}<br><small style="color:var(--muted)">${esc(c.secretHint)} · ${esc(String(c.createdAt).slice(0, 10))}</small>${c.provider === 'woocommerce' ? `<br><button class="link-btn" data-store-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-store-open="${c.id}" data-store-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-store-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'meta' ? `<br><button class="link-btn" data-social-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-social-open="${c.id}" data-social-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> · <button class="link-btn" data-inbox-open="1">${t('inboxBtn')}</button> <small data-social-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'shopify' ? `<br><button class="link-btn" data-shop-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-shop-open="${c.id}" data-shop-label="${esc(c.label || c.providerName)}">${t('storeOpenBtn')}</button> <small data-shop-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}${c.provider === 'tiktok' ? `<br><button class="link-btn" data-tt-test="${c.id}">${t('storeTestBtn')}</button> · <button class="link-btn" data-tt-open="${c.id}" data-tt-label="${esc(c.label || c.providerName)}">${t('socialOpenBtn')}</button> <small data-tt-test-msg="${c.id}" style="color:var(--muted)"></small>` : ''}</span><span class="v"><button class="link-btn" data-vault-del="${c.id}" style="color:#ff8fa3">${t('vaultDisconnect')}</button></span></div>`).join('')}</div>` : `<p class="sub" style="text-align:left">${t('vaultEmpty')}</p>`}
       ${st.data.configured ? `
       <div class="form-card" style="margin-top:12px;max-width:none">
         <div class="field" style="margin-top:0"><label>${t('vaultProvider')}</label>
@@ -2093,6 +2205,7 @@ function renderAccount(s) {
       const r = await apiSend(`/api/stores/meta/${id}/test`, 'POST', {});
       if (msg) msg.textContent = r.ok ? t('socialConnectedOk') + (r.data.connection && r.data.connection.page ? ' — ' + r.data.connection.page.name : '') : (et(r.data.error) || t('storeLoadFailed'));
     }));
+    box.querySelectorAll('[data-inbox-open]').forEach((b) => b.addEventListener('click', () => { showInbox(); }));
     box.querySelectorAll('[data-social-open]').forEach((b) => b.addEventListener('click', () => {
       showSocial(Number(b.getAttribute('data-social-open')), b.getAttribute('data-social-label') || 'Meta', 'page');
     }));

@@ -112,6 +112,15 @@ export function listMessages(db: Db, userId: number, conversationId: number, lim
   return rows.map((r) => ({ id: r.id, direction: r.direction, origin: r.origin, body: r.body, externalId: r.external_id ?? null, createdAt: r.created_at }));
 }
 
+export interface ConversationWithPreview extends SocialConversation { lastMessage: string }
+export function listConversationsWithPreview(db: Db, userId: number, limit = 50): ConversationWithPreview[] {
+  const rows = db.prepare(
+    `SELECT c.*, (SELECT body FROM social_messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body
+     FROM social_conversations c WHERE c.user_id = ? ORDER BY COALESCE(c.last_message_at, c.created_at) DESC LIMIT ?`,
+  ).all(userId, limit) as any[];
+  return rows.map((r) => ({ ...rowToConv(r), lastMessage: r.last_body ?? '' }));
+}
+
 export function getConversation(db: Db, userId: number, conversationId: number): SocialConversation | null {
   const row = db.prepare('SELECT * FROM social_conversations WHERE id = ? AND user_id = ?').get(conversationId, userId) as any;
   return row ? rowToConv(row) : null;

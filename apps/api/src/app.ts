@@ -56,8 +56,8 @@ import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, g
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, WooError, type WooCred } from './woocommerce.js';
-import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, verifyMetaSignature, parseMetaWebhook, MetaError, type MetaCred } from './meta.js';
-import { registerSocialPage, findSocialPage, ingestIncoming, getSocialConfig, setSocialConfig, deleteSocialConfig } from './social.js';
+import { metaTestConnection, metaGetPage, metaListPosts, metaPublishPost, metaListConversations, metaReplyToConversation, metaGetInstagram, metaListIgMedia, verifyMetaSignature, parseMetaWebhook, metaSendMessage, metaReplyToComment, MetaError, type MetaCred } from './meta.js';
+import { registerSocialPage, findSocialPage, ingestIncoming, getSocialConfig, setSocialConfig, deleteSocialConfig, listConversationsWithPreview, getConversation as getSocialConversation, listMessages, markConversationRead, setConversationMode, recordOutgoing } from './social.js';
 import { processIncomingSocial } from './socialReply.js';
 import { shopifyTestConnection, shopifyListProducts, shopifyGetProduct, shopifyListOrders, shopifyGetOrder, shopifyUpdateOrderDetails, ShopifyError, type ShopifyCred } from './shopify.js';
 import { tiktokTestConnection, tiktokGetProfile, tiktokListVideos, TikTokError, type TikTokCred } from './tiktok.js';
@@ -850,6 +850,65 @@ export function createApp(db: Db) {
     if (!a || isSystemAgent(a) || a.owner_user_id !== u.id) return res.status(404).json({ error: 'Agent not found.' });
     deleteSocialConfig(db, a.id);
     return res.json({ ok: true });
+  });
+
+  /* ---------- Unified Inbox (Phase C) ----------
+   * The stored cross-channel inbox: Messenger + Instagram DMs +
+   * FB/IG comments in one place, with human takeover. Human
+   * replies go through the same Send/comment APIs the pipeline
+   * uses, and replying by hand takes the conversation over
+   * (mode=human) until the owner hands it back to the AI. */
+  app.get('/api/inbox/conversations', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    return res.json({ conversations: listConversationsWithPreview(db, u.id) });
+  });
+  app.get('/api/inbox/conversations/:id/messages', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const conv = getSocialConversation(db, u.id, Number(req.params.id));
+    if (!conv) return res.status(404).json({ error: 'Conversation not found.' });
+    const messages = listMessages(db, u.id, conv.id) ?? [];
+    markConversationRead(db, u.id, conv.id);
+    return res.json({ conversation: conv, messages });
+  });
+  app.post('/api/inbox/conversations/:id/mode', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const conv = getSocialConversation(db, u.id, Number(req.params.id));
+    if (!conv) return res.status(404).json({ error: 'Conversation not found.' });
+    const mode = (req.body as any)?.mode;
+    if (mode !== 'ai' && mode !== 'human') return res.status(400).json({ error: 'Mode must be "ai" or "human".' });
+    setConversationMode(db, u.id, conv.id, mode);
+    return res.json({ ok: true, mode });
+  });
+  app.post('/api/inbox/conversations/:id/reply', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Not signed in.' });
+    const conv = getSocialConversation(db, u.id, Number(req.params.id));
+    if (!conv) return res.status(404).json({ error: 'Conversation not found.' });
+    const text = String((req.body as any)?.text ?? '').trim();
+    if (!text) return res.status(400).json({ error: 'Write the reply first.' });
+    let payload: Record<string, string> | null;
+    try { payload = getCredentialPayload(db, u.id, conv.credentialId); } catch { payload = null; }
+    if (!payload) return res.status(503).json({ error: 'The connected account credentials could not be read.' });
+    const cred: MetaCred = { accessToken: payload.accessToken, pageId: payload.pageId || undefined, igUserId: payload.igUserId || undefined };
+    try {
+      let externalId: string | null = null;
+      if (conv.channel === 'fb_comment' || conv.channel === 'ig_comment') {
+        const r = await metaReplyToComment(cred, conv.threadKey, text);
+        externalId = r.id;
+      } else {
+        const r = await metaSendMessage(cred, conv.peerId, text);
+        externalId = r.messageId;
+      }
+      recordOutgoing(db, conv.id, 'human', text, externalId);
+      setConversationMode(db, u.id, conv.id, 'human'); // a hand-written reply takes over
+      return res.json({ ok: true });
+    } catch (e) {
+      if (e instanceof MetaError) return res.status(502).json({ code: e.code, error: e.message });
+      throw e;
+    }
   });
 
   /* ---------- Meta connector (Agents Stage 2, step 6) ----------
