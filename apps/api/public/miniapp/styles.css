@@ -428,3 +428,7 @@ body.kb-open .bottom-nav{display:none}
 .hub-badge.on{background:var(--accent);color:#fff;border-color:transparent}
 .chat-bar{box-sizing:border-box;max-width:100%}
 .chat-dock{min-width:0}
+
+/* Background Remover processing spinner (over the original photo) */
+.bg-spinner{width:46px;height:46px;border-radius:50%;border:5px solid rgba(255,255,255,.35);border-top-color:#fff;animation:bgSpin .8s linear infinite}
+@keyframes bgSpin{to{transform:rotate(360deg)}}

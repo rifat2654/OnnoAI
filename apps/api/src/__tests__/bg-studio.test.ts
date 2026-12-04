@@ -163,6 +163,30 @@ describe('background remover studio + editor', () => {
     expect(app).toContain('onno-batch.zip');
   });
 
+  it('visual-first flow: original visible before/during processing, spinner tied to real stages', () => {
+    expect(app).toContain('bgPreviewWrap');
+    expect(app).toContain('bgPreviewImg');
+    // setFile shows the original photo immediately
+    expect(app).toContain("$('bgPreviewImg').src = loaded.url");
+    // spinner overlay + live stage text over the photo
+    expect(app).toContain('bgSpinOverlay');
+    expect(app).toContain("sp.textContent = t('bgStage_' + key)");
+    const styles = readFileSync(join(MINI, 'styles.css'), 'utf8');
+    expect(styles).toContain('.bg-spinner');
+    expect(styles).toContain('@keyframes bgSpin');
+    // success swaps the preview for the editor result
+    expect(app).toContain("$('bgPreviewWrap').style.display = 'none';\n      $('bgEditor').style.display = '';");
+    // and scrolls the result into view (it is the main event)
+    expect(app).toContain('scrollIntoView');
+  });
+
+  it('result quick actions: Download PNG + Retry visible without opening a tab', () => {
+    expect(app).toContain('bgQuickPng');
+    expect(app).toContain('bgQuickRetry');
+    expect(app).toContain("$('bgQuickPng').onclick = downloadPng");
+    expect(app).toContain("$('bgQuickRetry').onclick = processImage");
+  });
+
   it('the upscaler still uses the shared onnx runner (untouched)', () => {
     expect(app).toContain('async function runOnnxTool(tool, files)');
     expect(app).toContain("ortSession('realesr-general-x4v3.onnx')");

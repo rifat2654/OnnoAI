@@ -5498,6 +5498,13 @@ function bgRemoveView() {
       <span class="v"><button class="link-btn" id="bgReplace">${t('bgReplace')}</button> · <button class="link-btn" id="bgRemoveFile" style="color:#ff8fa3">✕</button></span>
     </div></div>
     <button class="btn" id="bgProcess" style="width:100%;margin-top:12px;display:none">✂️ ${t('bgProcess')}</button>
+    <div id="bgPreviewWrap" style="display:none;position:relative;margin-top:12px;border-radius:14px;border:1px solid var(--border);overflow:hidden;background:var(--surface)">
+      <img id="bgPreviewImg" alt="" style="display:block;width:100%">
+      <div id="bgSpinOverlay" style="display:none;position:absolute;inset:0;background:rgba(10,12,20,.45);align-items:center;justify-content:center;flex-direction:column;gap:12px">
+        <div class="bg-spinner"></div>
+        <div id="bgSpinText" style="color:#fff;font-weight:700;font-size:15px;text-shadow:0 1px 4px rgba(0,0,0,.65)"></div>
+      </div>
+    </div>
     <div id="bgStages" style="display:none;margin-top:14px" class="list">
       ${BG_STAGES.map((k) => `<div class="item"><span class="k" id="bgStageIcon-${k}">⚪</span><span class="k" style="flex:1">${t('bgStage_' + k)}</span><span class="v" id="bgStageState-${k}">${t('bgWaiting')}</span></div>`).join('')}
       <p class="sub" style="text-align:left;margin:8px 2px 0">🔒 ${t('bgPrivacyNote')}</p>
@@ -5523,6 +5530,10 @@ function bgRemoveView() {
       </div>
       <label class="sub" style="display:block;margin-top:10px">${t('bgCompare')}</label>
       <input id="bgCompareRange" type="range" min="0" max="100" value="0" style="width:100%">
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn" id="bgQuickPng" style="flex:1">⬇ ${t('bgDlPng')}</button>
+        <button class="btn" id="bgQuickRetry" style="flex:1;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">↻ ${t('bgTryAgain')}</button>
+      </div>
       <div style="display:flex;gap:6px;margin-top:12px;flex-wrap:wrap">
         ${[['bg', 'bgTabBg'], ['edit', 'bgTabEdit'], ['fx', 'bgTabFx'], ['crop', 'bgTabCrop'], ['tpl', 'bgTabTpl'], ['exp', 'bgTabExp']].map(([id, key]) => `<button data-bg-tab="${id}" style="${TABBTN}">${t(key)}</button>`).join('')}
       </div>
@@ -5630,7 +5641,7 @@ function bgRemoveView() {
   const setStage = (key, st) => {
     const icon = $('bgStageIcon-' + key); const stateEl = $('bgStageState-' + key);
     if (!icon || !stateEl) return;
-    if (st === 'active') { icon.textContent = '🔄'; stateEl.textContent = t('bgInProgress'); }
+    if (st === 'active') { icon.textContent = '🔄'; stateEl.textContent = t('bgInProgress'); const sp = $('bgSpinText'); if (sp) sp.textContent = t('bgStage_' + key); }
     else if (st === 'done') { icon.textContent = '✅'; stateEl.textContent = t('bgDone'); }
     else if (st === 'error') { icon.textContent = '❌'; stateEl.textContent = t('bgError'); }
     else { icon.textContent = '⚪'; stateEl.textContent = t('bgWaiting'); }
@@ -5759,6 +5770,11 @@ function bgRemoveView() {
     $('bgProcess').style.display = '';
     $('bgEditor').style.display = 'none';
     $('bgStages').style.display = 'none';
+    // The ORIGINAL photo is visible from this moment on —
+    // before and during processing (remove.bg-style).
+    $('bgPreviewImg').src = loaded.url;
+    $('bgSpinOverlay').style.display = 'none';
+    $('bgPreviewWrap').style.display = '';
     msg('');
   };
   $('bgChoose').onclick = () => $('bgFile').click();
@@ -5769,6 +5785,7 @@ function bgRemoveView() {
     if (S.imgUrl) URL.revokeObjectURL(S.imgUrl);
     $('bgFileBar').style.display = 'none'; $('bgProcess').style.display = 'none';
     $('bgEditor').style.display = 'none'; $('bgStages').style.display = 'none';
+    $('bgPreviewWrap').style.display = 'none';
   };
   const drop = $('bgDrop');
   ['dragover', 'dragenter'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent,#4f8cff)'; }));
@@ -5782,6 +5799,11 @@ function bgRemoveView() {
     $('bgProcess').style.display = 'none';
     $('bgEditor').style.display = 'none';
     $('bgStages').style.display = '';
+    // Spinner + live stage text OVER the still-visible
+    // original photo. The spinner only ever accompanies
+    // real work — it stops the moment processing ends.
+    $('bgPreviewWrap').style.display = '';
+    $('bgSpinOverlay').style.display = 'flex';
     resetStages();
     msg('');
     const O = window.ONNO_ONNX;
@@ -5812,10 +5834,18 @@ function bgRemoveView() {
       setStage('create', 'done');
       setStage('ready', 'done');
       $('bgOrigImg').src = S.imgUrl;
+      $('bgSpinOverlay').style.display = 'none';
+      $('bgPreviewWrap').style.display = 'none';
       $('bgEditor').style.display = '';
       render();
+      // The RESULT is the main event: bring it into view
+      // immediately (on phones it otherwise sits below the
+      // stage list, as the owner's screenshots showed).
+      const wrap = $('bgStageWrap');
+      if (wrap && wrap.scrollIntoView) setTimeout(() => wrap.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
     } catch (e) {
       BG_STAGES.forEach((k) => { const ic = $('bgStageIcon-' + k); if (ic && ic.textContent === '🔄') setStage(k, 'error'); });
+      $('bgSpinOverlay').style.display = 'none';
       msg(`${t('bgError')}: ${e && e.message ? String(e.message).slice(0, 140) : ''}`);
       $('bgProcess').style.display = '';
     } finally {
@@ -5983,7 +6013,10 @@ function bgRemoveView() {
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   };
   const canvasBlob = (type, q) => new Promise((r) => $('bgCanvas').toBlob(r, type, q));
-  $('bgDlPng').onclick = async () => { const b = await canvasBlob('image/png'); if (b) downloadBlob(b, 'onno-edited.png'); };
+  const downloadPng = async () => { const b = await canvasBlob('image/png'); if (b) downloadBlob(b, 'onno-edited.png'); };
+  $('bgDlPng').onclick = downloadPng;
+  $('bgQuickPng').onclick = downloadPng;
+  $('bgQuickRetry').onclick = processImage;
   $('bgDlJpg').onclick = async () => {
     // JPG has no alpha: if the background is transparent,
     // composite over white for this download only.
