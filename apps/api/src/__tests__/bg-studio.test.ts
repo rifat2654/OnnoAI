@@ -166,8 +166,12 @@ describe('background remover studio + editor', () => {
   it('visual-first flow: original visible before/during processing, spinner tied to real stages', () => {
     expect(app).toContain('bgPreviewWrap');
     expect(app).toContain('bgPreviewImg');
-    // setFile shows the original photo immediately
-    expect(app).toContain("$('bgPreviewImg').src = loaded.url");
+    // setFile shows the original photo immediately — via
+    // S.imgUrl (the try-scoped `loaded` binding is NOT in
+    // scope there; using it threw and killed the preview —
+    // production-verification regression, 2026-12-04)
+    expect(app).toContain("$('bgPreviewImg').src = S.imgUrl");
+    expect(app).not.toContain("$('bgPreviewImg').src = loaded.url");
     // spinner overlay + live stage text over the photo
     expect(app).toContain('bgSpinOverlay');
     expect(app).toContain("sp.textContent = t('bgStage_' + key)");

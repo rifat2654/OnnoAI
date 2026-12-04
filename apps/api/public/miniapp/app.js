@@ -5772,7 +5772,7 @@ function bgRemoveView() {
     $('bgStages').style.display = 'none';
     // The ORIGINAL photo is visible from this moment on —
     // before and during processing (remove.bg-style).
-    $('bgPreviewImg').src = loaded.url;
+    $('bgPreviewImg').src = S.imgUrl;
     $('bgSpinOverlay').style.display = 'none';
     $('bgPreviewWrap').style.display = '';
     msg('');
