@@ -52,7 +52,7 @@ import { createResearchJob, getResearchJob, listResearchJobs, runResearchJob } f
 import { createProject, listProjects, getProject, deleteProject, listCodeFiles, upsertCodeFile, deleteCodeFile, staticCheck, projectContext, parseAssistReply, ASSIST_SYSTEM_PROMPT } from './code.js';
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
 import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
-import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, executeWorkflowRun, getRun, listRuns, decideRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig } from './flow.js';
+import { validateSteps, createWorkflow, updateWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, createRunIdempotent, executeWorkflowRun, getRun, listRuns, listRunSteps, decideRun, cancelRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig, assertCanCreateWorkflow, flowRunGate, FlowQuotaError } from './flow.js';
 import { upsertReview, getReviewSummary, createCourse, updateCourse, setCourseCover, addLesson, updateLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, getUserCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget, type Course } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
@@ -3882,7 +3882,20 @@ export function createApp(db: Db) {
 
   /* ================= Phase 7: Onno Flow, notifications, reminders ============ */
 
-  const flowView = (w: any) => ({ ...w, steps: (() => { try { return JSON.parse(w.steps_json); } catch { return []; } })(), triggerConfig: parseConfig(w) });
+  const flowView = (w: any) => {
+    const cfg = parseConfig(w);
+    const { hmacSecret: _secret, ...publicCfg } = cfg as Record<string, unknown>;
+    const { token_hash: _tokenHash, ...rest } = w;
+    return {
+      ...rest,
+      steps: (() => { try { return JSON.parse(w.steps_json); } catch { return []; } })(),
+      triggerConfig: publicCfg,
+      scheduleKind: cfg.scheduleKind ?? 'interval',
+      time: cfg.time ?? null,
+      timezone: cfg.timezone ?? 'Asia/Dhaka',
+      hasWebhookSecret: Boolean(cfg.hmacSecret),
+    };
+  };
 
   app.get('/api/workflows', (req, res) => {
     const u = anyUser(req);
@@ -3897,9 +3910,62 @@ export function createApp(db: Db) {
     const name = String(req.body?.name ?? '').trim();
     if (!name) return res.status(400).json({ error: 'Give the workflow a name.' });
     try {
-      const w = createWorkflow(db, u.id, { name, triggerType: String(req.body?.triggerType ?? 'manual'), intervalMinutes: Number(req.body?.intervalMinutes), steps: v.steps! });
+      // Automations quota gate (audit S1): creation is where new
+      // enabled workflows enter the system, so it is gated here.
+      // Pre-existing workflows are grandfathered inside flow.ts.
+      assertCanCreateWorkflow(db, u.id);
+      const w = createWorkflow(db, u.id, {
+        name,
+        triggerType: String(req.body?.triggerType ?? 'manual'),
+        intervalMinutes: req.body?.intervalMinutes !== undefined ? Number(req.body.intervalMinutes) : undefined,
+        scheduleKind: req.body?.scheduleKind !== undefined ? String(req.body.scheduleKind) : undefined,
+        time: req.body?.time !== undefined ? String(req.body.time) : undefined,
+        timezone: req.body?.timezone !== undefined ? String(req.body.timezone) : undefined,
+        weekday: req.body?.weekday !== undefined ? Number(req.body.weekday) : undefined,
+        dayOfMonth: req.body?.dayOfMonth !== undefined ? Number(req.body.dayOfMonth) : undefined,
+        webhookSecret: req.body?.webhookSecret !== undefined ? req.body.webhookSecret : undefined,
+        steps: v.steps!,
+      });
       return res.status(201).json({ workflow: flowView(w) });
-    } catch (e: any) { return res.status(400).json({ error: String(e?.message ?? 'Could not create the workflow.') }); }
+    } catch (e: any) {
+      if (e instanceof FlowQuotaError) return res.status(403).json({ error: e.message, code: 'FLOW_QUOTA' });
+      return res.status(400).json({ error: String(e?.message ?? 'Could not create the workflow.') });
+    }
+  });
+  app.put('/api/workflows/:id', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const existing = getWorkflow(db, u.id, Number(req.params.id));
+    if (!existing) return res.status(404).json({ error: 'Workflow not found.' });
+    let steps = undefined as ReturnType<typeof validateSteps>['steps'];
+    if (req.body?.steps !== undefined) {
+      const v = validateSteps(req.body.steps);
+      if (v.error) return res.status(400).json({ error: v.error });
+      steps = v.steps;
+    }
+    const triggerFields = ['triggerType', 'intervalMinutes', 'scheduleKind', 'time', 'timezone', 'weekday', 'dayOfMonth', 'webhookSecret'] as const;
+    const triggerChanged = triggerFields.some((k) => req.body?.[k] !== undefined);
+    try {
+      const w = updateWorkflow(db, u.id, existing.id, {
+        name: req.body?.name !== undefined ? String(req.body.name) : undefined,
+        steps,
+        enabled: req.body?.enabled !== undefined ? Boolean(req.body.enabled) : undefined,
+        triggerChanged,
+        triggerType: req.body?.triggerType !== undefined ? String(req.body.triggerType) : undefined,
+        intervalMinutes: req.body?.intervalMinutes !== undefined ? Number(req.body.intervalMinutes) : undefined,
+        scheduleKind: req.body?.scheduleKind !== undefined ? String(req.body.scheduleKind) : undefined,
+        time: req.body?.time !== undefined ? String(req.body.time) : undefined,
+        timezone: req.body?.timezone !== undefined ? String(req.body.timezone) : undefined,
+        weekday: req.body?.weekday !== undefined ? Number(req.body.weekday) : undefined,
+        dayOfMonth: req.body?.dayOfMonth !== undefined ? Number(req.body.dayOfMonth) : undefined,
+        webhookSecret: req.body?.webhookSecret !== undefined ? req.body.webhookSecret : undefined,
+      });
+      if (!w) return res.status(404).json({ error: 'Workflow not found.' });
+      return res.json({ workflow: flowView(w) });
+    } catch (e: any) {
+      if (e instanceof FlowQuotaError) return res.status(403).json({ error: e.message, code: 'FLOW_QUOTA' });
+      return res.status(400).json({ error: String(e?.message ?? 'Could not update the workflow.') });
+    }
   });
   app.delete('/api/workflows/:id', (req, res) => {
     const u = anyUser(req);
@@ -3912,6 +3978,15 @@ export function createApp(db: Db) {
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const w = getWorkflow(db, u.id, Number(req.params.id));
     if (!w) return res.status(404).json({ error: 'Workflow not found.' });
+    // Manual runs are the owner's explicit action — never quota
+    // gated. An Idempotency-Key (header or body) makes a retried
+    // request return the existing run instead of starting a second.
+    const key = String(req.header('idempotency-key') ?? req.body?.idempotencyKey ?? '').trim();
+    if (key) {
+      const { run, created } = createRunIdempotent(db, w, 'manual', String(req.body?.input ?? ''), key);
+      if (!created) return res.json({ run, deduplicated: true });
+      return res.json({ run: await executeWorkflowRun(db, run.id) });
+    }
     const run = createRun(db, w, 'manual', String(req.body?.input ?? ''));
     const done = await executeWorkflowRun(db, run.id);
     return res.json({ run: done });
@@ -3920,6 +3995,13 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     const run = getRun(db, u.id, Number(req.params.id));
+    if (!run) return res.status(404).json({ error: 'Run not found.' });
+    return res.json({ run, steps: listRunSteps(db, u.id, run.id) });
+  });
+  app.post('/api/workflows/runs/:id/cancel', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const run = cancelRun(db, u.id, Number(req.params.id));
     if (!run) return res.status(404).json({ error: 'Run not found.' });
     return res.json({ run });
   });
@@ -3949,11 +4031,33 @@ export function createApp(db: Db) {
     return res.json({ run: await executeWorkflowRun(db, run.id) });
   });
   /** Webhook trigger: the per-workflow token IS the credential —
-   *  unguessable (128-bit), per workflow, revocable by deleting it. */
+   *  unguessable (128-bit), per workflow, revocable by deleting it.
+   *  Hardened in Step A: indexed hash lookup, per-token rate limit,
+   *  optional HMAC signature when the workflow sets a secret, the
+   *  automations quota gate, and Idempotency-Key support. */
   app.post('/api/hooks/:token', async (req, res) => {
     const w = findWorkflowByToken(db, String(req.params.token));
     if (!w) return res.status(404).json({ error: 'Unknown hook.' });
+    if (!checkLimit('flow-hook', String(req.params.token), 30)) return res.status(429).json({ error: 'Too many requests — slow down.' });
+    const cfg = parseConfig(w);
+    if (cfg.hmacSecret) {
+      const provided = String(req.header('x-onno-signature') ?? '');
+      const raw: Buffer = (req as any).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}), 'utf8');
+      const expected = createHmac('sha256', String(cfg.hmacSecret)).update(raw).digest('hex');
+      const a = Buffer.from(provided, 'utf8');
+      const b = Buffer.from(expected, 'utf8');
+      if (a.length !== b.length || !timingSafeEqual(a, b)) return res.status(401).json({ error: 'Invalid signature.' });
+    }
+    const gate = flowRunGate(db, w, 'webhook');
+    if (!gate.allowed) return res.status(403).json({ error: 'This workflow is paused by the automations quota.', code: 'FLOW_QUOTA' });
     const input = typeof req.body?.input === 'string' ? req.body.input : JSON.stringify(req.body ?? {}).slice(0, 4000);
+    const key = String(req.header('idempotency-key') ?? '').trim();
+    if (key) {
+      const { run, created } = createRunIdempotent(db, w, 'webhook', input, key);
+      if (!created) return res.status(202).json({ runId: run.id, status: run.status, deduplicated: true });
+      const done = await executeWorkflowRun(db, run.id);
+      return res.status(202).json({ runId: done.id, status: done.status });
+    }
     const run = createRun(db, w, 'webhook', input);
     const done = await executeWorkflowRun(db, run.id);
     return res.status(202).json({ runId: done.id, status: done.status });
