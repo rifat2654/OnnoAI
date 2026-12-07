@@ -22,7 +22,7 @@
  *    small error-code vocabulary and never contain the key.
  */
 import { tavily, type TavilyClient } from '@tavily/core';
-import type { SearchResult } from './search.js';
+import type { SearchResult, SearchOpts } from './search.js';
 
 export class TavilyError extends Error {
   code: string;
@@ -110,16 +110,29 @@ async function run<T>(units: number, ms: number, fn: (c: TavilyClient) => Promis
 /* ---------------- Search (used by search.ts's Tavily provider) --- */
 /* No quota accounting here: webSearch() in search.ts owns the guard
  * + record for the search path, so a search is counted exactly once. */
-export async function tavilySearchRaw(query: string, limit = 6): Promise<SearchResult[]> {
+export async function tavilySearchRaw(query: string, limit = 6, opts?: SearchOpts): Promise<SearchResult[]> {
   try {
     const res = await withTimeout(client().search(query, {
       maxResults: Math.max(1, Math.min(limit, 10)),
       searchDepth: 'basic',
       includeAnswer: false,
+      // News-mode options (Daily News v2): each is forwarded ONLY
+      // when the caller provided it, so a no-opts call sends the
+      // exact same request as before this parameter existed.
+      ...(opts?.topic ? { topic: opts.topic } : {}),
+      ...(opts?.timeRange ? { timeRange: opts.timeRange } : {}),
+      ...(opts?.includeDomains?.length ? { includeDomains: opts.includeDomains } : {}),
     }), 30_000);
-    return (res.results ?? []).map((r) => ({
-      title: String(r.title ?? ''), url: String(r.url ?? ''), snippet: String(r.content ?? '').slice(0, 600),
-    }));
+    return (res.results ?? []).map((r) => {
+      // Tavily reports a published date per result; keep only the
+      // YYYY-MM-DD part and only when a real value came back, so
+      // dateless results stay byte-identical to the old mapping.
+      const pd = typeof r.publishedDate === 'string' ? r.publishedDate.slice(0, 10) : '';
+      return {
+        title: String(r.title ?? ''), url: String(r.url ?? ''), snippet: String(r.content ?? '').slice(0, 600),
+        ...(pd ? { publishedDate: pd } : {}),
+      };
+    });
   } catch (e) {
     throw normalizeTavilyError(e);
   }
