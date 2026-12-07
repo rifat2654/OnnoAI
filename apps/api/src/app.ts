@@ -4064,7 +4064,15 @@ export function createApp(db: Db) {
       content: enrolledHere ? l.content : null, // lesson content unlocks with enrollment
       done: u ? !!db.prepare('SELECT 1 AS x FROM lesson_progress WHERE user_id = ? AND lesson_id = ?').get(u.id, l.id) : false,
     }));
-    const myCertificate = u ? getUserCertificate(db, u.id, c.id) : null;
+    // The viewer's earned certificate drives the permanent button on the
+    // course page. Legacy edge: a student at 100% without a row (completed
+    // before certificates existed) gets it issued lazily here — the issuer
+    // is idempotent and only fires at a real 100%.
+    let myCertificate = u ? getUserCertificate(db, u.id, c.id) : null;
+    if (u && !myCertificate) {
+      const p = courseProgress(db, u.id, c.id);
+      if (p.total > 0 && p.percent >= 100) myCertificate = issueCertificate(db, u.id, c.id);
+    }
     return res.json({ course: publicCourse(c, tid), lessons, enrolled: enrolledHere, progress: u ? courseProgress(db, u.id, c.id) : null, ...(referralUnlock ? { referralUnlock } : {}), ...(myCertificate ? { certificate: myCertificate } : {}) });
   });
   app.post('/api/courses/:id/enroll', (req, res) => {

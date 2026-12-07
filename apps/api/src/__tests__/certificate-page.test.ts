@@ -12,10 +12,12 @@ let app: any;
 let code = '';
 let courseId = 0;
 let lessonId = 0;
+let testDb: any;
 
 beforeAll(async () => {
   const dbMod = await import('../db.js');
   const db = dbMod.openDb(':memory:');
+  testDb = db;
   const eco = await import('../ecosystem.js');
   db.prepare("INSERT INTO users (telegram_id, username, first_name, role) VALUES (990001, NULL, 'Test Student', 'customer')").run();
   const user = db.prepare('SELECT id FROM users WHERE telegram_id = 990001').get() as { id: number };
@@ -99,5 +101,29 @@ describe('printable certificate page (/certificates/:code)', () => {
     const appJs = readFileSync(join(here, '../../public/miniapp/app.js'), 'utf8');
     expect(appJs).toContain('r.data.certificate ? `<a class="btn" href="/certificates/');
     expect(appJs).toContain("${t('certView')}");
+  });
+
+  it('a legacy 100% student without a certificate row gets it issued on view', async () => {
+    const auth = await registerAndLogin(990003);
+    const enr = await request(app).post(`/api/courses/${courseId}/enroll`).set(auth).send({});
+    expect(enr.status).toBe(200);
+    // Simulate the pre-certificate era: progress complete in the DB, no row.
+    const row = testDb.prepare('SELECT id FROM users WHERE telegram_id = 990003').get() as { id: number };
+    const uid = row.id;
+    testDb.prepare('INSERT OR IGNORE INTO lesson_progress (user_id, lesson_id) VALUES (?, ?)').run(uid, lessonId);
+    const before = testDb.prepare('SELECT COUNT(*) AS c FROM certificates WHERE user_id = ? AND course_id = ?').get(uid, courseId) as { c: number };
+    expect(before.c).toBe(0);
+    const detail = await request(app).get(`/api/courses/${courseId}`).set(auth);
+    expect(detail.body.certificate?.code).toMatch(/^ONNO-/);
+    const after = testDb.prepare('SELECT COUNT(*) AS c FROM certificates WHERE user_id = ? AND course_id = ?').get(uid, courseId) as { c: number };
+    expect(after.c).toBe(1);
+  });
+
+  it('non-earners get the locked motivational card (progress-aware) in the same spot', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const appJs = readFileSync(join(here, '../../public/miniapp/app.js'), 'utf8');
+    expect(appJs).toContain("t('certLockedProgress', { n: r.data.progress.total - r.data.progress.done })");
+    expect(appJs).toContain("t('certLockedStart')");
+    expect(appJs).toContain('border:1px dashed var(--border)');
   });
 });

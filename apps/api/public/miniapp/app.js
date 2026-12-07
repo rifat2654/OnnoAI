@@ -3681,7 +3681,7 @@ async function courseView(id) {
     ${c.description ? `<p class="muted" style="margin:0 2px 10px;white-space:pre-wrap">${esc(c.description)}</p>` : ''}
     <p class="muted" id="courseProgressLine" style="margin:0 2px 12px">${c.price_taka ? '৳' + c.price_taka : t('free')} · ${r.data.progress ? r.data.progress.done + '/' + r.data.progress.total + ' · ' + r.data.progress.percent + '%' : ''}</p>
     ${Array.isArray(c.highlights) && c.highlights.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 2px 12px">${c.highlights.map((h) => `<span class="chip" style="margin-top:0">${esc(h)}</span>`).join('')}</div>` : ''}
-    ${r.data.certificate ? `<a class="btn" href="/certificates/${encodeURIComponent(r.data.certificate.code)}" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none;margin:0 2px 12px">${t('certView')}</a>` : ''}
+    ${r.data.certificate ? `<a class="btn" href="/certificates/${encodeURIComponent(r.data.certificate.code)}" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none;margin:0 2px 12px">${t('certView')}</a>` : `<div class="card" style="border:1px dashed var(--border);margin:0 2px 12px"><p style="margin:0">${r.data.progress && r.data.progress.total > 0 && r.data.progress.done > 0 && r.data.progress.done < r.data.progress.total ? t('certLockedProgress', { n: r.data.progress.total - r.data.progress.done }) : t('certLockedStart')}</p></div>`}
     ${r.data.enrolled ? '' : `<button class="btn" id="enrollBtn" style="width:100%">${t('enrollBtn')}</button><p class="form-msg" id="courseMsg"></p>`}
     ${promoHtml}
     ${unlockHtml}
