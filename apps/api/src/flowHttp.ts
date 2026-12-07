@@ -125,9 +125,11 @@ export const defaultFlowLookup: FlowLookupFn = (hostname) =>
   });
 
 /** Validate the (already interpolated) step URL and resolve its host,
- *  failing closed on anything non-public. Returns the URL and the
- *  validated addresses the transport may pin to. */
-export async function assertFlowUrlAllowed(rawUrl: string, lookupFn: FlowLookupFn = defaultFlowLookup): Promise<{ url: URL; addresses: ResolvedAddress[] }> {
+ *  failing closed on anything non-public. Returns the URL, the bare
+ *  host (IPv6 brackets stripped — `new URL()` keeps them, which
+ *  would otherwise smuggle a literal past the IP check into a DNS
+ *  lookup), and the validated addresses the transport may pin to. */
+export async function assertFlowUrlAllowed(rawUrl: string, lookupFn: FlowLookupFn = defaultFlowLookup): Promise<{ url: URL; host: string; addresses: ResolvedAddress[] }> {
   let url: URL;
   try { url = new URL(rawUrl); } catch { throw new FlowHttpError(`The HTTP step URL is not a valid URL: ${rawUrl.slice(0, 120)}`); }
   if (url.protocol !== 'https:') {
@@ -136,13 +138,13 @@ export async function assertFlowUrlAllowed(rawUrl: string, lookupFn: FlowLookupF
   if (url.username || url.password) {
     throw new FlowHttpBlockedError('HTTP step blocked: URLs with embedded credentials (user:password@) are not allowed.');
   }
-  const host = url.hostname;
+  const host = url.hostname.startsWith('[') && url.hostname.endsWith(']') ? url.hostname.slice(1, -1) : url.hostname;
   if (!host) throw new FlowHttpError('The HTTP step URL has no host.');
   if (isIP(host)) {
     if (isBlockedIp(host)) {
       throw new FlowHttpBlockedError(`HTTP step blocked: ${host} is a private, loopback or reserved address — workflow HTTP steps may only call public https APIs.`);
     }
-    return { url, addresses: [{ address: host, family: isIP(host) }] };
+    return { url, host, addresses: [{ address: host, family: isIP(host) }] };
   }
   let addresses: ResolvedAddress[];
   try {
@@ -156,7 +158,7 @@ export async function assertFlowUrlAllowed(rawUrl: string, lookupFn: FlowLookupF
       throw new FlowHttpBlockedError(`HTTP step blocked: ${host} resolves to ${a.address}, a private, loopback or reserved address — workflow HTTP steps may only call public https APIs.`);
     }
   }
-  return { url, addresses };
+  return { url, host, addresses };
 }
 
 /* ---------------- the pinned HTTPS transport ---------------- */
@@ -173,13 +175,30 @@ export interface FlowHttpResult {
   body: string;
   truncated: boolean;
 }
+
+/** Read a response body with the wire cap + context cap applied.
+ *  Breaking out of the loop destroys the source stream, so an
+ *  oversized download is cut off at the wire cap instead of being
+ *  buffered whole. Truncation is reported, never silent. */
+export async function readFlowHttpBody(stream: AsyncIterable<Buffer>): Promise<{ body: string; truncated: boolean }> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  let wireTruncated = false;
+  for await (const chunk of stream) {
+    bytes += chunk.length;
+    if (bytes <= WIRE_CAP_BYTES) chunks.push(chunk);
+    else { wireTruncated = true; break; }
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  return { body: text.slice(0, FLOW_HTTP_BODY_CAP), truncated: wireTruncated || text.length > FLOW_HTTP_BODY_CAP };
+}
 export type FlowHttpImpl = (input: FlowHttpRequestInput, opts?: { timeoutMs?: number; lookupFn?: FlowLookupFn }) => Promise<FlowHttpResult>;
 
 /** The production implementation: validate + resolve, then a pinned
  *  https.request. Never follows redirects. */
 export const flowHttpRequest: FlowHttpImpl = async (input, opts = {}) => {
   const timeoutMs = opts.timeoutMs ?? FLOW_HTTP_TIMEOUT_MS;
-  const { url, addresses } = await assertFlowUrlAllowed(input.url, opts.lookupFn ?? defaultFlowLookup);
+  const { url, host, addresses } = await assertFlowUrlAllowed(input.url, opts.lookupFn ?? defaultFlowLookup);
   const pinned = addresses[0];
   const headers: Record<string, string> = { ...(input.headers ?? {}) };
   let bodyBuf: Buffer | undefined;
@@ -194,7 +213,7 @@ export const flowHttpRequest: FlowHttpImpl = async (input, opts = {}) => {
   return new Promise<FlowHttpResult>((resolve, reject) => {
     const req = httpsRequest({
       method: input.method,
-      hostname: url.hostname,
+      hostname: host,
       port: url.port ? Number(url.port) : 443,
       path: `${url.pathname}${url.search}`,
       headers,
@@ -208,25 +227,10 @@ export const flowHttpRequest: FlowHttpImpl = async (input, opts = {}) => {
         else cb(null, pinned.address, pinned.family);
       }) as any,
     }, (res) => {
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      let wireTruncated = false;
-      res.on('data', (chunk: Buffer) => {
-        bytes += chunk.length;
-        if (bytes <= WIRE_CAP_BYTES) chunks.push(chunk);
-        else wireTruncated = true;
-      });
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        const truncated = wireTruncated || text.length > FLOW_HTTP_BODY_CAP;
-        resolve({
-          status: res.statusCode ?? 0,
-          statusText: res.statusMessage ?? '',
-          body: text.slice(0, FLOW_HTTP_BODY_CAP),
-          truncated,
-        });
-      });
-      res.on('error', (e) => reject(new FlowHttpError(`The HTTP request to ${url.host} failed while reading the response: ${e.message}`)));
+      readFlowHttpBody(res).then(
+        ({ body, truncated }) => resolve({ status: res.statusCode ?? 0, statusText: res.statusMessage ?? '', body, truncated }),
+        (e: any) => reject(new FlowHttpError(`The HTTP request to ${url.host} failed while reading the response: ${String(e?.message ?? 'stream error').slice(0, 200)}`)),
+      );
     });
     req.on('timeout', () => {
       req.destroy(new FlowHttpError(`The HTTP request to ${url.host} timed out after ${timeoutMs} ms.`));
