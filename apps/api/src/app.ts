@@ -52,7 +52,7 @@ import { createResearchJob, getResearchJob, listResearchJobs, runResearchJob } f
 import { createProject, listProjects, getProject, deleteProject, listCodeFiles, upsertCodeFile, deleteCodeFile, staticCheck, projectContext, parseAssistReply, ASSIST_SYSTEM_PROMPT } from './code.js';
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
 import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
-import { validateSteps, createWorkflow, updateWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, createRunIdempotent, executeWorkflowRun, getRun, listRuns, listRunSteps, decideRun, cancelRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig, assertCanCreateWorkflow, flowRunGate, FlowQuotaError, flowIntegrations } from './flow.js';
+import { validateSteps, createWorkflow, updateWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, createRunIdempotent, executeWorkflowRun, getRun, listRuns, listRunSteps, decideRun, cancelRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig, assertCanCreateWorkflow, flowRunGate, FlowQuotaError, flowIntegrations, generateWorkflowDraft, AiBuildError } from './flow.js';
 import { upsertReview, getReviewSummary, createCourse, updateCourse, setCourseCover, addLesson, updateLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, getUserCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget, type Course } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
@@ -3904,6 +3904,25 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     return res.json(flowIntegrations(db, u.id));
+  });
+
+  /* Step C: AI Flow Builder — turns a plain-language request into a
+   * validated workflow DRAFT. It never saves and never executes;
+   * saving stays with POST /api/workflows after the user reviews
+   * and approves the draft (Step D UI). Quota-gated and
+   * usage-recorded inside generateWorkflowDraft (flow.ts). */
+  app.post('/api/flow/ai-build', async (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const prompt = String(req.body?.prompt ?? '').trim().slice(0, 2000);
+    if (!prompt) return res.status(400).json({ error: 'Describe the workflow you want to build.' });
+    try {
+      const { draft, warnings } = await generateWorkflowDraft(db, u.id, prompt);
+      return res.json({ draft, warnings });
+    } catch (e: any) {
+      if (e instanceof AiBuildError) return res.status(e.status).json({ error: e.message, ...(e.code ? { code: e.code } : {}) });
+      return res.status(500).json({ error: 'Could not generate a workflow draft.' });
+    }
   });
 
   app.get('/api/workflows', (req, res) => {
