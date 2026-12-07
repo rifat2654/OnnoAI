@@ -538,6 +538,13 @@ function saveRun(db: Db, run: WorkflowRun): void {
   db.prepare('UPDATE workflow_runs SET status = ?, step_index = ?, context_json = ?, error = ?, finished_at = ?, wake_at = ? WHERE id = ?')
     .run(run.status, run.step_index, run.context_json, run.error, run.finished_at, run.wake_at, run.id);
 }
+/** Progress save that deliberately does NOT write the status column:
+ *  a cancellation landing while a step executes must never be
+ *  clobbered back to 'running' by the engine's bookkeeping saves. */
+function saveRunProgress(db: Db, run: WorkflowRun): void {
+  db.prepare('UPDATE workflow_runs SET step_index = ?, context_json = ?, wake_at = ? WHERE id = ?')
+    .run(run.step_index, run.context_json, run.wake_at, run.id);
+}
 export function createRun(db: Db, w: Workflow, trigger: string, input: string): WorkflowRun {
   const r = db.prepare('INSERT INTO workflow_runs (workflow_id, user_id, status, trigger, context_json) VALUES (?, ?, ?, ?, ?)')
     .run(w.id, w.user_id, 'running', trigger, JSON.stringify({ input: input.slice(0, 4000), steps: [] } satisfies RunContext));
@@ -663,6 +670,8 @@ type ExecEnv = {
  *  already set status, wake_at and step bookkeeping on the run. */
 function persistPause(env: ExecEnv, logId: number): 'paused' {
   const { db, run, ctx } = env;
+  const fresh = db.prepare('SELECT status FROM workflow_runs WHERE id = ?').get(run.id) as { status: string } | undefined;
+  if (fresh?.status === 'cancelled') { finishStepLog(db, logId, 'skipped'); throw new RunCancelledError(); }
   run.context_json = JSON.stringify(ctx);
   saveRun(db, run);
   finishStepLog(db, logId, 'waiting');
@@ -762,7 +771,7 @@ async function execList(
     }
     if (depth === 0) run.step_index = idx + 1;
     run.context_json = JSON.stringify(ctx);
-    saveRun(db, run);
+    saveRunProgress(db, run);
   }
   return 'done';
 }
@@ -840,6 +849,15 @@ export async function executeWorkflowRun(db: Db, runId: number): Promise<Workflo
     }
     const out = await execList(env, steps, run.step_index, (i) => `${i + 1}`, (i) => i + 1, 0, []);
     if (out === 'paused') return run;
+    // A cancellation that landed during the final step wins over
+    // marking the run done.
+    const freshDone = db.prepare('SELECT * FROM workflow_runs WHERE id = ?').get(runId) as unknown as WorkflowRun;
+    if (freshDone.status === 'cancelled') {
+      freshDone.context_json = JSON.stringify(ctx);
+      if (!freshDone.finished_at) freshDone.finished_at = new Date().toISOString();
+      saveRun(db, freshDone);
+      return freshDone;
+    }
     run.status = 'done';
     run.finished_at = new Date().toISOString();
     run.context_json = JSON.stringify(ctx);
@@ -847,7 +865,15 @@ export async function executeWorkflowRun(db: Db, runId: number): Promise<Workflo
     return run;
   } catch (e: any) {
     if (e instanceof RunStoppedError) {
-      // A condition gate ended the run cleanly (today's semantics).
+      // A condition gate ended the run cleanly (today's semantics) —
+      // unless a cancellation landed meanwhile; that wins.
+      const freshStop = db.prepare('SELECT * FROM workflow_runs WHERE id = ?').get(runId) as unknown as WorkflowRun;
+      if (freshStop.status === 'cancelled') {
+        freshStop.context_json = JSON.stringify(ctx);
+        if (!freshStop.finished_at) freshStop.finished_at = new Date().toISOString();
+        saveRun(db, freshStop);
+        return freshStop;
+      }
       run.status = 'done';
       run.finished_at = new Date().toISOString();
       run.context_json = JSON.stringify(ctx);
