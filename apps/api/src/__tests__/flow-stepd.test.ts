@@ -221,7 +221,7 @@ describe('Step D — Mini App dashboard wiring (served assets)', () => {
     for (const cls of ['.flow-tabs', '.flow-stats', '.flow-stat', '.flow-step', '.flow-else', '.flow-hook', '.flow-run', '.flow-run-step']) {
       expect(stylesCss).toContain(cls);
     }
-    expect(indexHtml).toContain('app.js?v=87');
+    expect(indexHtml).toContain('app.js?v=88');
     expect(indexHtml).toContain('i18n.js?v=68');
     expect(indexHtml).toContain('styles.css?v=16');
   });

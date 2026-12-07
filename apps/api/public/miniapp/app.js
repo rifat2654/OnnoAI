@@ -3549,7 +3549,15 @@ function flowStepLabel(st) {
   else if (st.type === 'http') detail = (st.method || 'GET') + ' ' + String(st.url || '').slice(0, 50);
   return icon + ' ' + esc(detail);
 }
-function flowParseTs(s) { return s ? new Date(String(s).replace(' ', 'T') + 'Z') : null; }
+function flowParseTs(s) {
+  if (!s) return null;
+  const v = String(s).trim();
+  // Server timestamps arrive in two shapes: SQLite 'YYYY-MM-DD HH:MM:SS'
+  // (UTC) and ISO strings from the engine. Parse both; an unparseable
+  // value yields null so the UI omits the duration instead of "NaNm NaNs".
+  const d = new Date(v.includes('T') ? v : v.replace(' ', 'T') + 'Z');
+  return isNaN(d.getTime()) ? null : d;
+}
 function flowRunDuration(r) {
   const a = flowParseTs(r.started_at); const b = flowParseTs(r.finished_at);
   if (!a || !b) return '';
