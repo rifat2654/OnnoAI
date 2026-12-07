@@ -3676,13 +3676,13 @@ async function courseView(id) {
     <div class="section-title" style="margin-top:6px"><h2>🎓 ${esc(c.title)}</h2></div>
     ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" decoding="async" style="width:100%;height:210px;object-fit:cover;border-radius:20px;border:1px solid var(--border);margin-bottom:12px">` : ''}
     ${c.description ? `<p class="muted" style="margin:0 2px 10px;white-space:pre-wrap">${esc(c.description)}</p>` : ''}
-    <p class="muted" style="margin:0 2px 12px">${c.price_taka ? '৳' + c.price_taka : t('free')} · ${r.data.progress ? r.data.progress.done + '/' + r.data.progress.total + ' · ' + r.data.progress.percent + '%' : ''}</p>
+    <p class="muted" id="courseProgressLine" style="margin:0 2px 12px">${c.price_taka ? '৳' + c.price_taka : t('free')} · ${r.data.progress ? r.data.progress.done + '/' + r.data.progress.total + ' · ' + r.data.progress.percent + '%' : ''}</p>
     ${Array.isArray(c.highlights) && c.highlights.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 2px 12px">${c.highlights.map((h) => `<span class="chip" style="margin-top:0">${esc(h)}</span>`).join('')}</div>` : ''}
     ${r.data.enrolled ? '' : `<button class="btn" id="enrollBtn" style="width:100%">${t('enrollBtn')}</button><p class="form-msg" id="courseMsg"></p>`}
     ${promoHtml}
     ${unlockHtml}
     <div id="mfsCourseBox"></div>
-    ${lessons.map((l) => `<div class="card" style="margin-bottom:8px"><h4 style="margin:0 0 4px">${l.done ? '✅' : '📖'} ${esc(l.title)}</h4>
+    ${lessons.map((l) => `<div class="card" id="lesson-card-${l.id}" style="margin-bottom:8px"><h4 style="margin:0 0 4px"><span class="lesson-state-icon">${l.done ? '✅' : '📖'}</span> ${esc(l.title)}</h4>
       ${l.content != null ? `<div style="white-space:pre-wrap">${linkify(esc(l.content))}</div>${l.done ? '' : `<button class="btn" data-lesson-done="${l.id}" style="width:100%;margin-top:8px">${t('markDoneBtn')}</button>`}` : `<p class="muted" style="margin:0">${t('lessonLocked')}</p>`}</div>`).join('')}
     <div id="certBox"></div>
     ${reviewBlock('course', id)}`;
@@ -3694,12 +3694,25 @@ async function courseView(id) {
     courseView(id);
   };
   $app.querySelectorAll('[data-lesson-done]').forEach((b) => b.onclick = async () => {
-    const res = await apiSend(`/api/courses/${id}/lessons/${b.dataset.lessonDone}/done`, 'POST', {});
-    if (res.ok && res.data.certificate) {
+    const lessonId = b.dataset.lessonDone;
+    b.disabled = true;
+    const res = await apiSend(`/api/courses/${id}/lessons/${lessonId}/done`, 'POST', {});
+    if (!res.ok) { b.disabled = false; return; }
+    // Update IN PLACE — re-rendering the whole view (the old behavior) reset
+    // the scroll position to the top and lost the student's place.
+    const card = document.getElementById('lesson-card-' + lessonId);
+    if (card) {
+      const icon = card.querySelector('.lesson-state-icon');
+      if (icon) icon.textContent = '✅';
+    }
+    b.remove();
+    const p = res.data.progress;
+    const line = document.getElementById('courseProgressLine');
+    if (line && p) line.textContent = `${c.price_taka ? '৳' + c.price_taka : t('free')} · ${p.done}/${p.total} · ${p.percent}%`;
+    if (res.data.certificate) {
       const box = document.getElementById('certBox');
       if (box) box.innerHTML = `<div class="card" style="border:1px solid var(--accent)"><h4 style="margin:0 0 4px">🏆 ${t('certTitle')}</h4><p style="margin:0">${t('certCode')}: <b>${esc(res.data.certificate.code)}</b></p></div>`;
-      setTimeout(() => courseView(id), 2500);
-    } else courseView(id);
+    }
   });
   if (c.price_taka && c.price_taka > 0 && !r.data.enrolled) loadMfsCourse(id, c.price_taka);
   loadReviews('course', id);
