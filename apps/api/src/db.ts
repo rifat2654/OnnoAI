@@ -1186,9 +1186,7 @@ export function migrate(db: Db): void {
     idempotency_key TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_wf_runs_user ON workflow_runs(user_id, id);
-  CREATE INDEX IF NOT EXISTS idx_workflows_token_hash ON workflows(token_hash);
   CREATE INDEX IF NOT EXISTS idx_workflows_next_run ON workflows(next_run_at);
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_wf_runs_idem ON workflow_runs(workflow_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
   CREATE TABLE IF NOT EXISTS workflow_run_steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id INTEGER NOT NULL REFERENCES workflow_runs(id),
@@ -1455,6 +1453,12 @@ export function migrate(db: Db): void {
   if (wrcols.length > 0 && !wrcols.some((c) => c.name === 'idempotency_key')) {
     db.exec('ALTER TABLE workflow_runs ADD COLUMN idempotency_key TEXT');
   }
+  // Indexes on the Step A columns are created HERE, after every guarded
+  // ALTER above has run — on a pre-Step-A database the columns do not
+  // exist until this point, and an index in the schema block above would
+  // crash the boot (this exact bug took production down on 2026-12-07).
+  db.exec('CREATE INDEX IF NOT EXISTS idx_workflows_token_hash ON workflows(token_hash)');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_wf_runs_idem ON workflow_runs(workflow_id, idempotency_key) WHERE idempotency_key IS NOT NULL');
   seedSystemAgent(db);
 }
 
