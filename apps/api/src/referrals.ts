@@ -1,5 +1,6 @@
 import type { Db, User } from './db.js';
 import { config } from './config.js';
+import { evaluateCourseUnlock } from './courseUnlock.js';
 
 /**
  * Referral + Premium campaign.
@@ -99,6 +100,9 @@ export function onEmailVerified(db: Db, userId: number): void {
   if (!row) return;
   db.prepare("UPDATE referrals SET status = 'verified', verified_at = datetime('now') WHERE id = ? AND status = 'pending'").run(row.id);
   evaluateGrants(db, row.referrer_user_id);
+  // Academy referral-unlock track (independent of the Premium campaign):
+  // a fresh verified referral may complete the referrer's unlock window.
+  evaluateCourseUnlock(db, row.referrer_user_id);
 }
 
 export function activePremiumExpiry(db: Db, userId: number): string | null {

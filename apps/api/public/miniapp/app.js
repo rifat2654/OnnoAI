@@ -3641,11 +3641,21 @@ async function courseView(id) {
   if (!r.ok) return gatedFail(t('loadError'));
   const c = r.data.course;
   const lessons = r.data.lessons;
+  let unlockHtml = '';
+  const ru = r.data.referralUnlock;
+  if (ru && !r.data.enrolled) {
+    unlockHtml = ru.unlocked
+      ? `<div class="card" style="margin-bottom:10px"><h4 style="margin:0 0 4px">${t('refUnlockTitle')}</h4><p style="margin:0">${t('refUnlockDone')}</p></div>`
+      : `<div class="card" style="margin-bottom:10px"><h4 style="margin:0 0 4px">${t('refUnlockTitle')}</h4>
+        <p class="muted" style="margin:0 0 8px">${t('refUnlockProgress', { n: ru.verifiedInWindow, total: ru.required })} · ${ru.windowEndsAt ? t('refUnlockDaysLeft', { d: ru.daysLeft }) : t('refUnlockNoWindow')}</p>
+        <div class="field" style="margin:0"><label>${t('refUnlockLinkLbl')}</label><input readonly value="${esc(ru.link)}"></div></div>`;
+  }
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>🎓 ${esc(c.title)}</h2></div>
     <p class="muted" style="margin:0 2px 10px">${esc(c.description || '')}</p>
     <p class="muted" style="margin:0 2px 12px">${c.price_taka ? '৳' + c.price_taka : t('free')} · ${r.data.progress ? r.data.progress.done + '/' + r.data.progress.total + ' · ' + r.data.progress.percent + '%' : ''}</p>
     ${r.data.enrolled ? '' : `<button class="btn" id="enrollBtn" style="width:100%">${t('enrollBtn')}</button><p class="form-msg" id="courseMsg"></p>`}
+    ${unlockHtml}
     ${lessons.map((l) => `<div class="card" style="margin-bottom:8px"><h4 style="margin:0 0 4px">${l.done ? '✅' : '📖'} ${esc(l.title)}</h4>
       ${l.content != null ? `<div style="white-space:pre-wrap">${esc(l.content)}</div>${l.done ? '' : `<button class="btn" data-lesson-done="${l.id}" style="width:100%;margin-top:8px">${t('markDoneBtn')}</button>`}` : `<p class="muted" style="margin:0">${t('lessonLocked')}</p>`}</div>`).join('')}
     <div id="certBox"></div>

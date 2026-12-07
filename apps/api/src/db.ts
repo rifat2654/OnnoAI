@@ -1269,6 +1269,14 @@ export function migrate(db: Db): void {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(user_id, course_id)
   );
+  -- Academy referral-unlock: permanent free unlocks of the tracked course,
+  -- earned with verified referrals (see courseUnlock.ts). One row per win.
+  CREATE TABLE IF NOT EXISTS course_unlocks (
+    user_id INTEGER NOT NULL,
+    course_id INTEGER NOT NULL,
+    unlocked_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, course_id)
+  );
   CREATE TABLE IF NOT EXISTS studio_projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -1294,6 +1302,11 @@ export function migrate(db: Db): void {
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   `);
+  // Academy referral-unlock: course 1 is the owner's AI Automation course —
+  // the course the referral-unlock challenge tracks by default (10 verified
+  // referrals inside a 10-day window unlock it free; see courseUnlock.ts).
+  // INSERT OR IGNORE: an owner-changed value is never overwritten.
+  db.exec("INSERT OR IGNORE INTO app_config (key, value) VALUES ('referral_unlock_course_id', '1')");
   // Social Commerce upgrades (2026-12-03): reply tone/language on
   // the agent social config, a send status on social messages
   // (sent/failed — reply status visibility), and a follow-up

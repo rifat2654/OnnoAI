@@ -59,6 +59,16 @@ export function listCourses(db: Db, publishedOnly: boolean): Course[] {
 export function getCourse(db: Db, id: number): Course | null {
   return (db.prepare('SELECT * FROM courses WHERE id = ?').get(id) as unknown as Course) ?? null;
 }
+/** Partial course edit (owner): only the fields present are changed. */
+export function updateCourse(db: Db, id: number, input: { title?: string; description?: string; priceTaka?: number | null }): Course | null {
+  const cur = getCourse(db, id);
+  if (!cur) return null;
+  const title = input.title !== undefined ? input.title.trim().slice(0, 160) : cur.title;
+  const description = input.description !== undefined ? input.description.slice(0, 2000) : cur.description;
+  const price = input.priceTaka !== undefined ? input.priceTaka : cur.price_taka;
+  db.prepare('UPDATE courses SET title = ?, description = ?, price_taka = ? WHERE id = ?').run(title, description, price, id);
+  return getCourse(db, id);
+}
 export function listLessons(db: Db, courseId: number): Lesson[] {
   return db.prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY sort, id').all(courseId) as unknown as Lesson[];
 }

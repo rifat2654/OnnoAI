@@ -52,7 +52,7 @@ import { createProject, listProjects, getProject, deleteProject, listCodeFiles, 
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
 import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
 import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, executeWorkflowRun, getRun, listRuns, decideRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig } from './flow.js';
-import { upsertReview, getReviewSummary, createCourse, addLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget } from './ecosystem.js';
+import { upsertReview, getReviewSummary, createCourse, updateCourse, addLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, wooListCoupons, wooCreateCoupon, validateWooCoupon, WooError, type WooCred } from './woocommerce.js';
@@ -111,6 +111,7 @@ import { listHostingPlans, getHostingPlan, updateHostingPlan, getSubscription, e
 import { paymentsStatus, buildInitParams, createTransaction, handleIpn, markCallback, listTransactions } from './payments.js';
 import { publicMethods, listMfsAccounts, upsertMfsAccount, submitClaim, listClaims, applyVerified, rejectClaim, refundClaim, claimStatusLog, createPairingCode, pairDevice, authenticateDevice, listDevices, revokeDevice, ingestSms, mfsStats } from './mfs.js';
 import { recordReferral, onEmailVerified, getReferralConfig, setReferralConfig, referralTotals } from './referrals.js';
+import { evaluateCourseUnlock, courseUnlockProgress, isCourseUnlocked, trackedCourseId } from './courseUnlock.js';
 import { importTelegramPhoto, importTelegramPhotoBounded } from './telegramPhoto.js';
 import { sendMail, codeEmail, mailerConfigured } from './mailer.js';
 
@@ -4026,13 +4027,22 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     const c = getCourse(db, Number(req.params.id));
     if (!c || c.status !== 'published') return res.status(404).json({ error: 'Course not found.' });
-    const enrolledHere = u ? isEnrolled(db, u.id, c.id) : false;
+    let enrolledHere = u ? isEnrolled(db, u.id, c.id) : false;
+    // Referral-unlock track: on the tracked course, a logged-in viewer is
+    // settled lazily — a historical qualifier unlocks (and auto-enrolls)
+    // on view, and the response carries their challenge progress.
+    let referralUnlock: ReturnType<typeof courseUnlockProgress> = null;
+    if (u && trackedCourseId(db) === c.id) {
+      evaluateCourseUnlock(db, u.id);
+      enrolledHere = isEnrolled(db, u.id, c.id);
+      referralUnlock = courseUnlockProgress(db, u.id);
+    }
     const lessons = listLessons(db, c.id).map((l) => ({
       id: l.id, title: l.title, sort: l.sort,
       content: enrolledHere ? l.content : null, // lesson content unlocks with enrollment
       done: u ? !!db.prepare('SELECT 1 AS x FROM lesson_progress WHERE user_id = ? AND lesson_id = ?').get(u.id, l.id) : false,
     }));
-    return res.json({ course: c, lessons, enrolled: enrolledHere, progress: u ? courseProgress(db, u.id, c.id) : null });
+    return res.json({ course: c, lessons, enrolled: enrolledHere, progress: u ? courseProgress(db, u.id, c.id) : null, ...(referralUnlock ? { referralUnlock } : {}) });
   });
   app.post('/api/courses/:id/enroll', (req, res) => {
     const u = anyUser(req);
@@ -4040,8 +4050,11 @@ export function createApp(db: Db) {
     const c = getCourse(db, Number(req.params.id));
     if (!c || c.status !== 'published') return res.status(404).json({ error: 'Course not found.' });
     if (c.price_taka && c.price_taka > 0) {
-      // Payments are OFF platform-wide: paid enrollment cannot complete.
-      return res.status(402).json({ error: 'Payments are not enabled yet, so paid enrollment is unavailable. Free courses can be joined now.', code: 'PAYMENTS_OFF' });
+      // A referral-unlock winner joins the tracked course free even while
+      // payments are OFF; everyone else still hits the payments wall.
+      if (!isCourseUnlocked(db, u.id, c.id)) {
+        return res.status(402).json({ error: 'Payments are not enabled yet, so paid enrollment is unavailable. Free courses can be joined now.', code: 'PAYMENTS_OFF' });
+      }
     }
     enroll(db, u.id, c.id);
     return res.json({ ok: true, enrolled: true });
@@ -4072,6 +4085,29 @@ export function createApp(db: Db) {
     const course = createCourse(db, { title, description: String(req.body?.description ?? ''), priceTaka: Number.isFinite(price as number) ? (price as number) : null });
     writeAudit(db, 'owner', 'course.create', { detail: { courseId: course.id } });
     return res.status(201).json({ course });
+  });
+  app.put('/api/owner/courses/:id', ownerOnly, (req, res) => {
+    const c = getCourse(db, Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Course not found.' });
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const patch: { title?: string; description?: string; priceTaka?: number | null } = {};
+    if (b.title !== undefined) {
+      if (typeof b.title !== 'string' || !b.title.trim()) return res.status(400).json({ error: 'Title must be a non-empty string.' });
+      patch.title = b.title;
+    }
+    if (b.description !== undefined) {
+      if (typeof b.description !== 'string') return res.status(400).json({ error: 'Description must be a string.' });
+      patch.description = b.description;
+    }
+    if (b.priceTaka !== undefined) {
+      if (b.priceTaka !== null && !(typeof b.priceTaka === 'number' && Number.isInteger(b.priceTaka) && b.priceTaka >= 0 && b.priceTaka <= 1000000)) {
+        return res.status(400).json({ error: 'priceTaka must be null or an integer between 0 and 1000000.' });
+      }
+      patch.priceTaka = b.priceTaka as number | null;
+    }
+    const course = updateCourse(db, c.id, patch);
+    writeAudit(db, 'owner', 'course.update', { detail: { courseId: c.id, patch } });
+    return res.json({ course });
   });
   app.post('/api/owner/courses/:id/lessons', ownerOnly, (req, res) => {
     const c = getCourse(db, Number(req.params.id));
