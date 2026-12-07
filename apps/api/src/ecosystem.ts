@@ -72,6 +72,19 @@ export function updateCourse(db: Db, id: number, input: { title?: string; descri
 export function listLessons(db: Db, courseId: number): Lesson[] {
   return db.prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY sort, id').all(courseId) as unknown as Lesson[];
 }
+export function getLesson(db: Db, courseId: number, lessonId: number): Lesson | null {
+  return (db.prepare('SELECT * FROM lessons WHERE course_id = ? AND id = ?').get(courseId, lessonId) as unknown as Lesson) ?? null;
+}
+/** Partial lesson edit (owner): only the fields present are changed. Reordering is a sort change — other lessons are never touched. */
+export function updateLesson(db: Db, courseId: number, lessonId: number, input: { title?: string; content?: string; sort?: number }): Lesson | null {
+  const cur = getLesson(db, courseId, lessonId);
+  if (!cur) return null;
+  const title = input.title !== undefined ? input.title.trim().slice(0, 200) : cur.title;
+  const content = input.content !== undefined ? input.content.slice(0, 50_000) : cur.content;
+  const sort = input.sort !== undefined ? input.sort : cur.sort;
+  db.prepare('UPDATE lessons SET title = ?, content = ?, sort = ? WHERE id = ?').run(title, content, sort, lessonId);
+  return getLesson(db, courseId, lessonId);
+}
 export function enroll(db: Db, userId: number, courseId: number): void {
   db.prepare('INSERT OR IGNORE INTO enrollments (user_id, course_id) VALUES (?, ?)').run(userId, courseId);
 }

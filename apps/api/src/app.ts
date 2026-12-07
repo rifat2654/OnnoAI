@@ -52,7 +52,7 @@ import { createProject, listProjects, getProject, deleteProject, listCodeFiles, 
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
 import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
 import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, executeWorkflowRun, getRun, listRuns, decideRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig } from './flow.js';
-import { upsertReview, getReviewSummary, createCourse, updateCourse, addLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget } from './ecosystem.js';
+import { upsertReview, getReviewSummary, createCourse, updateCourse, addLesson, updateLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, wooListCoupons, wooCreateCoupon, validateWooCoupon, WooError, type WooCred } from './woocommerce.js';
@@ -4115,6 +4115,31 @@ export function createApp(db: Db) {
     const title = String(req.body?.title ?? '').trim();
     if (!title) return res.status(400).json({ error: 'A lesson needs a title.' });
     return res.status(201).json({ lesson: addLesson(db, c.id, { title, content: String(req.body?.content ?? '') }) });
+  });
+  app.put('/api/owner/courses/:id/lessons/:lessonId', ownerOnly, (req, res) => {
+    const c = getCourse(db, Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Course not found.' });
+    const existing = listLessons(db, c.id).find((l) => l.id === Number(req.params.lessonId));
+    if (!existing) return res.status(404).json({ error: 'Lesson not found.' });
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const patch: { title?: string; content?: string; sort?: number } = {};
+    if (b.title !== undefined) {
+      if (typeof b.title !== 'string' || !b.title.trim()) return res.status(400).json({ error: 'Title must be a non-empty string.' });
+      patch.title = b.title;
+    }
+    if (b.content !== undefined) {
+      if (typeof b.content !== 'string') return res.status(400).json({ error: 'Content must be a string.' });
+      patch.content = b.content;
+    }
+    if (b.sort !== undefined) {
+      if (typeof b.sort !== 'number' || !Number.isInteger(b.sort) || b.sort < 0 || b.sort > 100000) {
+        return res.status(400).json({ error: 'sort must be an integer between 0 and 100000.' });
+      }
+      patch.sort = b.sort;
+    }
+    const lesson = updateLesson(db, c.id, existing.id, patch);
+    writeAudit(db, 'owner', 'course.lesson_update', { detail: { courseId: c.id, lessonId: existing.id, patch } });
+    return res.json({ lesson });
   });
   app.post('/api/owner/courses/:id/publish', ownerOnly, (req, res) => {
     const c = getCourse(db, Number(req.params.id));
