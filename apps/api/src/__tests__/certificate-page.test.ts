@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import request from 'supertest';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 process.env.ALLOW_DEV_AUTH = 'true';
 process.env.ADMIN_SECRET = ['test', 'admin', 'secret'].join('-');
@@ -7,6 +10,8 @@ process.env.UPLOADS_DIR = '/tmp/onno-test-uploads-certpage';
 
 let app: any;
 let code = '';
+let courseId = 0;
+let lessonId = 0;
 
 beforeAll(async () => {
   const dbMod = await import('../db.js');
@@ -15,13 +20,27 @@ beforeAll(async () => {
   db.prepare("INSERT INTO users (telegram_id, username, first_name, role) VALUES (990001, NULL, 'Test Student', 'customer')").run();
   const user = db.prepare('SELECT id FROM users WHERE telegram_id = 990001').get() as { id: number };
   const course = eco.createCourse(db, { title: 'Cert Page Course', description: 'd', priceTaka: null });
+  db.prepare("UPDATE courses SET status = 'published' WHERE id = ?").run(course.id);
   const lesson = eco.addLesson(db, course.id, { title: 'L1', content: 'x' });
   eco.markLessonDone(db, user.id, lesson.id);
   const cert = eco.issueCertificate(db, user.id, course.id);
   code = cert!.code;
+  courseId = course.id;
+  lessonId = lesson.id;
   const mod = await import('../app.js');
   app = mod.createApp(db);
 });
+
+async function registerAndLogin(tid: number) {
+  const email = `certbtn${tid}@example.com`;
+  const reg = await request(app).post('/api/auth/register').send({ devUser: { id: tid, username: 'u' + tid, first_name: 'U' + tid }, email, password: 'password-123' });
+  expect(reg.status).toBe(201);
+  const ver = await request(app).post('/api/auth/verify-email').send({ email, code: reg.body.devCode });
+  expect(ver.status).toBe(200);
+  const login = await request(app).post('/api/auth/login').send({ email, password: 'password-123' });
+  expect(login.status).toBe(200);
+  return { Authorization: `Bearer ${login.body.token}` };
+}
 
 describe('printable certificate page (/certificates/:code)', () => {
   it('renders the real record with branding and print setup', async () => {
@@ -50,5 +69,35 @@ describe('printable certificate page (/certificates/:code)', () => {
     expect(r.status).toBe(200);
     expect(r.body.certificate.student).toBe('Test Student');
     expect(r.body.certificate.course).toBe('Cert Page Course');
+  });
+
+  it('course detail carries the certificate ONLY for a student who earned it', async () => {
+    const auth = await registerAndLogin(990002);
+    // Not enrolled, nothing earned: no certificate field.
+    let detail = await request(app).get(`/api/courses/${courseId}`).set(auth);
+    expect(detail.status).toBe(200);
+    expect(detail.body.certificate).toBeUndefined();
+    // Enrolled but not finished: still no certificate.
+    const enr = await request(app).post(`/api/courses/${courseId}/enroll`).set(auth).send({});
+    expect(enr.status).toBe(200);
+    detail = await request(app).get(`/api/courses/${courseId}`).set(auth);
+    expect(detail.body.certificate).toBeUndefined();
+    // Finish the only lesson: the completion response issues the cert…
+    const done = await request(app).post(`/api/courses/${courseId}/lessons/${lessonId}/done`).set(auth).send({});
+    expect(done.status).toBe(200);
+    expect(done.body.certificate?.code).toMatch(/^ONNO-/);
+    // …and the detail now carries it permanently for this student.
+    detail = await request(app).get(`/api/courses/${courseId}`).set(auth);
+    expect(detail.body.certificate?.code).toBe(done.body.certificate.code);
+    // Guests never see a certificate field.
+    const guest = await request(app).get(`/api/courses/${courseId}`);
+    expect(guest.body.certificate).toBeUndefined();
+  });
+
+  it('the Mini App renders the permanent certificate button from that field', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const appJs = readFileSync(join(here, '../../public/miniapp/app.js'), 'utf8');
+    expect(appJs).toContain('r.data.certificate ? `<a class="btn" href="/certificates/');
+    expect(appJs).toContain("${t('certView')}");
   });
 });

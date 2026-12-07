@@ -52,7 +52,7 @@ import { createProject, listProjects, getProject, deleteProject, listCodeFiles, 
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
 import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
 import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, executeWorkflowRun, getRun, listRuns, decideRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig } from './flow.js';
-import { upsertReview, getReviewSummary, createCourse, updateCourse, setCourseCover, addLesson, updateLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget, type Course } from './ecosystem.js';
+import { upsertReview, getReviewSummary, createCourse, updateCourse, setCourseCover, addLesson, updateLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, getUserCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget, type Course } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, wooListCoupons, wooCreateCoupon, validateWooCoupon, WooError, type WooCred } from './woocommerce.js';
@@ -4064,7 +4064,8 @@ export function createApp(db: Db) {
       content: enrolledHere ? l.content : null, // lesson content unlocks with enrollment
       done: u ? !!db.prepare('SELECT 1 AS x FROM lesson_progress WHERE user_id = ? AND lesson_id = ?').get(u.id, l.id) : false,
     }));
-    return res.json({ course: publicCourse(c, tid), lessons, enrolled: enrolledHere, progress: u ? courseProgress(db, u.id, c.id) : null, ...(referralUnlock ? { referralUnlock } : {}) });
+    const myCertificate = u ? getUserCertificate(db, u.id, c.id) : null;
+    return res.json({ course: publicCourse(c, tid), lessons, enrolled: enrolledHere, progress: u ? courseProgress(db, u.id, c.id) : null, ...(referralUnlock ? { referralUnlock } : {}), ...(myCertificate ? { certificate: myCertificate } : {}) });
   });
   app.post('/api/courses/:id/enroll', (req, res) => {
     const u = anyUser(req);

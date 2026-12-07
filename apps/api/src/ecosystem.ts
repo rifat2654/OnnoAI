@@ -126,6 +126,12 @@ export function verifyCertificate(db: Db, code: string) {
     FROM certificates c JOIN users u ON u.id = c.user_id JOIN courses co ON co.id = c.course_id
     WHERE c.code = ?`).get(code.toUpperCase()) as Record<string, unknown> | undefined;
 }
+/** The viewer's own earned certificate for a course, if any (drives the
+ *  permanent certificate button on the course page). */
+export function getUserCertificate(db: Db, userId: number, courseId: number): { code: string } | null {
+  const row = db.prepare('SELECT code FROM certificates WHERE user_id = ? AND course_id = ?').get(userId, courseId) as { code: string } | undefined;
+  return row ?? null;
+}
 
 /* ---------------- Studio ---------------- */
 

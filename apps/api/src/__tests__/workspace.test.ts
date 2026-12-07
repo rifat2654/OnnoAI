@@ -522,7 +522,7 @@ describe('client tool registry honesty invariants', () => {
       expect(appJs, needle).toContain(needle);
     }
     expect(html).toContain('tools.js?v=1');
-    expect(html).toContain('app.js?v=84');
+    expect(html).toContain('app.js?v=85');
   });
 });
 
