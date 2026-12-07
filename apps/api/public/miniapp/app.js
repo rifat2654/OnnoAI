@@ -3622,7 +3622,7 @@ async function loadReviews(targetType, targetId) {
 
 /* Owner-supplied referral promo copy — rendered verbatim in every locale
  * (never translated, never routed through i18n). */
-const REFERRAL_PROMO_LINE = '🎁 ১০ দিনে ১০ জন রেফার করলেই পুরো কোর্স সম্পূর্ণ ফ্রি!';
+const REFERRAL_PROMO_LINE = '🎁 ১০ দিনের মধ্যে ১০ জনকে রেফার করলেই পুরো কোর্স সম্পূর্ণ ফ্রি!';
 
 async function academyView() {
   navRegister('academy', () => academyView());
