@@ -3513,6 +3513,7 @@ function flowUi() {
     aiPrompt: '', aiBusy: false, draft: null,
     hist: { workflowId: '', status: '', items: [], total: 0, loaded: false, openId: null, openSteps: null },
     revealed: {}, runInputs: {},
+    canvasMode: 'list', canvas: null,
   };
   return state.flowUi;
 }
@@ -3668,6 +3669,281 @@ async function flowLoadHistory(F, append) {
   h.loaded = true;
 }
 
+/* ---- Step E: visual node builder (canvas over the same step model) ----
+ * The canvas is a projection of F.form.steps — the list form's source of
+ * truth. Nodes come from FlowCanvas.stepsToNodes (public/miniapp/
+ * flowCanvas.js); every canvas mutation writes F.form.steps back via
+ * FlowCanvas.nodesToSteps, and saving still goes through the existing
+ * wfSave handler (POST/PUT /api/workflows), so server validation and
+ * the quota gate can never be bypassed. Positions are auto-layout —
+ * dragging a node changes its ORDER and BRANCH, never free coordinates.
+ * Autosave: after every canvas content change the form is serialized
+ * to localStorage under FlowCanvas.draftKey(workflow id); opening the
+ * canvas restores it behind a visible "Draft restored" banner.
+ * Mobile: the Create tab is tabbed List / Canvas — the canvas is the
+ * same builder in a scrollable viewport, the list composer is the
+ * fallback, and the configure panel below the canvas is the shared
+ * composer (same fields, same validation as the list form). */
+function flowCanvasState(F) {
+  if (!F.canvas) F.canvas = null;
+  return F.canvas;
+}
+function flowCanvasOpen(F) {
+  const C = window.FlowCanvas;
+  if (!C) return; // flowCanvas.js failed to load — the List tab still works
+  const id = F.form.id ?? 'new';
+  if (F.canvas && F.canvas.forId === id) return;
+  const pristine = JSON.parse(JSON.stringify(F.form));
+  let restored = false;
+  try {
+    const raw = localStorage.getItem(C.draftKey(id));
+    const draft = raw ? C.parseDraft(raw) : null;
+    if (draft && (JSON.stringify(draft.steps) !== JSON.stringify(F.form.steps) || draft.name !== F.form.name)) {
+      F.form.name = draft.name;
+      F.form.triggerType = draft.triggerType;
+      F.form.intervalMinutes = draft.intervalMinutes;
+      F.form.scheduleKind = draft.scheduleKind;
+      F.form.time = draft.time;
+      F.form.timezone = draft.timezone;
+      F.form.weekday = draft.weekday;
+      F.form.dayOfMonth = draft.dayOfMonth;
+      F.form.steps = draft.steps;
+      restored = true;
+    }
+  } catch { /* storage unavailable (private mode) — canvas works, no autosave */ }
+  F.step.target = 'main';
+  F.canvas = {
+    forId: id, nodes: C.stepsToNodes(F.form.steps), sel: null, selStep: null,
+    zoom: 1, panX: 0, panY: 0, hist: C.createHistory(F.form.steps),
+    lastStepsJson: JSON.stringify(F.form.steps), restored, pristine,
+    importOpen: false, importText: '', pendingSel: null,
+  };
+}
+function flowCanvasAutosave(F) {
+  const C = window.FlowCanvas;
+  if (!C || !F.canvas) return;
+  try { localStorage.setItem(C.draftKey(F.form.id ?? 'new'), C.serializeDraft(F.form)); } catch { /* no storage — ignore */ }
+}
+function flowCanvasClearDraft(id) {
+  const C = window.FlowCanvas;
+  if (!C) return;
+  try { localStorage.removeItem(C.draftKey(id)); } catch { /* ignore */ }
+}
+/** Write the canvas nodes back into the form steps, push one history
+ *  entry and autosave. Every canvas mutation funnels through here. */
+function flowCanvasSync(F) {
+  const C = window.FlowCanvas;
+  if (!C || !F.canvas) return;
+  F.form.steps = C.nodesToSteps(F.canvas.nodes);
+  F.canvas.hist = C.historyPush(F.canvas.hist, F.form.steps);
+  F.canvas.lastStepsJson = JSON.stringify(F.form.steps);
+  flowCanvasAutosave(F);
+}
+/** Rebuild nodes from the form steps (after a composer/import change)
+ *  and try to keep the same node selected, by step content. */
+function flowCanvasRebuild(F) {
+  const C = window.FlowCanvas;
+  if (!C || !F.canvas) return;
+  F.canvas.nodes = C.stepsToNodes(F.form.steps);
+  F.canvas.lastStepsJson = JSON.stringify(F.form.steps);
+  const want = F.canvas.pendingSel || F.canvas.selStep;
+  F.canvas.pendingSel = null;
+  F.canvas.sel = null; F.canvas.selStep = null;
+  if (want) {
+    const node = F.canvas.nodes.find((n) => JSON.stringify(n.step) === want);
+    if (node) flowCanvasSelect(F, node.id, true);
+  }
+}
+function flowCanvasSelect(F, id, skipRender) {
+  const C = window.FlowCanvas;
+  if (!C || !F.canvas) return;
+  const node = C.findNode(F.canvas.nodes, id);
+  F.canvas.sel = node ? id : null;
+  F.canvas.selStep = node ? JSON.stringify(node.step) : null;
+  if (node) {
+    const p = C.nodePath(F.canvas.nodes, id);
+    if (p) { F.editStep = p; F.step = flowStepToDraft(node.step); }
+    else { F.editStep = null; F.step = flowBlankStep(); }
+  } else {
+    F.editStep = null; F.step = flowBlankStep();
+  }
+  if (!skipRender) flowView({ keepScroll: true });
+}
+function flowCanvasNodeSub(st) {
+  const typeKey = { ai: 'flowTypeAi', tool: 'flowTypeTool', condition: 'flowTypeCondition', notify: 'flowTypeNotify', approval: 'flowTypeApproval', delay: 'flowTypeDelay', email: 'flowTypeEmail', http: 'flowTypeHttp' }[st.type];
+  let sub = typeKey ? t(typeKey) : st.type;
+  if (st.type === 'tool') sub += ' · ' + t('flowTool_' + st.tool);
+  if (st.type === 'condition') sub += ' · ' + t('flowCanvasElse');
+  return sub;
+}
+function flowCanvasEdgePath(a, b, kind) {
+  const C = window.FlowCanvas;
+  const x1 = a.x + C.COL_W / 2; const y1 = a.y + C.NODE_H;
+  const x2 = b.x + C.COL_W / 2; const y2 = b.y;
+  const my = Math.max(24, (y2 - y1) / 2);
+  return `M ${x1} ${y1} C ${x1} ${y1 + my}, ${x2} ${y2 - my}, ${x2} ${y2}`;
+}
+/** Drop target for a dragged node at canvas coords (cx, cy): the else
+ *  column of a condition whose else span contains the point, else the
+ *  main chain. The index counts the list WITHOUT the dragged node. */
+function flowCanvasDropTarget(F, cx, cy) {
+  const C = window.FlowCanvas;
+  const nodes = F.canvas.nodes;
+  const dragId = F.canvas.dragId;
+  const conds = nodes.filter((n) => n.step.type === 'condition' && nodes.some((m) => m.branch === 'else:' + n.id));
+  for (const c of conds) {
+    const kids = nodes.filter((m) => m.branch === 'else:' + c.id).sort((a, b) => a.y - b.y);
+    if (!kids.length) continue;
+    const top = c.y + C.ROW_H / 2;
+    const bottom = kids[kids.length - 1].y + C.NODE_H + 20;
+    if (cx > c.x + 200 && cy >= top && cy <= bottom) {
+      const others = kids.filter((k) => k.id !== dragId);
+      const idx = others.filter((k) => k.y + C.NODE_H / 2 < cy).length;
+      return { branch: 'else:' + c.id, index: idx };
+    }
+  }
+  const main = nodes.filter((n) => n.branch === 'main' && n.id !== dragId).sort((a, b) => a.y - b.y);
+  return { branch: 'main', index: main.filter((n) => n.y + C.NODE_H / 2 < cy).length };
+}
+function flowCanvasHtml(F) {
+  const C = window.FlowCanvas;
+  if (!C || !F.canvas) return `<p class="muted">${t('loadError')}</p>`;
+  const cv = F.canvas;
+  const size = C.canvasSize(cv.nodes);
+  const edges = C.edgesFor(cv.nodes);
+  const byId = new Map(cv.nodes.map((n) => [n.id, n]));
+  const edgeSvg = edges.map((e) => {
+    const a = byId.get(e.from); const b = byId.get(e.to);
+    if (!a || !b) return '';
+    return `<path class="flow-canvas-edge ${e.kind}" d="${flowCanvasEdgePath(a, b, e.kind)}" />`;
+  }).join('');
+  const nodesHtml = cv.nodes.map((n) => {
+    const sel = cv.sel === n.id;
+    const isElse = n.branch !== 'main';
+    return `<div class="flow-node${sel ? ' is-selected' : ''}${isElse ? ' is-else' : ''}" data-node="${n.id}" style="left:${n.x}px;top:${n.y}px;width:${C.COL_W}px">
+      <div class="flow-node-head"><span class="flow-node-grip">⠿</span><span class="lbl">${flowStepLabel(n.step)}</span>${isElse ? `<span class="flow-node-branch">${t('flowCanvasElse')}</span>` : ''}</div>
+      <div class="flow-node-sub">${esc(flowCanvasNodeSub(n.step))}</div>
+      <span class="flow-port" data-port="out" data-node="${n.id}" title="${t('flowCanvasThen')}"></span>
+      ${n.step.type === 'condition' ? `<span class="flow-port else" data-port="else" data-node="${n.id}" title="${t('flowCanvasElse')}"></span>` : ''}
+    </div>`;
+  }).join('');
+  return `
+    ${cv.restored ? `<div class="flow-canvas-banner"><span>💾 ${t('flowCanvasDraftRestored')}</span><button class="link-btn" data-discard-draft>${t('flowCanvasDiscardDraft')}</button></div>` : ''}
+    <div class="flow-canvas-bar">
+      <button class="btn ghosty" data-cv-undo ${C.canUndo(cv.hist) ? '' : 'disabled'}>↩ ${t('flowCanvasUndo')}</button>
+      <button class="btn ghosty" data-cv-redo ${C.canRedo(cv.hist) ? '' : 'disabled'}>↪ ${t('flowCanvasRedo')}</button>
+      <span class="flow-canvas-zoom"><button data-cv-zout aria-label="${t('flowCanvasZoomOut')}">−</button><b>${Math.round(cv.zoom * 100)}%</b><button data-cv-zin aria-label="${t('flowCanvasZoomIn')}">+</button></span>
+      <button class="btn ghosty" data-cv-zreset>${t('flowCanvasZoomReset')}</button>
+      <button class="btn ghosty" data-cv-export>⤓ ${t('flowCanvasExport')}</button>
+      <button class="btn ghosty" data-cv-import>⤒ ${t('flowCanvasImport')}</button>
+    </div>
+    <div class="flow-canvas-view" id="flowCanvasView">
+      <div class="flow-canvas-inner" id="flowCanvasInner" style="width:${size.width}px;height:${size.height}px;transform:translate(${cv.panX}px,${cv.panY}px) scale(${cv.zoom})">
+        <svg class="flow-canvas-edges" width="${size.width}" height="${size.height}">${edgeSvg}<path id="flowCanvasTemp" class="flow-canvas-edge temp" d="" /></svg>
+        ${nodesHtml}
+        ${!cv.nodes.length ? `<p class="muted" style="padding:16px">${t('flowCanvasEmpty')}</p>` : ''}
+      </div>
+    </div>
+    <p class="muted" style="margin:8px 2px 0">${t('flowCanvasAddHint')}</p>
+    ${cv.importOpen ? `<div class="card" style="cursor:default;margin-top:10px">
+      <div class="field"><label>${t('flowCanvasImport')}</label><textarea id="flowCanvasImportText" rows="4" style="${FLOW_TA}" placeholder="${t('flowCanvasImportPh')}">${esc(cv.importText)}</textarea></div>
+      <button class="btn" data-cv-import-go style="width:100%">${t('flowCanvasImport')}</button>
+    </div>` : ''}`;
+}
+function flowCanvasBind(F) {
+  const view = document.getElementById('flowCanvasView');
+  const inner = document.getElementById('flowCanvasInner');
+  const C = window.FlowCanvas;
+  if (!view || !inner || !C || !F.canvas) return;
+  const cv = F.canvas;
+  const toCanvas = (e) => {
+    const r = inner.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / cv.zoom, y: (e.clientY - r.top) / cv.zoom };
+  };
+  let drag = null;
+  const tempPath = () => document.getElementById('flowCanvasTemp');
+  const portPoint = (node, port) => {
+    if (port === 'else') return { x: node.x + C.COL_W, y: node.y + C.NODE_H / 2 };
+    return { x: node.x + C.COL_W / 2, y: node.y + C.NODE_H };
+  };
+  view.addEventListener('pointerdown', (e) => {
+    const portEl = e.target.closest('.flow-port');
+    const nodeEl = e.target.closest('.flow-node');
+    if (portEl) {
+      const node = C.findNode(cv.nodes, portEl.dataset.node);
+      if (!node) return;
+      drag = { kind: 'port', id: node.id, port: portEl.dataset.port, startX: e.clientX, startY: e.clientY, moved: false };
+    } else if (nodeEl) {
+      drag = { kind: 'node', id: nodeEl.dataset.node, el: nodeEl, startX: e.clientX, startY: e.clientY, moved: false, dx: 0, dy: 0 };
+    } else {
+      drag = { kind: 'pan', startX: e.clientX, startY: e.clientY, panX: cv.panX, panY: cv.panY, moved: false };
+    }
+    try { view.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    e.preventDefault();
+  });
+  view.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.startX; const dy = e.clientY - drag.startY;
+    if (Math.abs(dx) + Math.abs(dy) > 6) drag.moved = true;
+    if (drag.kind === 'node' && drag.el) {
+      drag.dx = dx / cv.zoom; drag.dy = dy / cv.zoom;
+      drag.el.style.transform = `translate(${drag.dx}px, ${drag.dy}px)`;
+    } else if (drag.kind === 'port') {
+      const node = C.findNode(cv.nodes, drag.id);
+      const p = tempPath();
+      if (node && p) {
+        const from = portPoint(node, drag.port);
+        const to = toCanvas(e);
+        p.setAttribute('d', `M ${from.x} ${from.y} C ${from.x} ${from.y + 40}, ${to.x} ${to.y - 40}, ${to.x} ${to.y}`);
+      }
+    } else if (drag.kind === 'pan') {
+      cv.panX = drag.panX + dx; cv.panY = drag.panY + dy;
+      inner.style.transform = `translate(${cv.panX}px, ${cv.panY}px) scale(${cv.zoom})`;
+    }
+  });
+  view.addEventListener('pointerup', (e) => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    const p = tempPath(); if (p) p.setAttribute('d', '');
+    if (d.kind === 'node') {
+      if (d.el) d.el.style.transform = '';
+      if (!d.moved) { flowCanvasSelect(F, d.id); return; }
+      const to = toCanvas(e);
+      cv.dragId = d.id;
+      const target = flowCanvasDropTarget(F, to.x, to.y);
+      delete cv.dragId;
+      const before = JSON.stringify(F.form.steps);
+      cv.nodes = C.moveNode(cv.nodes, d.id, target);
+      flowCanvasSync(F);
+      if (JSON.stringify(F.form.steps) !== before) flowView({ keepScroll: true });
+    } else if (d.kind === 'port') {
+      if (!d.moved) return;
+      const under = document.elementFromPoint(e.clientX, e.clientY);
+      const targetEl = under && under.closest ? under.closest('.flow-node') : null;
+      if (!targetEl || targetEl.dataset.node === d.id) return;
+      const target = C.findNode(cv.nodes, targetEl.dataset.node);
+      if (!target) return;
+      const before = JSON.stringify(F.form.steps);
+      if (d.port === 'else' && target.step.type === 'condition') {
+        const kids = cv.nodes.filter((n) => n.branch === 'else:' + target.id).length;
+        cv.nodes = C.moveNode(cv.nodes, d.id, { branch: 'else:' + target.id, index: kids });
+      } else {
+        const list = cv.nodes.filter((n) => n.branch === target.branch && n.id !== d.id).sort((a, b) => a.y - b.y);
+        const idx = list.findIndex((n) => n.id === target.id) + 1;
+        cv.nodes = C.moveNode(cv.nodes, d.id, { branch: target.branch, index: idx });
+      }
+      flowCanvasSync(F);
+      if (JSON.stringify(F.form.steps) !== before) flowView({ keepScroll: true });
+    }
+    // pan: the live transform already applied; state holds it.
+  });
+  view.addEventListener('pointercancel', () => {
+    if (drag && drag.kind === 'node' && drag.el) drag.el.style.transform = '';
+    drag = null;
+    const p = tempPath(); if (p) p.setAttribute('d', '');
+  });
+}
+
 /* ---- tab bodies ---- */
 function flowRunActionsHtml(r) {
   if (r.status === 'waiting_approval') return `<div style="display:flex;gap:8px;margin-top:8px"><button class="btn" data-approve="${r.id}" style="flex:1;margin-top:0">${t('approveBtn')}</button><button class="btn danger" data-reject="${r.id}" style="flex:1;margin-top:0">${t('rejectBtn')}</button></div>`;
@@ -3706,6 +3982,7 @@ function flowFlowsTabHtml(F, workflows, stats, waitingRuns) {
       <button class="link-btn" data-hook-copy="${w.id}" data-hook-url="${esc(hookUrl)}">${t('copyBtn')}</button></div>` : ''}
       <div class="chat-bar"><input id="runInput-${w.id}" data-run-input="${w.id}" type="text" placeholder="${t('flowRunInput')}" value="${esc(F.runInputs[w.id] || '')}"><button class="btn" data-run-wf="${w.id}" style="padding:12px 16px">▶ ${t('flowRunBtn')}</button></div>
       <div class="flow-wf-actions"><button class="btn ghosty" data-edit-wf="${w.id}">${t('editBtn')}</button>
+      <button class="btn ghosty" data-canvas-wf="${w.id}">🎨 ${t('flowCanvasBtn')}</button>
       <button class="btn danger" data-del-wf="${w.id}">${t('deleteBtn')}</button></div>
     </div>`;
   }).join('') : (workflows.length ? emptyState(t('flowNoMatchTitle'), t('flowNoMatchText')) : emptyState(t('flowEmptyTitle'), t('flowEmptyText')));
@@ -3789,16 +4066,30 @@ function flowCreateTabHtml(F) {
         <option value="webhook" ${form.triggerType === 'webhook' ? 'selected' : ''}>${t('triggerWebhook')}</option>
       </select></div>
     ${triggerFields}
-    <div class="section-title"><h2>${t('flowStepsTitle')}</h2><span>${form.steps.length}</span></div>
-    <div id="wfStepsList">${flowStepsListHtml(F)}</div>
-    <div class="card" style="cursor:default;margin-top:12px">
+    <div class="flow-subtabs" role="group">
+      <button data-cview="list" aria-pressed="${F.canvasMode === 'list'}">☰ ${t('flowListTab')}</button>
+      <button data-cview="canvas" aria-pressed="${F.canvasMode === 'canvas'}">🎨 ${t('flowCanvasTab')}</button>
+    </div>
+    ${F.canvasMode === 'canvas' ? flowCanvasHtml(F) + flowComposerHtml(F, d, condIdx)
+    : `<div class="section-title"><h2>${t('flowStepsTitle')}</h2><span>${form.steps.length}</span></div>
+    <div id="wfStepsList">${flowStepsListHtml(F)}</div>` + flowComposerHtml(F, d, condIdx)}
+    <button class="btn" id="wfCreateBtn" style="width:100%">${form.mode === 'edit' ? t('saveBtn') : t('createBtn')}</button>`;
+}
+/* The step composer card, shared by the List tab and the Canvas tab
+ * (Step E configure panel): same fields, same validation, same
+ * add/update handler. In canvas mode the "add to else" target is
+ * hidden — new steps always append to the main chain; a step joins
+ * an else branch by being dragged onto a condition's Else port. */
+function flowComposerHtml(F, d, condIdx) {
+  const isCanvas = F.canvasMode === 'canvas';
+  return `<div class="card" style="cursor:default;margin-top:12px">
       ${F.editStep ? `<p class="muted" style="margin:0 0 6px">${t('flowEditingStep', { n: F.editStep.idx + 1 })}</p>` : ''}
-      ${condIdx.length && !F.editStep ? `<div class="field"><label>${t('flowAddToLabel')}</label>
+      ${!isCanvas && condIdx.length && !F.editStep ? `<div class="field"><label>${t('flowAddToLabel')}</label>
         <select data-sbind="target" data-srerender="1" style="${FLOW_SEL}">
           <option value="main" ${d.target === 'main' ? 'selected' : ''}>${t('flowAddToMain')}</option>
           ${condIdx.map((i) => `<option value="${i}" ${String(d.target) === String(i) ? 'selected' : ''}>${t('flowAddToElse', { n: i + 1 })}</option>`).join('')}
         </select></div>` : ''}
-      ${String(d.target) !== 'main' && !F.editStep ? `<p class="muted" style="margin:0 0 6px">${t('flowElseNoNested')}</p>` : ''}
+      ${!isCanvas && String(d.target) !== 'main' && !F.editStep ? `<p class="muted" style="margin:0 0 6px">${t('flowElseNoNested')}</p>` : ''}
       <div class="row2">
         <div class="field"><label>${t('flowStepType')}</label>
           <select data-sbind="type" data-srerender="1" style="${FLOW_SEL}">
@@ -3811,8 +4102,7 @@ function flowCreateTabHtml(F) {
       <p class="muted" style="margin:8px 0 0">${t('flowVarsHint')}</p>
       <button class="btn ghosty" id="addStepBtn" style="width:100%">${F.editStep ? t('flowUpdateStep') : t('flowAddStep')}</button>
       ${F.editStep ? `<button class="link-btn" id="flowCancelStepEdit" style="margin-top:6px">${t('flowCancelEdit')}</button>` : ''}
-    </div>
-    <button class="btn" id="wfCreateBtn" style="width:100%">${form.mode === 'edit' ? t('saveBtn') : t('createBtn')}</button>`;
+    </div>`;
 }
 function flowDraftStepFieldsHtml(st, i) {
   const inp = (field, val, type, label) => `<div class="field"><label>${label}</label><input data-didx="${i}" data-dfield="${field}" type="${type || 'text'}" value="${esc(val ?? '')}"></div>`;
@@ -3926,6 +4216,25 @@ async function flowView(opts) {
       else if (F.step.type === 'condition' && !F.editStep) F.step.type = 'notify';
     }
   }
+  if (F.tab === 'create' && F.canvasMode === 'canvas') {
+    // Step E: open (or restore) the canvas for this workflow, then
+    // notice steps that changed outside the canvas ops — the shared
+    // composer add/update and Import both land here — and fold them
+    // into the canvas with one history entry + autosave.
+    // New steps in canvas mode always append to the main chain
+    // (the "add to else" target is a list-tab control).
+    if (!F.editStep) F.step.target = 'main';
+    flowCanvasOpen(F);
+    const C = F.canvas;
+    if (C) {
+      const now = JSON.stringify(F.form.steps);
+      if (now !== C.lastStepsJson) {
+        C.hist = FlowCanvas.historyPush(C.hist, F.form.steps);
+        flowCanvasRebuild(F);
+        flowCanvasAutosave(F);
+      }
+    }
+  }
   const tabs = [['flows', t('myWorkflows')], ['create', F.form.mode === 'edit' ? t('flowEditTitle') : t('flowTabCreate')], ['ai', t('flowTabAi')], ['history', t('flowTabHistory')], ['integrations', t('flowTabIntegrations')], ['settings', t('flowTabSettings') + (unread ? ' (' + unread + ')' : '')]];
   const body = F.tab === 'flows' ? flowFlowsTabHtml(F, workflows, stats, waitingRuns)
     : F.tab === 'create' ? flowCreateTabHtml(F)
@@ -3974,6 +4283,15 @@ async function flowView(opts) {
     const w = workflows.find((x) => String(x.id) === b.dataset.editWf);
     if (!w) return;
     F.form = flowFormFromWorkflow(w); F.step = flowBlankStep(); F.editStep = null; F.msg = null; F.tab = 'create';
+    F.canvas = null; F.canvasMode = 'list';
+    haptic('select');
+    flowView();
+  });
+  $app.querySelectorAll('[data-canvas-wf]').forEach((b) => b.onclick = () => {
+    const w = workflows.find((x) => String(x.id) === b.dataset.canvasWf);
+    if (!w) return;
+    F.form = flowFormFromWorkflow(w); F.step = flowBlankStep(); F.editStep = null; F.msg = null; F.tab = 'create';
+    F.canvas = null; F.canvasMode = 'canvas';
     haptic('select');
     flowView();
   });
@@ -3995,8 +4313,19 @@ async function flowView(opts) {
   });
   const flowListOf = (listKey) => {
     if (listKey === 'main') return F.form.steps;
-    const cond = F.form.steps[Number(listKey.slice(5))];
-    return cond && Array.isArray(cond.elseSteps) ? cond.elseSteps : null;
+    // Step E: list keys walk nested else branches — 'else-1' is
+    // steps[1].elseSteps, 'else-1-0' is steps[1].elseSteps[0].elseSteps.
+    // A missing link (stale key) yields null, never a crash.
+    if (typeof listKey !== 'string' || !listKey.startsWith('else-')) return null;
+    const parts = listKey.slice(5).split('-').map((n) => Number(n));
+    if (parts.some((n) => !Number.isInteger(n) || n < 0)) return null;
+    let list = F.form.steps;
+    for (let k = 0; k < parts.length; k++) {
+      const step = list[parts[k]];
+      if (!step || step.type !== 'condition' || !Array.isArray(step.elseSteps)) return null;
+      list = step.elseSteps;
+    }
+    return list;
   };
   $app.querySelectorAll('[data-step-move]').forEach((b) => b.onclick = () => {
     const list = flowListOf(b.dataset.list); if (!list) return;
@@ -4025,7 +4354,7 @@ async function flowView(opts) {
     flowView({ keepScroll: true });
   });
   const cancelStepEdit = document.getElementById('flowCancelStepEdit');
-  if (cancelStepEdit) cancelStepEdit.onclick = () => { F.editStep = null; F.step = flowBlankStep(); flowView({ keepScroll: true }); };
+  if (cancelStepEdit) cancelStepEdit.onclick = () => { F.editStep = null; F.step = flowBlankStep(); if (F.canvas) { F.canvas.sel = null; F.canvas.selStep = null; } flowView({ keepScroll: true }); };
   const addStepBtn = document.getElementById('addStepBtn');
   if (addStepBtn) addStepBtn.onclick = () => {
     const d = F.step;
@@ -4033,6 +4362,9 @@ async function flowView(opts) {
     if (errKey === 'flowStepTextRequired') { msg(t('flowStepTextRequired'), false); return; }
     if (errKey) { msg(t(errKey), false); return; }
     const built = flowBuildStep(d);
+    // Step E: in canvas mode remember the built step so the node
+    // rebuild after this render can keep it selected.
+    if (F.canvasMode === 'canvas' && F.canvas) F.canvas.pendingSel = JSON.stringify(built);
     if (F.editStep) {
       const list = flowListOf(F.editStep.list);
       if (!list) { F.editStep = null; return; }
@@ -4051,7 +4383,7 @@ async function flowView(opts) {
     flowView({ keepScroll: true });
   };
   const cancelEdit = document.getElementById('flowCancelEdit');
-  if (cancelEdit) cancelEdit.onclick = () => { F.form = flowBlankForm(); F.step = flowBlankStep(); F.editStep = null; F.tab = 'flows'; flowView(); };
+  if (cancelEdit) cancelEdit.onclick = () => { F.form = flowBlankForm(); F.step = flowBlankStep(); F.editStep = null; F.tab = 'flows'; F.canvas = null; F.canvasMode = 'list'; flowView(); };
   const wfSave = document.getElementById('wfCreateBtn');
   if (wfSave) wfSave.onclick = async () => {
     const form = F.form;
@@ -4070,10 +4402,82 @@ async function flowView(opts) {
     if (form.triggerType === 'webhook' && form.webhookSecret) body.webhookSecret = form.webhookSecret;
     const r = form.mode === 'edit' ? await apiSend('/api/workflows/' + form.id, 'PUT', body) : await apiSend('/api/workflows', 'POST', body);
     if (!r.ok) { msg(et(r.data.error) || t('loadError'), false); return; }
+    // Step E: a saved workflow has no pending draft — clear the
+    // autosave for the saved id, the id it was edited as, and 'new'.
+    flowCanvasClearDraft(form.id ?? 'new');
+    if (r.data && r.data.workflow) flowCanvasClearDraft(r.data.workflow.id);
+    F.canvas = null; F.canvasMode = 'list';
     F.form = flowBlankForm(); F.step = flowBlankStep(); F.editStep = null; F.tab = 'flows';
     F.msg = { text: t('flowSavedOk'), ok: true };
     flowView();
   };
+  /* ---- Step E: canvas toolbar + sub-tabs ---- */
+  $app.querySelectorAll('[data-cview]').forEach((b) => b.onclick = () => { F.canvasMode = b.dataset.cview; F.msg = null; haptic('select'); flowView({ keepScroll: true }); });
+  const cvUndo = document.querySelector('[data-cv-undo]');
+  if (cvUndo) cvUndo.onclick = () => {
+    const C = window.FlowCanvas; if (!C || !F.canvas) return;
+    const r = C.historyUndo(F.canvas.hist);
+    if (!r.steps) return;
+    F.canvas.hist = r.history; F.form.steps = r.steps;
+    flowCanvasRebuild(F); flowCanvasAutosave(F);
+    flowView({ keepScroll: true });
+  };
+  const cvRedo = document.querySelector('[data-cv-redo]');
+  if (cvRedo) cvRedo.onclick = () => {
+    const C = window.FlowCanvas; if (!C || !F.canvas) return;
+    const r = C.historyRedo(F.canvas.hist);
+    if (!r.steps) return;
+    F.canvas.hist = r.history; F.form.steps = r.steps;
+    flowCanvasRebuild(F); flowCanvasAutosave(F);
+    flowView({ keepScroll: true });
+  };
+  const cvZin = document.querySelector('[data-cv-zin]');
+  if (cvZin) cvZin.onclick = () => { if (!F.canvas) return; F.canvas.zoom = Math.min(1.5, Math.round((F.canvas.zoom + 0.1) * 10) / 10); flowView({ keepScroll: true }); };
+  const cvZout = document.querySelector('[data-cv-zout]');
+  if (cvZout) cvZout.onclick = () => { if (!F.canvas) return; F.canvas.zoom = Math.max(0.5, Math.round((F.canvas.zoom - 0.1) * 10) / 10); flowView({ keepScroll: true }); };
+  const cvZreset = document.querySelector('[data-cv-zreset]');
+  if (cvZreset) cvZreset.onclick = () => { if (!F.canvas) return; F.canvas.zoom = 1; F.canvas.panX = 0; F.canvas.panY = 0; flowView({ keepScroll: true }); };
+  const cvExport = document.querySelector('[data-cv-export]');
+  if (cvExport) cvExport.onclick = async () => {
+    const C = window.FlowCanvas; if (!C) return;
+    try {
+      await navigator.clipboard.writeText(C.exportWorkflow(F.form));
+      msg(t('flowCanvasExported'), true);
+    } catch { msg(t('flowCanvasCopyFailed'), false); }
+  };
+  const cvImport = document.querySelector('[data-cv-import]');
+  if (cvImport) cvImport.onclick = () => { if (!F.canvas) return; F.canvas.importOpen = !F.canvas.importOpen; flowView({ keepScroll: true }); };
+  const cvImportText = document.getElementById('flowCanvasImportText');
+  if (cvImportText) cvImportText.addEventListener('input', () => { if (F.canvas) F.canvas.importText = cvImportText.value; });
+  const cvImportGo = document.querySelector('[data-cv-import-go]');
+  if (cvImportGo) cvImportGo.onclick = () => {
+    const C = window.FlowCanvas; if (!C || !F.canvas) return;
+    const parsed = C.parseImport(F.canvas.importText || '');
+    if (!parsed.ok) { msg(t('flowCanvasImportBad', { err: parsed.error }), false); return; }
+    const d = parsed.data;
+    F.form.name = d.name; F.form.triggerType = d.triggerType;
+    F.form.scheduleKind = d.scheduleKind || 'interval';
+    F.form.intervalMinutes = String(d.intervalMinutes ?? 60);
+    F.form.time = d.time || '09:00'; F.form.timezone = d.timezone || 'Asia/Dhaka';
+    F.form.weekday = String(d.weekday ?? 1); F.form.dayOfMonth = String(d.dayOfMonth ?? 1);
+    F.form.steps = d.steps;
+    F.editStep = null; F.step = flowBlankStep();
+    F.canvas.importOpen = false; F.canvas.importText = '';
+    F.canvas.sel = null; F.canvas.selStep = null;
+    msg(t('flowCanvasImportOk'), true);
+    flowView({ keepScroll: true });
+  };
+  const cvDiscard = document.querySelector('[data-discard-draft]');
+  if (cvDiscard) cvDiscard.onclick = () => {
+    if (!F.canvas) return;
+    flowCanvasClearDraft(F.form.id ?? 'new');
+    F.form = JSON.parse(JSON.stringify(F.canvas.pristine));
+    F.step = flowBlankStep(); F.editStep = null;
+    F.canvas = null;
+    msg(t('flowCanvasDraftDiscarded'), true);
+    flowView({ keepScroll: true });
+  };
+  if (F.tab === 'create' && F.canvasMode === 'canvas') flowCanvasBind(F);
   /* ---- AI Builder tab ---- */
   const aiPrompt = document.getElementById('flowAiPrompt');
   if (aiPrompt) aiPrompt.addEventListener('input', () => { F.aiPrompt = aiPrompt.value; });
