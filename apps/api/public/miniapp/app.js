@@ -3904,6 +3904,20 @@ async function flowView(opts) {
   if (F.tab === 'history' && !F.hist.loaded) await flowLoadHistory(F, false);
   if (state.view !== 'flow' || tok !== state.flowTok) return;
   const waitingRuns = recentRuns.filter((r) => r.status === 'waiting_approval');
+  if (F.tab === 'create') {
+    // Keep the composer's "add to" target honest: it must point at a
+    // condition step that still exists (deleting/reordering steps can
+    // stale it), and a condition cannot be ADDED into an else list
+    // from this form — the type silently becomes Notify instead of
+    // the step being dropped (nested conditions remain available to
+    // edits of existing steps and to the AI Builder).
+    const tgt = String(F.step.target);
+    if (tgt !== 'main') {
+      const cond = F.form.steps[Number(tgt)];
+      if (!cond || cond.type !== 'condition') F.step.target = 'main';
+      else if (F.step.type === 'condition' && !F.editStep) F.step.type = 'notify';
+    }
+  }
   const tabs = [['flows', t('myWorkflows')], ['create', F.form.mode === 'edit' ? t('flowEditTitle') : t('flowTabCreate')], ['ai', t('flowTabAi')], ['history', t('flowTabHistory')], ['integrations', t('flowTabIntegrations')], ['settings', t('flowTabSettings') + (unread ? ' (' + unread + ')' : '')]];
   const body = F.tab === 'flows' ? flowFlowsTabHtml(F, workflows, stats, waitingRuns)
     : F.tab === 'create' ? flowCreateTabHtml(F)
@@ -4022,6 +4036,7 @@ async function flowView(opts) {
     } else {
       const cond = F.form.steps[Number(d.target)];
       if (cond && cond.type === 'condition') { if (!Array.isArray(cond.elseSteps)) cond.elseSteps = []; cond.elseSteps.push(built); }
+      else F.form.steps.push(built); // stale target — never drop the step
     }
     F.step = flowBlankStep();
     msg(null);
