@@ -19,7 +19,7 @@ beforeAll(async () => {
   const db = dbMod.openDb(':memory:');
   testDb = db;
   const eco = await import('../ecosystem.js');
-  db.prepare("INSERT INTO users (telegram_id, username, first_name, role) VALUES (990001, NULL, 'Test Student', 'customer')").run();
+  db.prepare("INSERT INTO users (telegram_id, username, first_name, last_name, role) VALUES (990001, NULL, 'Test', 'Student', 'customer')").run();
   const user = db.prepare('SELECT id FROM users WHERE telegram_id = 990001').get() as { id: number };
   const course = eco.createCourse(db, { title: 'Cert Page Course', description: 'd', priceTaka: null });
   db.prepare("UPDATE courses SET status = 'published' WHERE id = ?").run(course.id);
@@ -56,6 +56,14 @@ describe('printable certificate page (/certificates/:code)', () => {
     expect(r.text).toContain('window.print()');
     expect(r.text).toContain('@page { size: A4 landscape; margin: 0; }');
     expect(r.text).toContain(`/api/certificates/${code}`);
+    // Design upgrade: gold seal, Onno Academy signature line, QR of the
+    // verification URL. The student name is the FULL profile name
+    // (first + last joined — the seed stores them separately on purpose).
+    expect(r.text).toContain('seal-star');
+    expect(r.text).toContain('Issued by Onno Academy');
+    expect(r.text).toContain('<svg');
+    expect(r.text).toContain('Scan to verify');
+    expect(r.text).toContain('height: 209mm');
   });
 
   it('unknown code → clean 404 page, no data leak', async () => {

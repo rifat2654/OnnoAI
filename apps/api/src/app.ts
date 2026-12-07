@@ -28,6 +28,7 @@ import { createFile, getFile, listFiles, deleteFileRecord, getConfigValue, setCo
 import { loadToolCatalog, getCatalogTool, toolIdForPreset } from './toolCatalog.js';
 import { fetchPublicPage } from './urlAnalyze.js';
 import { ttsBnStatus, generateBnSpeech, TTS_BN_MAX_CHARS, TTS_BN_SPEAKERS } from './ttsBn.js';
+import QRCode from 'qrcode';
 import { officeStatus, convertOfficeToPdf, OFFICE_INPUT_EXTS, OFFICE_MAX_BYTES } from './office.js';
 import { getExtProviders, getExtProvider, setExtProvider, extQuotaStatus, reserveExtLaunch, EXT_TOOL_IDS } from './extGateway.js';
 import { convertEbook, inspectEbook, EbookError, EBOOK_MAX_BYTES, type EbookOutputFormat } from './ebook.js';
@@ -4113,7 +4114,7 @@ export function createApp(db: Db) {
   // from the REAL stored record. The JSON endpoint above stays the
   // verification mechanism; this page is the downloadable artifact
   // (browser Print / Save as PDF — no server-side PDF generation).
-  app.get('/certificates/:code', (req, res) => {
+  app.get('/certificates/:code', async (req, res) => {
     const escHtml = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] as string));
     const cert = verifyCertificate(db, String(req.params.code));
     if (!cert) {
@@ -4124,6 +4125,12 @@ export function createApp(db: Db) {
     const dateText = Number.isNaN(issued.getTime()) ? String(cert.created_at) : issued.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
     const proto = (req.secure || req.get('x-forwarded-proto') === 'https') ? 'https' : req.protocol;
     const verifyUrl = `${proto}://${req.get('host')}/api/certificates/${encodeURIComponent(code)}`;
+    // QR of the verification URL (server-side SVG via the qrcode package —
+    // no external service). If generation ever fails, the page still
+    // renders with the printed URL; the QR is an enhancement, not a
+    // single point of failure.
+    let qrSvg = '';
+    try { qrSvg = await QRCode.toString(verifyUrl, { type: 'svg', errorCorrectionLevel: 'M', margin: 1 }); } catch { qrSvg = ''; }
     return res.type('html').send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Certificate — ${escHtml(cert.student)} — Onno AI</title>
@@ -4144,15 +4151,27 @@ export function createApp(db: Db) {
   .student { font-size: 36px; font-weight: 700; color: #0e7a4f; margin: 6px 0 2px; border-bottom: 2px solid #e5d9ae; padding: 0 34px 6px; }
   .completed { margin-top: 14px; font-size: 16px; color: #44536a; font-style: italic; }
   .course { font-size: 23px; font-weight: 700; color: #14342a; margin-top: 6px; line-height: 1.35; }
-  .meta { display: flex; justify-content: space-between; width: 100%; margin-top: auto; padding-top: 18px; font-family: system-ui, sans-serif; font-size: 13px; color: #44536a; }
+  .meta { display: flex; justify-content: space-between; align-items: flex-end; width: 100%; margin-top: auto; padding-top: 14px; font-family: system-ui, sans-serif; font-size: 13px; color: #44536a; }
   .meta b { color: #14342a; }
-  .verify { margin-top: 10px; font-family: system-ui, sans-serif; font-size: 11px; color: #7c8a9a; word-break: break-all; }
+  .seal { width: 92px; height: 92px; border-radius: 50%; flex: none; background: radial-gradient(circle at 35% 30%, #f3d97e, #c9a227 55%, #9a7b14); border: 2px solid #8a6d1d; box-shadow: inset 0 0 0 4px #fffdf6, inset 0 0 0 6px #8a6d1d, 0 3px 8px rgba(0,0,0,.25); display: flex; flex-direction: column; align-items: center; justify-content: center; color: #5c4a08; }
+  .seal-star { font-size: 26px; line-height: 1; }
+  .seal-text { font-family: system-ui, sans-serif; font-size: 8.5px; font-weight: 800; letter-spacing: 1.5px; margin-top: 3px; }
+  .sig { text-align: center; min-width: 180px; }
+  .sig-name { display: block; font-family: 'Brush Script MT', 'Segoe Script', 'Comic Sans MS', cursive; font-size: 25px; color: #14342a; }
+  .sig-line { border-top: 1.5px solid #44536a; margin: 2px 0 4px; }
+  .sig-cap { display: block; font-family: system-ui, sans-serif; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #7c8a9a; }
+  .verifyrow { display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 12px; gap: 16px; }
+  .verify { font-family: system-ui, sans-serif; font-size: 11px; color: #7c8a9a; word-break: break-all; text-align: left; }
+  .qr { text-align: center; flex: none; }
+  .qr svg { width: 76px; height: 76px; display: block; }
+  .qr-cap { font-family: system-ui, sans-serif; font-size: 10px; color: #7c8a9a; margin-top: 2px; }
+  .sheet, .seal { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   @page { size: A4 landscape; margin: 0; }
   @media print {
     body { background: #fff; }
     .toolbar { display: none; }
     .wrap { padding: 0; }
-    .sheet { width: 297mm; height: 210mm; max-width: none; box-shadow: none; }
+    .sheet { width: 297mm; height: 209mm; max-width: none; box-shadow: none; overflow: hidden; page-break-after: avoid; }
   }
 </style></head>
 <body>
@@ -4166,8 +4185,8 @@ export function createApp(db: Db) {
     <div class="student">${escHtml(cert.student)}</div>
     <div class="completed">has successfully completed the course</div>
     <div class="course">${escHtml(cert.course)}</div>
-    <div class="meta"><span>📅 Issued: <b>${escHtml(dateText)}</b></span><span>🔖 Verification code: <b>${escHtml(code)}</b></span></div>
-    <div class="verify">Verify this certificate: ${escHtml(verifyUrl)}</div>
+    <div class="meta"><span>📅 Issued: <b>${escHtml(dateText)}</b></span><span class="seal"><span class="seal-star">★</span><span class="seal-text">ONNO ACADEMY</span></span><span class="sig"><span class="sig-name">Onno Academy</span><span class="sig-line" style="display:block"></span><span class="sig-cap">Issued by Onno Academy</span></span></div>
+    <div class="verifyrow"><div class="verify">🔖 Verification code: <b>${escHtml(code)}</b><br>Verify this certificate: ${escHtml(verifyUrl)}</div>${qrSvg ? `<div class="qr">${qrSvg}<div class="qr-cap">Scan to verify</div></div>` : ''}</div>
   </div></div></div></div>
 </body></html>`);
   });

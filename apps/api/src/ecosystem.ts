@@ -122,9 +122,17 @@ export function issueCertificate(db: Db, userId: number, courseId: number): { co
   return { code };
 }
 export function verifyCertificate(db: Db, code: string) {
-  return db.prepare(`SELECT c.code, c.created_at, u.first_name AS student, co.title AS course
+  // The student name is the account's CURRENT full profile name
+  // (first + last, as edited in My Account) — so a corrected/completed
+  // profile name shows on the certificate too, never a stale short name
+  // frozen at issue time. Falls back to the username if no name is set.
+  const row = db.prepare(`SELECT c.code, c.created_at,
+      TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')) AS student,
+      u.username AS username, co.title AS course
     FROM certificates c JOIN users u ON u.id = c.user_id JOIN courses co ON co.id = c.course_id
     WHERE c.code = ?`).get(code.toUpperCase()) as Record<string, unknown> | undefined;
+  if (row && (!row.student || String(row.student).trim() === '')) row.student = row.username ?? 'Onno Academy Student';
+  return row;
 }
 /** The viewer's own earned certificate for a course, if any (drives the
  *  permanent certificate button on the course page). */
