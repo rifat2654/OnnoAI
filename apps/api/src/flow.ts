@@ -59,8 +59,9 @@ import type { Db } from './db.js';
 import { getAgent, canAccessAgent, getSystemAgent } from './db.js';
 import { getSettings } from './accountInfo.js';
 import { engineComplete } from './ai/engine.js';
-import { recordDirect } from './usage.js';
-import { runTool, validTools } from './tools.js';
+import { recordDirect, getAiLimits, countQuotaUsed } from './usage.js';
+import { runTool, validTools, TOOL_CATALOG } from './tools.js';
+import { searchStatus } from './search.js';
 import { agentEntitlement, startTrialIfEligible, type AgentEntitlement } from './agentBilling.js';
 import { sendMail, mailerConfigured } from './mailer.js';
 import { getAccountByUserId, validEmail } from './auth.js';
@@ -605,6 +606,255 @@ export function flowIntegrations(db: Db, userId: number): { vaultConfigured: boo
     });
   }
   return { vaultConfigured: vaultConfigured(), integrations };
+}
+
+/* ---------------- AI Flow Builder (Step C) ---------------- */
+
+/** Typed failure for the AI builder: the route maps it to
+ *  { error, code? } with this HTTP status — the FlowQuotaError
+ *  pattern, extended with a status because the builder can fail
+ *  with 429 (quota), 422 (invalid draft) or 502 (provider). */
+export class AiBuildError extends Error {
+  status: number;
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.name = 'AiBuildError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** A validated workflow draft in exactly the shape POST
+ *  /api/workflows accepts, so the client can review/edit it and
+ *  submit it unchanged. A draft is NEVER persisted by the builder. */
+export interface FlowDraft {
+  name: string;
+  triggerType: 'manual' | 'schedule' | 'webhook';
+  scheduleKind?: string;
+  time?: string;
+  timezone?: string;
+  weekday?: number;
+  dayOfMonth?: number;
+  intervalMinutes?: number;
+  steps: FlowStep[];
+}
+
+/** The strict builder prompt. The tool list is rendered from
+ *  TOOL_CATALOG itself, so the schema the model is told about can
+ *  never drift from the tools that actually exist. */
+function aiBuildSystemPrompt(): string {
+  const tools = TOOL_CATALOG.map((t) => `  - "${t.id}": ${t.description} Args example: ${t.argsHint}`).join('\n');
+  return [
+    'You design Onno Flow workflows. Reply with ONLY a JSON object in exactly this shape — no prose, no explanation, no markdown fences:',
+    '{"name": "<short workflow name>", "triggerType": "manual", "steps": [ ... ]}',
+    '',
+    'TRIGGER — "triggerType" is one of "manual", "schedule", "webhook":',
+    '- manual: no extra fields.',
+    '- webhook: no extra fields (the webhook URL is created when the user saves the workflow).',
+    '- schedule: add "scheduleKind": "interval" | "daily" | "weekly" | "monthly".',
+    '  - interval: add "intervalMinutes" (number, 5–1440).',
+    '  - daily / weekly / monthly: add "time" ("HH:MM", 24-hour) and "timezone" (IANA name; default "Asia/Dhaka"). weekly also adds "weekday" (0–6, 0 = Sunday). monthly also adds "dayOfMonth" (1–31).',
+    '',
+    'STEPS — 1 to 10 steps, executed in order. Each step is an object with a "type":',
+    '- {"type": "ai", "prompt": "..."} — an AI writes or answers. The prompt may embed {{input}} (what the run was started with) and {{stepN}} (the output of step N, 1-based). Optional "retries" (0–3) and "timeoutMs" (1000–600000).',
+    '- {"type": "tool", "tool": "<tool id>", "args": {...}} — runs a real tool. Optional "retries" and "timeoutMs" as above. Tool ids (use ONLY these):',
+    tools,
+    '- {"type": "condition", "text": "...", "inStep": <optional step number>, "onFalse": "stop" | "continue", "elseSteps": [...]} — checks whether "text" appears in the run input plus all previous step outputs (or only in step inStep\'s output). If it does not appear: "elseSteps" (a nested list of steps in this same format) runs when present; otherwise the workflow stops cleanly ("stop", the default) or carries on ("continue").',
+    '- {"type": "notify", "text": "..."} — sends the workflow owner a notification. {{input}} / {{stepN}} allowed.',
+    '- {"type": "approval", "timeoutHours": 72} — pauses the run until the owner approves or rejects it. "timeoutHours" is optional (1–720, default 72).',
+    '- {"type": "delay", "minutes": 30} — pauses the run for that many minutes (1–10080), then continues automatically.',
+    '- {"type": "email", "to": "optional address", "subject": "...", "body": "..."} — sends a real email. Omit "to" to email the workflow owner. {{input}} / {{stepN}} allowed in subject and body.',
+    '- {"type": "http", "method": "GET", "url": "https://...", "headers": {"Name": "value"}, "body": "..."} — calls a public https API; the step output is "HTTP <status>" plus the response body. Only https:// URLs; private or loopback addresses are blocked. "headers" and "body" are optional.',
+    '',
+    'RULES:',
+    '- Never invent step types or tool ids. Use the fewest steps that fully do the job.',
+    '- Give the workflow a short, clear name (match the language of the request).',
+    '- If the request cannot be done exactly with these steps, return the closest valid workflow instead of explaining.',
+  ].join('\n');
+}
+
+/** Defensive JSON extraction: unwrap a ```json fence if present,
+ *  then take the outermost {...} span, then parse. */
+function parseDraftJson(text: string): { raw?: unknown; error?: string } {
+  let t = text.trim();
+  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) t = fence[1].trim();
+  const start = t.indexOf('{');
+  const end = t.lastIndexOf('}');
+  if (start >= 0 && end > start) t = t.slice(start, end + 1);
+  try { return { raw: JSON.parse(t) }; } catch { return { error: 'The AI reply was not valid JSON.' }; }
+}
+
+function numOrUndef(v: unknown): number | undefined {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? Math.floor(n) : undefined;
+}
+
+/** Validate + normalize a draft's trigger through the SAME
+ *  buildTriggerConfig that workflow creation/update use — bad
+ *  HH:MM, unknown timezones etc. surface with the platform's own
+ *  messages. The normalized fields are read back out of the built
+ *  config, so a calendar draft always carries its timezone
+ *  (default Asia/Dhaka) and clamped weekday/dayOfMonth. */
+function validateDraftTrigger(o: Record<string, unknown>): { trigger?: Partial<FlowDraft>; error?: string } {
+  const nested = (o.trigger && typeof o.trigger === 'object' && !Array.isArray(o.trigger))
+    ? o.trigger as Record<string, unknown> : {};
+  const src: Record<string, unknown> = { ...o, ...nested };
+  const typeRaw = String(src.triggerType ?? src.type ?? 'manual');
+  if (!['manual', 'schedule', 'webhook'].includes(typeRaw)) {
+    return { error: `The draft has an unknown trigger type: ${typeRaw}` };
+  }
+  const triggerType = typeRaw as FlowDraft['triggerType'];
+  // A model-supplied webhook secret/token is dropped on purpose:
+  // the token is minted by createWorkflow when the user saves.
+  if (triggerType !== 'schedule') return { trigger: { triggerType } };
+  const input: TriggerInput = {
+    scheduleKind: typeof src.scheduleKind === 'string' ? src.scheduleKind : undefined,
+    time: typeof src.time === 'string' ? src.time : undefined,
+    timezone: typeof src.timezone === 'string' ? src.timezone : undefined,
+    weekday: numOrUndef(src.weekday),
+    dayOfMonth: numOrUndef(src.dayOfMonth),
+    intervalMinutes: numOrUndef(src.intervalMinutes),
+  };
+  let built: ReturnType<typeof buildTriggerConfig>;
+  try {
+    built = buildTriggerConfig(null, 'schedule', input);
+  } catch (e: any) {
+    return { error: String(e?.message ?? 'The draft schedule is invalid.') };
+  }
+  const cfg = built.config as Record<string, unknown>;
+  const trigger: Partial<FlowDraft> = { triggerType, scheduleKind: String(cfg.scheduleKind) };
+  if (cfg.scheduleKind === 'interval') {
+    trigger.intervalMinutes = Number(cfg.intervalMinutes);
+  } else {
+    trigger.time = String(cfg.time);
+    trigger.timezone = String(cfg.timezone);
+    if (cfg.scheduleKind === 'weekly') trigger.weekday = Number(cfg.weekday);
+    if (cfg.scheduleKind === 'monthly') trigger.dayOfMonth = Number(cfg.dayOfMonth);
+  }
+  return { trigger };
+}
+
+/** The builder has no knowledge of the user's agents, so an
+ *  invented agentId must never bind a draft to an arbitrary agent:
+ *  drafts always use the platform default assistant (the user can
+ *  edit the saved workflow later). */
+function stripDraftAgentIds(steps: FlowStep[]): void {
+  for (const s of steps) {
+    if (s.type === 'ai') s.agentId = null;
+    if (s.type === 'condition' && s.elseSteps) stripDraftAgentIds(s.elseSteps);
+  }
+}
+
+function validateDraft(raw: unknown): { draft?: FlowDraft; error?: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'The draft is not a JSON object.' };
+  const o = raw as Record<string, unknown>;
+  const name = typeof o.name === 'string' ? o.name.trim().slice(0, 80) : '';
+  if (!name) return { error: 'The draft needs a workflow name.' };
+  const v = validateSteps(o.steps);
+  if (v.error) return { error: v.error };
+  const t = validateDraftTrigger(o);
+  if (t.error) return { error: t.error };
+  stripDraftAgentIds(v.steps!);
+  return { draft: { name, ...t.trigger, steps: v.steps! } as FlowDraft };
+}
+
+function collectDraftSteps(steps: FlowStep[], out: FlowStep[] = []): FlowStep[] {
+  for (const s of steps) {
+    out.push(s);
+    if (s.type === 'condition' && s.elseSteps) collectDraftSteps(s.elseSteps, out);
+  }
+  return out;
+}
+
+/** Honest heads-ups for the review screen, computed from the
+ *  validated draft against the Step B integrations state (plus the
+ *  search layer's own configured checks). English, like every other
+ *  Flow API string — localization lives in the Mini App client. */
+export function draftWarnings(db: Db, userId: number, draft: FlowDraft): string[] {
+  const warnings: string[] = [];
+  const { integrations } = flowIntegrations(db, userId);
+  const byId = new Map(integrations.map((i) => [i.id, i]));
+  const all = collectDraftSteps(draft.steps);
+  if (all.some((s) => s.type === 'email') && !byId.get('email')?.connected) {
+    warnings.push(byId.get('email')!.detail);
+  }
+  const toolsUsed = new Set(all.filter((s) => s.type === 'tool').map((s) => (s as Extract<FlowStep, { type: 'tool' }>).tool));
+  if (toolsUsed.has('store_lookup') && !byId.get('woocommerce')?.connected && !byId.get('shopify')?.connected) {
+    warnings.push('This draft uses the Store lookup tool, but no store (WooCommerce or Shopify) is connected in your account — that step will report the store is not connected until you connect one.');
+  }
+  if (toolsUsed.has('social_lookup') && !byId.get('meta')?.connected) {
+    warnings.push('This draft uses the Social lookup tool, but no Facebook/Instagram account is connected in your account — that step cannot read your Page or Instagram until you connect Meta.');
+  }
+  if (toolsUsed.has('social_lookup_tiktok') && !byId.get('tiktok')?.connected) {
+    warnings.push('This draft uses the TikTok lookup tool, but no TikTok account is connected in your account — that step cannot read your TikTok profile until you connect it.');
+  }
+  if (toolsUsed.has('web_search') && !searchStatus().configured) {
+    warnings.push('This draft uses Web search, but no search provider is configured on this server — that step will report web search is unavailable.');
+  }
+  if (toolsUsed.has('extract_url') && !(process.env.TAVILY_API_KEY ?? '').trim()) {
+    warnings.push('This draft uses URL extraction, but it is not configured on this server (Tavily) — that step will report extraction is unavailable.');
+  }
+  if (draft.triggerType === 'webhook') {
+    warnings.push('This workflow uses a webhook trigger — its unique webhook URL will be created when you save it.');
+  }
+  return warnings;
+}
+
+/**
+ * Turn a plain-language request into a validated workflow DRAFT.
+ * Never saves, never executes — the caller reviews/edits the draft
+ * and saves it through POST /api/workflows.
+ *
+ * Quota: gated BEFORE any provider call by the identical predicate
+ * the platform's other non-conversation AI endpoints use (app.ts
+ * quotaGate: dailyCap vs countQuotaUsed), with the same 429 error
+ * shape. Every generation call is recorded in the shared ai_usage
+ * ledger via recordDirect taskType 'automation' — the path Flow ai
+ * steps already use.
+ *
+ * Repair: a parse/validation failure earns exactly ONE retry whose
+ * message carries the exact validation error; a second failure is
+ * an honest 422. A provider throw is a 502, not a repair case.
+ */
+export async function generateWorkflowDraft(db: Db, userId: number, prompt: string): Promise<{ draft: FlowDraft; warnings: string[] }> {
+  const limits = getAiLimits(db);
+  if (limits.dailyCap > 0 && countQuotaUsed(db, userId) >= limits.dailyCap) {
+    throw new AiBuildError(429, "You've reached today's message limit. It resets at midnight (Dhaka time).", 'QUOTA');
+  }
+  const systemPrompt = aiBuildSystemPrompt();
+  let lastError = 'The AI did not return a workflow draft.';
+  let previousText = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const routingReason = attempt === 0 ? 'flow_ai_build' : 'flow_ai_build_repair';
+    const message = attempt === 0 ? prompt : [
+      'Your previous answer was not a valid workflow draft.',
+      `Validation error: ${lastError}`,
+      'Your previous answer:',
+      previousText.slice(0, 6000),
+      'Reply with ONLY the corrected JSON object — no prose, no markdown fences.',
+    ].join('\n');
+    let r: Awaited<ReturnType<typeof engineComplete>>;
+    try {
+      r = await engineComplete(db, { systemPrompt, history: [], message, temperature: 0.2 });
+    } catch {
+      recordDirect(db, { userId, taskType: 'automation', status: 'error', routingReason });
+      throw new AiBuildError(502, 'The AI could not generate a workflow draft just now. Please try again.');
+    }
+    recordDirect(db, {
+      userId, taskType: 'automation', status: 'ok', provider: r.provider, model: r.model,
+      promptTokens: r.usage?.promptTokens ?? null, completionTokens: r.usage?.completionTokens ?? null,
+      routingReason,
+    });
+    previousText = r.text;
+    const parsed = parseDraftJson(r.text);
+    if (parsed.error) { lastError = parsed.error; continue; }
+    const v = validateDraft(parsed.raw);
+    if (v.draft) return { draft: v.draft, warnings: draftWarnings(db, userId, v.draft) };
+    lastError = v.error!;
+  }
+  throw new AiBuildError(422, lastError);
 }
 
 /* ---------------- Notifications ---------------- */
