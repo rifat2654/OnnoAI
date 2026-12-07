@@ -295,8 +295,8 @@ describe('miniapp form wiring + i18n', () => {
   });
 
   it('asset versions are bumped', () => {
-    expect(indexHtml).toContain('app.js?v=91');
-    expect(indexHtml).toContain('i18n.js?v=70');
+    expect(indexHtml).toContain('app.js?v=92');
+    expect(indexHtml).toContain('i18n.js?v=71');
   });
 
   it('the three new i18n keys exist, non-empty, in all four locales', () => {

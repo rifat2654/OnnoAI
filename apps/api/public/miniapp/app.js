@@ -2991,10 +2991,20 @@ function renderAccount(s) {
         wrap.innerHTML = p.fields.map((f) => `<div class="field"><label>${t('vaultF_' + f.key)}</label><input id="vaultF_${f.key}" type="${VAULT_SECRET_FIELDS.has(f.key) ? 'password' : 'text'}" autocomplete="off"></div>`).join('');
       };
       provSel.onchange = paintFields;
+      // Arriving from Flow → Integrations → "Manage connections":
+      // preselect THAT card's provider and bring the form into view,
+      // instead of landing at the top of My Account with the default
+      // provider (audit finding, 2026-12-07).
+      const focusProvider = state.vaultFocusProvider || '';
+      state.vaultFocusProvider = '';
+      if (focusProvider && providers.some((x) => x.id === focusProvider)) provSel.value = focusProvider;
       paintFields();
+      if (focusProvider) setTimeout(() => { const vb = document.getElementById('vaultBox'); if (vb) vb.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80);
       document.getElementById('vaultSave').onclick = async () => {
         const msg = document.getElementById('vaultMsg');
         const p = providers.find((x) => x.id === provSel.value);
+        const missingReq = p.fields.find((f) => f.required && !((document.getElementById('vaultF_' + f.key)?.value || '').trim()));
+        if (missingReq) { formMsg(msg, t('vaultMissingField', { field: t('vaultF_' + missingReq.key) })); return; }
         const fields = {};
         p.fields.forEach((f) => { const el = document.getElementById('vaultF_' + f.key); const v = el ? el.value.trim() : ''; if (v) fields[f.key] = v; });
         const r = await apiSend('/api/vault/credentials', 'POST', { provider: p.id, label: document.getElementById('vaultLabel').value.trim(), fields });
@@ -4180,7 +4190,7 @@ function flowIntegrationsTabHtml(F, data) {
       <div class="flow-wf-head"><h4 style="margin:0">${esc(it.name)}</h4><span>${chip(it)}${it.flowUsable ? '' : ` <span class="tool-badge pend">${t('flowNotUsable')}</span>`}</span></div>
       <p class="muted" style="margin:6px 0 0">${esc(it.detail)}</p>
       ${it.connections && it.connections.length ? it.connections.map((c) => `<p class="muted" style="margin:4px 0 0">🔐 ${esc(c.label || it.name)} ····${esc(c.secretHint)}${c.lastUsedAt ? ' · ' + esc(String(c.lastUsedAt).slice(0, 10)) : ''}</p>`).join('') : ''}
-      ${it.kind === 'connector' && !it.connected ? `<button class="btn ghosty" data-flow-manage="1" style="width:100%;margin-top:10px">${t('flowManageBtn')}</button>` : ''}
+      ${it.kind === 'connector' && !it.connected ? `<button class="btn ghosty" data-flow-manage="${it.id}" style="width:100%;margin-top:10px">${t('flowManageBtn')}</button>` : ''}
     </div>`).join('')}`;
 }
 function flowSettingsTabHtml(F, notes, unread, reminders, settings) {
@@ -4544,7 +4554,7 @@ async function flowView(opts) {
     if (state.view === 'flow' && F.hist.openId === id) { F.hist.openSteps = r.ok ? r.data.steps : []; flowView({ keepScroll: true }); }
   });
   /* ---- Integrations tab ---- */
-  $app.querySelectorAll('[data-flow-manage]').forEach((b) => b.onclick = () => navigate('account'));
+  $app.querySelectorAll('[data-flow-manage]').forEach((b) => b.onclick = () => { state.vaultFocusProvider = b.getAttribute('data-flow-manage') || ''; navigate('account'); });
   /* ---- Settings tab ---- */
   const mr = document.getElementById('markReadBtn');
   if (mr) mr.onclick = async () => { await apiSend('/api/notifications/read', 'POST', {}); flowView({ keepScroll: true }); };

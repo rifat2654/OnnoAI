@@ -291,8 +291,8 @@ describe('Step E — Mini App canvas wiring (served assets)', () => {
       expect(stylesCss).toContain(cls);
     }
     expect(indexHtml).toContain('flowCanvas.js?v=1');
-    expect(indexHtml).toContain('app.js?v=91');
-    expect(indexHtml).toContain('i18n.js?v=70');
+    expect(indexHtml).toContain('app.js?v=92');
+    expect(indexHtml).toContain('i18n.js?v=71');
     expect(indexHtml).toContain('styles.css?v=17');
   });
 });
