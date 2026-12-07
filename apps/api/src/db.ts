@@ -1203,6 +1203,23 @@ export function migrate(db: Db): void {
     finished_at TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_wf_run_steps_run ON workflow_run_steps(run_id, id);
+  -- Daily News v2 (2026-12-07): sent-story memory for the web_search
+  -- tool's opt-in dedupe. One row per (workflow, story URL) already
+  -- delivered, so a daily news workflow never re-sends the same story
+  -- unless its headline changes (a developing story). Brand-new
+  -- table: CREATE TABLE IF NOT EXISTS creates it on old databases
+  -- too, and the index below is on THIS table only.
+  CREATE TABLE IF NOT EXISTS flow_news_sent (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workflow_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    url_fingerprint TEXT NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    sent_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(workflow_id, url_fingerprint)
+  );
+  CREATE INDEX IF NOT EXISTS idx_flow_news_sent_wf ON flow_news_sent(workflow_id, sent_at);
   CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),

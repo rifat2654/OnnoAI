@@ -1082,7 +1082,7 @@ async function runToolStep(db: Db, w: Workflow, step: Extract<FlowStep, { type: 
   let lastFailure = 'Tool step failed.';
   for (let attempt = 1; attempt <= 1 + retries; attempt++) {
     try {
-      const r = await withTimeout(runTool(db, step.tool, args, { userId: w.user_id, storeOwnerId: w.user_id }), step.timeoutMs, 'Tool step');
+      const r = await withTimeout(runTool(db, step.tool, args, { userId: w.user_id, storeOwnerId: w.user_id, workflowId: w.id }), step.timeoutMs, 'Tool step');
       if (r.ok || retries === 0) return { output: r.text.slice(0, 4000), attempts: attempt };
       // runTool reports failures as { ok: false } instead of throwing.
       // With retries configured the step opts into real failure

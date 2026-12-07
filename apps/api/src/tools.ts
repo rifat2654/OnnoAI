@@ -13,7 +13,8 @@
  */
 import type { Db } from './db.js';
 import { retrieveKb, retrieveKbScoped } from './kb.js';
-import { webSearch } from './search.js';
+import { webSearch, type SearchOpts } from './search.js';
+import { applyNewsDedupe } from './newsSent.js';
 import { tavilyExtract } from './tavily.js';
 import { staticCheck } from './code.js';
 import { findCredential, getCredentialPayload } from './vault.js';
@@ -27,7 +28,7 @@ export const TOOL_CATALOG: ToolDef[] = [
   { id: 'calculator', name: 'Calculator', description: 'Exact arithmetic: + - * / % ^, parentheses, sqrt/abs/round.', argsHint: '{"expression": "1250 * 0.85 + 40"}' },
   { id: 'current_time', name: 'Current time', description: 'The current date and time (Dhaka + UTC).', argsHint: '{}' },
   { id: 'kb_search', name: 'Knowledge Base search', description: "Search the chatting user's own Knowledge Base documents.", argsHint: '{"query": "refund policy"}' },
-  { id: 'web_search', name: 'Web search', description: 'Search the live web (only works when a search provider is configured on the server).', argsHint: '{"query": "Dhaka metro rail new schedule"}' },
+  { id: 'web_search', name: 'Web search', description: 'Search the live web (only works when a search provider is configured on the server). Optional args: "newsFresh": true restricts to news from the last 24 hours and adds each result\'s date; "domains": ["site.com", ...] restricts results to those sites; "dedupe": true (workflows only) skips stories this workflow already sent in the last 7 days unless the headline changed.', argsHint: '{"query": "Dhaka metro rail new schedule"} or, for a daily news workflow: {"query": "Bangladesh top news today", "newsFresh": true, "domains": ["prothomalo.com", "thedailystar.net"], "dedupe": true}' },
   { id: 'extract_url', name: 'Extract URL content', description: 'Extract the clean readable content of one web page via Tavily (only works when Tavily is configured on the server).', argsHint: '{"url": "https://example.com/article"}' },
   { id: 'code_check', name: 'Code check', description: 'Static syntax check for JavaScript / TypeScript / JSON / HTML snippets.', argsHint: '{"path": "main.js", "content": "...code..."}' },
   { id: 'store_lookup', name: 'Store lookup (WooCommerce / Shopify)', description: 'Look up products and orders in the store (WooCommerce or Shopify) connected by the agent\'s owner. Read-only.', argsHint: '{"type": "products", "query": "t-shirt"} or {"type": "orders"} or {"type": "order", "orderId": 123}' },
@@ -110,7 +111,26 @@ export function extractToolCall(text: string): { tool: string; args: Record<stri
 
 /* ---- Execution ---- */
 export interface ToolRunResult { ok: boolean; text: string }
-export async function runTool(db: Db, toolId: string, args: Record<string, unknown>, ctx: { userId: number; kbDocIds?: number[]; kbUserId?: number; storeOwnerId?: number }): Promise<ToolRunResult> {
+
+/** Validate a web_search `domains` argument: plain hostnames only.
+ *  Protocols, paths, queries and junk entries are stripped/dropped;
+ *  at most 20 domains are kept. Returns [] for anything unusable,
+ *  which the caller treats as "no domain restriction". */
+export function sanitizeSearchDomains(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const out: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== 'string') continue;
+    let d = raw.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+    d = d.split(/[/?#]/)[0].replace(/:\d+$/, '').replace(/\.+$/, '');
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)) continue;
+    if (!out.includes(d)) out.push(d);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+export async function runTool(db: Db, toolId: string, args: Record<string, unknown>, ctx: { userId: number; kbDocIds?: number[]; kbUserId?: number; storeOwnerId?: number; workflowId?: number }): Promise<ToolRunResult> {
   try {
     switch (toolId) {
       case 'calculator': {
@@ -249,9 +269,25 @@ export async function runTool(db: Db, toolId: string, args: Record<string, unkno
       }
       case 'web_search': {
         try {
-          const { provider, results } = await webSearch(String(args.query ?? ''), 5);
+          // Daily News v2 optional args — all opt-in; without them
+          // this call is byte-identical to the historical behaviour.
+          const domains = sanitizeSearchDomains(args.domains);
+          const opts: SearchOpts | undefined = (args.newsFresh === true || domains.length)
+            ? {
+                ...(args.newsFresh === true ? { topic: 'news' as const, timeRange: 'day' as const } : {}),
+                ...(domains.length ? { includeDomains: domains } : {}),
+              }
+            : undefined;
+          const { provider, results } = await webSearch(String(args.query ?? ''), 5, opts);
           if (!results.length) return { ok: true, text: 'The web search returned no results.' };
-          return { ok: true, text: results.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}\n${r.snippet}`).join('\n\n') + `\n(provider: ${provider})` };
+          let shown = results;
+          if (args.dedupe === true && ctx.workflowId) {
+            // Sent-story memory applies only inside a workflow run
+            // (ctx.workflowId is set by the Flow engine alone).
+            shown = applyNewsDedupe(db, ctx.workflowId, ctx.userId, results);
+            if (!shown.length) return { ok: true, text: 'All stories found by this search were already sent by this workflow within the last 7 days, so there is nothing new to report.' };
+          }
+          return { ok: true, text: shown.map((r, i) => `[${i + 1}] ${r.title}${r.publishedDate ? ` (${r.publishedDate})` : ''}\n${r.url}\n${r.snippet}`).join('\n\n') + `\n(provider: ${provider})` };
         } catch (e: any) {
           if (e?.code === 'SEARCH_NOT_CONFIGURED') {
             return { ok: false, text: 'Web search is NOT available on this server (no search provider is configured). Tell the user you cannot check the live web right now.' };
