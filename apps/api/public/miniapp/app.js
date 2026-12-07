@@ -3521,7 +3521,7 @@ function flowBlankForm() {
   return { mode: 'create', id: null, name: '', triggerType: 'manual', intervalMinutes: '60', scheduleKind: 'interval', time: '09:00', timezone: 'Asia/Dhaka', weekday: '1', dayOfMonth: '1', webhookSecret: '', hasWebhookSecret: false, steps: [] };
 }
 function flowBlankStep() {
-  return { type: 'ai', prompt: '', tool: 'calculator', aExpression: '', aQuery: '', aUrl: '', aPath: 'main.js', aContent: '', aStoreType: 'products', aSocialType: 'posts', aOrderId: '', text: '', inStep: '', onFalse: 'stop', minutes: '30', timeoutHours: '', to: '', subject: '', body: '', method: 'GET', url: '', headersText: '', bodyText: '', retries: '', timeoutSec: '', target: 'main' };
+  return { type: 'ai', prompt: '', tool: 'calculator', aExpression: '', aQuery: '', aUrl: '', aPath: 'main.js', aContent: '', aStoreType: 'products', aSocialType: 'posts', aOrderId: '', aNewsFresh: false, aDomains: '', aDedupe: false, text: '', inStep: '', onFalse: 'stop', minutes: '30', timeoutHours: '', to: '', subject: '', body: '', method: 'GET', url: '', headersText: '', bodyText: '', retries: '', timeoutSec: '', target: 'main' };
 }
 function flowWeekdayName(wd) {
   try { return new Intl.DateTimeFormat(LANG, { weekday: 'long' }).format(new Date(2024, 0, 7 + (Number(wd) || 0))); } catch { return String(wd); }
@@ -3575,7 +3575,15 @@ function flowToolArgs(d) {
   switch (d.tool) {
     case 'calculator': return { expression: d.aExpression.trim() };
     case 'current_time': return {};
-    case 'kb_search': case 'web_search': return { query: d.aQuery.trim() };
+    case 'kb_search': return { query: d.aQuery.trim() };
+    case 'web_search': {
+      const a = { query: d.aQuery.trim() };
+      if (d.aNewsFresh) a.newsFresh = true;
+      const doms = String(d.aDomains || '').split('\n').map((s) => s.trim()).filter(Boolean);
+      if (doms.length) a.domains = doms;
+      if (d.aDedupe) a.dedupe = true;
+      return a;
+    }
     case 'extract_url': return { url: d.aUrl.trim() };
     case 'code_check': return { path: d.aPath.trim() || 'main.js', content: d.aContent };
     case 'store_lookup': {
@@ -3640,6 +3648,7 @@ function flowStepToDraft(st) {
     d.aExpression = a.expression ?? ''; d.aQuery = a.query ?? ''; d.aUrl = a.url ?? ''; d.aPath = a.path ?? 'main.js'; d.aContent = a.content ?? '';
     if (st.tool === 'store_lookup') { d.aStoreType = a.type || 'products'; d.aOrderId = a.orderId ?? ''; }
     if (st.tool === 'social_lookup') d.aSocialType = a.type || 'posts';
+    if (st.tool === 'web_search') { d.aNewsFresh = a.newsFresh === true; d.aDomains = Array.isArray(a.domains) ? a.domains.join('\n') : ''; d.aDedupe = a.dedupe === true; }
     tune();
   }
   else if (st.type === 'condition') { d.text = st.text || ''; d.inStep = st.inStep ?? ''; d.onFalse = st.onFalse || 'stop'; }
@@ -4004,7 +4013,11 @@ function flowStepFieldsHtml(d) {
   if (d.type === 'tool') {
     let f = '';
     if (d.tool === 'calculator') f = txt('aExpression', t('flowFieldExpression'));
-    else if (d.tool === 'kb_search' || d.tool === 'web_search') f = txt('aQuery', t('flowFieldQuery'));
+    else if (d.tool === 'kb_search') f = txt('aQuery', t('flowFieldQuery'));
+    else if (d.tool === 'web_search') f = txt('aQuery', t('flowFieldQuery')) +
+      `<label style="display:flex;gap:8px;align-items:center;margin:10px 0 0"><input type="checkbox" data-scheck="aNewsFresh" ${d.aNewsFresh ? 'checked' : ''} style="width:auto"> <span>${t('flowNewsFresh')}</span></label>` +
+      area('aDomains', t('flowNewsDomains'), 3) +
+      `<label style="display:flex;gap:8px;align-items:center;margin:10px 0 0"><input type="checkbox" data-scheck="aDedupe" ${d.aDedupe ? 'checked' : ''} style="width:auto"> <span>${t('flowNewsDedupe')}</span></label>`;
     else if (d.tool === 'extract_url') f = txt('aUrl', t('flowFieldUrl'));
     else if (d.tool === 'code_check') f = txt('aPath', t('flowFieldPath')) + area('aContent', t('flowFieldContent'), 4);
     else if (d.tool === 'store_lookup') f = `<div class="field"><label>${t('flowFieldLookupType')}</label><select data-sbind="aStoreType" data-srerender="1" style="${FLOW_SEL}">
@@ -4310,6 +4323,9 @@ async function flowView(opts) {
   $app.querySelectorAll('[data-sbind]').forEach((el) => {
     el.addEventListener('input', () => { F.step[el.dataset.sbind] = el.value; });
     el.addEventListener('change', () => { F.step[el.dataset.sbind] = el.value; if (el.dataset.srerender) flowView({ keepScroll: true }); });
+  });
+  $app.querySelectorAll('[data-scheck]').forEach((el) => {
+    el.addEventListener('change', () => { F.step[el.dataset.scheck] = el.checked; });
   });
   const flowListOf = (listKey) => {
     if (listKey === 'main') return F.form.steps;
