@@ -815,6 +815,11 @@ export function migrate(db: Db): void {
   if (crscols.length > 0 && !crscols.some((c) => c.name === 'highlights_json')) {
     db.exec('ALTER TABLE courses ADD COLUMN highlights_json TEXT');
   }
+  // title_en: the course's English title, shown on certificates
+  // (certificates are English-only documents — owner decision 2026-12-07).
+  if (crscols.length > 0 && !crscols.some((c) => c.name === 'title_en')) {
+    db.exec('ALTER TABLE courses ADD COLUMN title_en TEXT');
+  }
   // Universal Workspace (Stage 2): user-given conversation title + pin.
   if (!ccols.some((c) => c.name === 'title')) {
     db.exec('ALTER TABLE agent_conversations ADD COLUMN title TEXT');
@@ -1264,6 +1269,7 @@ export function migrate(db: Db): void {
     price_taka INTEGER,
     cover_file TEXT, cover_mime TEXT,
     highlights_json TEXT,
+    title_en TEXT,
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published')),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );

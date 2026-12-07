@@ -134,4 +134,20 @@ describe('printable certificate page (/certificates/:code)', () => {
     expect(appJs).toContain("t('certLockedStart')");
     expect(appJs).toContain('border:1px dashed var(--border)');
   });
+
+  it('certificate page is English-only: the English course title wins, no Bengali script renders', async () => {
+    // Give the seeded course a Bengali stored title + an English title,
+    // like the real Academy course.
+    testDb.prepare('UPDATE courses SET title = ?, title_en = ? WHERE id = ?')
+      .run('Onno AI – AI অটোমেশন: বিগিনার টু প্রো', 'Onno AI – AI Automation: Beginner to Pro', courseId);
+    const page = await request(app).get(`/certificates/${code}`);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('Onno AI – AI Automation: Beginner to Pro');
+    expect(/[\u0980-\u09FF]/.test(page.text)).toBe(false);
+    // The verification JSON keeps the stored title as the record and adds
+    // the display title the certificate prints.
+    const json = await request(app).get(`/api/certificates/${code}`);
+    expect(json.body.certificate.course).toContain('অটোমেশন');
+    expect(json.body.certificate.courseTitle).toBe('Onno AI – AI Automation: Beginner to Pro');
+  });
 });

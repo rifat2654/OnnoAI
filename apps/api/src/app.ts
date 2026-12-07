@@ -4184,7 +4184,7 @@ export function createApp(db: Db) {
     <div class="certify">This is to certify that</div>
     <div class="student">${escHtml(cert.student)}</div>
     <div class="completed">has successfully completed the course</div>
-    <div class="course">${escHtml(cert.course)}</div>
+    <div class="course">${escHtml(cert.courseTitle ?? cert.course)}</div>
     <div class="meta"><span>📅 Issued: <b>${escHtml(dateText)}</b></span><span class="seal"><span class="seal-star">★</span><span class="seal-text">ONNO ACADEMY</span></span><span class="sig"><span class="sig-name">Onno Academy</span><span class="sig-line" style="display:block"></span><span class="sig-cap">Issued by Onno Academy</span></span></div>
     <div class="verifyrow"><div class="verify">🔖 Verification code: <b>${escHtml(code)}</b><br>Verify this certificate: ${escHtml(verifyUrl)}</div>${qrSvg ? `<div class="qr">${qrSvg}<div class="qr-cap">Scan to verify</div></div>` : ''}</div>
   </div></div></div></div>
@@ -4213,7 +4213,7 @@ export function createApp(db: Db) {
     const c = getCourse(db, Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Course not found.' });
     const b = (req.body ?? {}) as Record<string, unknown>;
-    const patch: { title?: string; description?: string; priceTaka?: number | null; highlights?: string[] | null } = {};
+    const patch: { title?: string; description?: string; priceTaka?: number | null; highlights?: string[] | null; titleEn?: string | null } = {};
     if (b.title !== undefined) {
       if (typeof b.title !== 'string' || !b.title.trim()) return res.status(400).json({ error: 'Title must be a non-empty string.' });
       patch.title = b.title;
@@ -4234,6 +4234,12 @@ export function createApp(db: Db) {
         return res.status(400).json({ error: 'highlights must be null or an array of at most 8 strings, each 1-60 characters.' });
       }
       patch.highlights = b.highlights as string[] | null;
+    }
+    if (b.titleEn !== undefined) {
+      if (b.titleEn !== null && (typeof b.titleEn !== 'string' || b.titleEn.trim().length > 160)) {
+        return res.status(400).json({ error: 'titleEn must be null or a string of at most 160 characters.' });
+      }
+      patch.titleEn = b.titleEn as string | null;
     }
     const course = updateCourse(db, c.id, patch);
     writeAudit(db, 'owner', 'course.update', { detail: { courseId: c.id, patch } });

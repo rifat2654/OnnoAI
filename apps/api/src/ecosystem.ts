@@ -39,7 +39,7 @@ export function getReviewSummary(db: Db, targetType: ReviewTarget, targetId: num
 
 /* ---------------- Academy ---------------- */
 
-export interface Course { id: number; title: string; description: string; price_taka: number | null; cover_file: string | null; cover_mime: string | null; highlights_json: string | null; status: string; created_at: string }
+export interface Course { id: number; title: string; description: string; price_taka: number | null; cover_file: string | null; cover_mime: string | null; highlights_json: string | null; title_en: string | null; status: string; created_at: string }
 export interface Lesson { id: number; course_id: number; title: string; content: string; sort: number }
 
 export function createCourse(db: Db, input: { title: string; description: string; priceTaka: number | null }): Course {
@@ -61,7 +61,7 @@ export function getCourse(db: Db, id: number): Course | null {
 }
 /** Partial course edit (owner): only the fields present are changed.
  * highlights: an array stores JSON; null clears; undefined leaves as-is. */
-export function updateCourse(db: Db, id: number, input: { title?: string; description?: string; priceTaka?: number | null; highlights?: string[] | null }): Course | null {
+export function updateCourse(db: Db, id: number, input: { title?: string; description?: string; priceTaka?: number | null; highlights?: string[] | null; titleEn?: string | null }): Course | null {
   const cur = getCourse(db, id);
   if (!cur) return null;
   const title = input.title !== undefined ? input.title.trim().slice(0, 160) : cur.title;
@@ -70,7 +70,8 @@ export function updateCourse(db: Db, id: number, input: { title?: string; descri
   const highlightsJson = input.highlights !== undefined
     ? (input.highlights === null ? null : JSON.stringify(input.highlights.map((h) => h.trim())))
     : cur.highlights_json;
-  db.prepare('UPDATE courses SET title = ?, description = ?, price_taka = ?, highlights_json = ? WHERE id = ?').run(title, description, price, highlightsJson, id);
+  const titleEn = input.titleEn !== undefined ? (input.titleEn === null ? null : input.titleEn.trim().slice(0, 160) || null) : cur.title_en;
+  db.prepare('UPDATE courses SET title = ?, description = ?, price_taka = ?, highlights_json = ?, title_en = ? WHERE id = ?').run(title, description, price, highlightsJson, titleEn, id);
   return getCourse(db, id);
 }
 /** Set/replace a course's cover image (mirrors setProductFiles). */
@@ -121,6 +122,20 @@ export function issueCertificate(db: Db, userId: number, courseId: number): { co
   db.prepare('INSERT INTO certificates (user_id, course_id, code) VALUES (?, ?, ?)').run(userId, courseId, code);
   return { code };
 }
+/** The course title as printed on a certificate. Certificates are
+ *  English-only documents (owner decision 2026-12-07: no Bengali text on
+ *  the certificate — it weakens it). Preference: the course's English
+ *  title (title_en, owner-set); then the stored title if it has no
+ *  Bengali script; last resort, the stored title with Bengali script
+ *  removed and separators tidied. */
+export function certificateCourseTitle(title: string, titleEn: string | null | undefined): string {
+  const en = (titleEn ?? '').trim();
+  if (en) return en;
+  const bengali = /[\u0980-\u09FF]/;
+  if (!bengali.test(title)) return title;
+  const stripped = title.replace(/[\u0980-\u09FF]/g, '').replace(/\s{2,}/g, ' ').replace(/[\s:–—-]+$/g, '').replace(/^[\s:–—-]+/g, '').trim();
+  return stripped || 'Onno Academy Course';
+}
 export function verifyCertificate(db: Db, code: string) {
   // The student name is the account's CURRENT full profile name
   // (first + last, as edited in My Account) — so a corrected/completed
@@ -128,10 +143,11 @@ export function verifyCertificate(db: Db, code: string) {
   // frozen at issue time. Falls back to the username if no name is set.
   const row = db.prepare(`SELECT c.code, c.created_at,
       TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')) AS student,
-      u.username AS username, co.title AS course
+      u.username AS username, co.title AS course, co.title_en AS course_en
     FROM certificates c JOIN users u ON u.id = c.user_id JOIN courses co ON co.id = c.course_id
     WHERE c.code = ?`).get(code.toUpperCase()) as Record<string, unknown> | undefined;
   if (row && (!row.student || String(row.student).trim() === '')) row.student = row.username ?? 'Onno Academy Student';
+  if (row) row.courseTitle = certificateCourseTitle(String(row.course ?? ''), (row.course_en as string | null) ?? null);
   return row;
 }
 /** The viewer's own earned certificate for a course, if any (drives the
