@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isOwner } from './config.js';
+import { createHash } from 'node:crypto';
 
 export type Db = DatabaseSync;
 
@@ -1165,6 +1166,8 @@ export function migrate(db: Db): void {
     steps_json TEXT NOT NULL DEFAULT '[]',
     enabled INTEGER NOT NULL DEFAULT 1,
     next_run_at TEXT,
+    token_hash TEXT,
+    quota_exempt INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -1178,9 +1181,30 @@ export function migrate(db: Db): void {
     context_json TEXT NOT NULL DEFAULT '{}',
     error TEXT,
     started_at TEXT NOT NULL DEFAULT (datetime('now')),
-    finished_at TEXT
+    finished_at TEXT,
+    wake_at TEXT,
+    idempotency_key TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_wf_runs_user ON workflow_runs(user_id, id);
+  CREATE INDEX IF NOT EXISTS idx_workflows_token_hash ON workflows(token_hash);
+  CREATE INDEX IF NOT EXISTS idx_workflows_next_run ON workflows(next_run_at);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_wf_runs_idem ON workflow_runs(workflow_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS workflow_run_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES workflow_runs(id),
+    workflow_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    step_index INTEGER NOT NULL,
+    step_path TEXT NOT NULL DEFAULT '',
+    step_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    output TEXT,
+    error TEXT,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_wf_run_steps_run ON workflow_run_steps(run_id, id);
   CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -1396,6 +1420,40 @@ export function migrate(db: Db): void {
   }
   if (!p4cols.some((c) => c.name === 'memory_enabled')) {
     db.exec('ALTER TABLE user_settings ADD COLUMN memory_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  // Onno Flow Step A (engine core): webhook token-hash lookup, quota
+  // grandfathering, run wake times (delay/approval deadlines), run
+  // idempotency. Guarded like the blocks above; the backfills run ONLY
+  // when a column is first added, i.e. once, on a pre-Step-A database.
+  const wfcols = db.prepare('PRAGMA table_info(workflows)').all() as unknown as Array<{ name: string }>;
+  if (wfcols.length > 0 && !wfcols.some((c) => c.name === 'token_hash')) {
+    db.exec('ALTER TABLE workflows ADD COLUMN token_hash TEXT');
+    // Backfill: hash every existing webhook token so the indexed lookup
+    // works for workflows created before token_hash existed. The
+    // plaintext token stays in trigger_config (the owner needs their
+    // hook URL); the hash is a lookup index, not a storage change.
+    const rows = db.prepare("SELECT id, trigger_config FROM workflows WHERE trigger_type = 'webhook'").all() as unknown as Array<{ id: number; trigger_config: string }>;
+    const upd = db.prepare('UPDATE workflows SET token_hash = ? WHERE id = ?');
+    for (const r of rows) {
+      try {
+        const token = (JSON.parse(r.trigger_config) as { token?: unknown }).token;
+        if (typeof token === 'string' && token) upd.run(createHash('sha256').update(token).digest('hex'), r.id);
+      } catch { /* unparseable config: the legacy scan in flow.ts still finds it */ }
+    }
+  }
+  if (wfcols.length > 0 && !wfcols.some((c) => c.name === 'quota_exempt')) {
+    db.exec('ALTER TABLE workflows ADD COLUMN quota_exempt INTEGER NOT NULL DEFAULT 0');
+    // Grandfather rule: every workflow that already exists when the
+    // automations quota first ships is exempt from run-time quota
+    // blocking (creation/enabling caps still apply to new work).
+    db.exec('UPDATE workflows SET quota_exempt = 1');
+  }
+  const wrcols = db.prepare('PRAGMA table_info(workflow_runs)').all() as unknown as Array<{ name: string }>;
+  if (wrcols.length > 0 && !wrcols.some((c) => c.name === 'wake_at')) {
+    db.exec('ALTER TABLE workflow_runs ADD COLUMN wake_at TEXT');
+  }
+  if (wrcols.length > 0 && !wrcols.some((c) => c.name === 'idempotency_key')) {
+    db.exec('ALTER TABLE workflow_runs ADD COLUMN idempotency_key TEXT');
   }
   seedSystemAgent(db);
 }
