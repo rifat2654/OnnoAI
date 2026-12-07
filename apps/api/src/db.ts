@@ -442,6 +442,7 @@ export function migrate(db: Db): void {
     invoice_number TEXT,
     purpose TEXT NOT NULL DEFAULT 'topup',
     plan_id TEXT, plan_period TEXT,
+    course_id INTEGER,
     status TEXT NOT NULL DEFAULT 'PENDING_VERIFICATION' CHECK (status IN
       ('PENDING_VERIFICATION', 'AUTO_VERIFIED', 'MANUALLY_APPROVED', 'REJECTED', 'EXPIRED', 'UNDER_REVIEW', 'REFUNDED')),
     sms_event_id INTEGER,
@@ -791,6 +792,12 @@ export function migrate(db: Db): void {
   const ccols = db.prepare('PRAGMA table_info(agent_conversations)').all() as unknown as Array<{ name: string }>;
   if (!ccols.some((c) => c.name === 'model')) {
     db.exec('ALTER TABLE agent_conversations ADD COLUMN model TEXT');
+  }
+  // mfs_claims.course_id: set on purpose='course' claims (Academy manual
+  // MFS payment); NULL for topup/subscription claims.
+  const mfcols = db.prepare('PRAGMA table_info(mfs_claims)').all() as unknown as Array<{ name: string }>;
+  if (!mfcols.some((c) => c.name === 'course_id')) {
+    db.exec('ALTER TABLE mfs_claims ADD COLUMN course_id INTEGER');
   }
   // Universal Workspace (Stage 2): user-given conversation title + pin.
   if (!ccols.some((c) => c.name === 'title')) {

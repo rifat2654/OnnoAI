@@ -4865,8 +4865,9 @@ export function createApp(db: Db) {
     const r = submitClaim(db, u.id, {
       method: String(b.method ?? ''), senderNumber: String(b.senderNumber ?? ''), providerTrxId: String(b.providerTrxId ?? ''),
       amountPaisa: b.amountPaisa != null ? Number(b.amountPaisa) : undefined,
-      purpose: b.purpose === 'subscription' ? 'subscription' : 'topup',
+      purpose: b.purpose === 'subscription' ? 'subscription' : b.purpose === 'course' ? 'course' : 'topup',
       planId: b.planId ? String(b.planId) : undefined, period: b.period === 'yearly' ? 'yearly' : 'monthly',
+      courseId: b.courseId != null ? Number(b.courseId) : undefined,
       screenshotFileId: b.screenshotFileId != null ? Number(b.screenshotFileId) : null,
     });
     if (!r.ok) return res.status(r.code === 'DUPLICATE_TRX' ? 409 : 400).json({ error: r.error, code: r.code });

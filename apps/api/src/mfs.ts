@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
 import { walletApply, createInvoice, getHostingPlan, setSubscription } from './billing.js';
+import { enroll, getCourse } from './ecosystem.js';
 import { newTranId } from './payments.js';
 
 
@@ -97,7 +98,7 @@ export function claimStatusLog(db: Db, claimId: number): any[] {
 }
 
 /* ---------------- claims ---------------- */
-export interface ClaimInput { method: string; senderNumber: string; providerTrxId: string; amountPaisa?: number; purpose: 'topup' | 'subscription'; planId?: string; period?: 'monthly' | 'yearly'; screenshotFileId?: number | null }
+export interface ClaimInput { method: string; senderNumber: string; providerTrxId: string; amountPaisa?: number; purpose: 'topup' | 'subscription' | 'course'; planId?: string; period?: 'monthly' | 'yearly'; courseId?: number; screenshotFileId?: number | null }
 export function normalizeBdPhone(raw: string): string | null { return phoneOf(String(raw ?? '')); }
 
 export function submitClaim(db: Db, userId: number, input: ClaimInput): { ok: boolean; error?: string; code?: string; claim?: any } {
@@ -111,6 +112,9 @@ export function submitClaim(db: Db, userId: number, input: ClaimInput): { ok: bo
   let amount = Math.floor(Number(input.amountPaisa ?? 0));
   let planId: string | null = null;
   let period: 'monthly' | 'yearly' | null = null;
+  let courseId: number | null = null;
+  let courseTitle: string | null = null;
+  let forceReview = false;
   if (input.purpose === 'subscription') {
     const plan = input.planId ? getHostingPlan(db, input.planId) : undefined;
     if (!plan || plan.id === 'free') return { ok: false, error: 'Choose a paid plan.' };
@@ -119,22 +123,47 @@ export function submitClaim(db: Db, userId: number, input: ClaimInput): { ok: bo
     if (price == null) return { ok: false, error: 'The price for this plan has not been set by the Owner yet.' };
     amount = price; // server-side price — never trust the client's amount
     planId = plan.id;
+  } else if (input.purpose === 'course') {
+    const course = input.courseId ? getCourse(db, input.courseId) : null;
+    if (!course || course.status !== 'published' || !course.price_taka || course.price_taka <= 0) {
+      return { ok: false, error: 'This course is not available for payment.' };
+    }
+    const expected = course.price_taka * 100;
+    courseId = course.id;
+    courseTitle = course.title;
+    if (input.amountPaisa != null && amount !== expected) {
+      // Owner's rule: a self-declared amount that differs from the course
+      // price is never eligible for auto-verify — the claim is anchored to
+      // the server-side price and created straight in UNDER_REVIEW.
+      forceReview = true;
+    }
+    amount = expected; // server-side price — never trust the client's amount
   } else {
     if (!Number.isFinite(amount) || amount < 1000 || amount > 10_000_000) return { ok: false, error: 'Top-up amount must be between 10 and 100,000 Taka.' };
   }
   const dup = db.prepare('SELECT id FROM mfs_claims WHERE method = ? AND provider_trx_id = ?').get(input.method, trx);
   if (dup) return { ok: false, error: 'This transaction ID has already been submitted.', code: 'DUPLICATE_TRX' };
-  const invoice = createInvoice(db, userId, [{ label: input.purpose === 'subscription' ? `${planId} plan (${period})` : 'Wallet top-up via ' + input.method, amountPaisa: amount }]);
+  const label = input.purpose === 'subscription' ? `${planId} plan (${period})`
+    : input.purpose === 'course' ? `Course — ${courseTitle}`
+    : 'Wallet top-up via ' + input.method;
+  const invoice = createInvoice(db, userId, [{ label, amountPaisa: amount }]);
   const tranId = newTranId();
   const tx = db.prepare(`INSERT INTO payment_transactions (user_id, gateway, tran_id, amount_paisa, purpose) VALUES (?, ?, ?, ?, ?)`)
     .run(userId, input.method, tranId, amount, input.purpose);
   const txId = Number(tx.lastInsertRowid);
   const expires = new Date(Date.now() + CLAIM_TTL_MS).toISOString();
-  const c = db.prepare(`INSERT INTO mfs_claims (transaction_id, user_id, method, sender_number, provider_trx_id, amount_paisa, invoice_number, purpose, plan_id, plan_period, screenshot_file_id, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(txId, userId, input.method, sender, trx, amount, invoice.number, input.purpose, planId, period, input.screenshotFileId ?? null, expires);
+  const c = db.prepare(`INSERT INTO mfs_claims (transaction_id, user_id, method, sender_number, provider_trx_id, amount_paisa, invoice_number, purpose, plan_id, plan_period, course_id, screenshot_file_id, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(txId, userId, input.method, sender, trx, amount, invoice.number, input.purpose, planId, period, courseId, input.screenshotFileId ?? null, expires);
   const claimId = Number(c.lastInsertRowid);
   logStatus(db, claimId, txId, null, 'PENDING_VERIFICATION', 'user');
+  if (forceReview) {
+    // Before the SMS match below: an UNDER_REVIEW claim can never be
+    // auto-verified (matchClaimWithEvent only accepts PENDING_VERIFICATION).
+    db.prepare(`UPDATE mfs_claims SET status = 'UNDER_REVIEW', updated_at = datetime('now') WHERE id = ?`).run(claimId);
+    logStatus(db, claimId, txId, 'PENDING_VERIFICATION', 'UNDER_REVIEW', 'system',
+      `Submitted amount ${Math.floor(Number(input.amountPaisa))} != course price ${amount}`);
+  }
   // Out-of-order handling: the SMS may already be here.
   const ev = db.prepare('SELECT * FROM mfs_sms_events WHERE method = ? AND provider_trx_id = ? AND matched_claim_id IS NULL').get(input.method, trx) as any;
   if (ev) matchClaimWithEvent(db, claimId, ev, 'system');
@@ -155,6 +184,9 @@ export function applyVerified(db: Db, claimId: number, toStatus: 'AUTO_VERIFIED'
   const tx = db.prepare('SELECT tran_id FROM payment_transactions WHERE id = ?').get(claim.transaction_id) as any;
   if (claim.purpose === 'subscription' && claim.plan_id) {
     setSubscription(db, claim.user_id, claim.plan_id, claim.plan_period === 'yearly' ? 'yearly' : 'monthly', claim.plan_period === 'yearly' ? 365 : 30);
+  } else if (claim.purpose === 'course' && claim.course_id) {
+    // Course claims unlock the course — they never credit the wallet.
+    enroll(db, claim.user_id, claim.course_id);
   } else {
     walletApply(db, claim.user_id, 'topup', claim.amount_paisa, { reference: tx.tran_id, note: `MFS ${claim.method} ${claim.provider_trx_id}`, idempotencyKey: `mfs:${tx.tran_id}` });
   }
@@ -191,7 +223,10 @@ export function refundClaim(db: Db, claimId: number, actor: string): { ok: boole
   if (!claim || !['AUTO_VERIFIED', 'MANUALLY_APPROVED'].includes(claim.status)) return { ok: false, error: 'Only a verified payment can be refunded.' };
   const tx = db.prepare('SELECT tran_id FROM payment_transactions WHERE id = ?').get(claim.transaction_id) as any;
   try {
-    if (claim.purpose !== 'subscription') {
+    if (claim.purpose === 'course' && claim.course_id) {
+      // Course claims never credited the wallet — refund removes the enrollment.
+      db.prepare('DELETE FROM enrollments WHERE user_id = ? AND course_id = ?').run(claim.user_id, claim.course_id);
+    } else if (claim.purpose !== 'subscription') {
       walletApply(db, claim.user_id, 'refund', -claim.amount_paisa, { reference: tx.tran_id, note: 'MFS refund ' + claim.provider_trx_id, idempotencyKey: `mfs-refund:${tx.tran_id}` });
     }
     db.prepare(`UPDATE mfs_claims SET status = 'REFUNDED', updated_at = datetime('now') WHERE id = ?`).run(claimId);

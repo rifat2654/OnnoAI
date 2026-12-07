@@ -52,8 +52,8 @@ describe('Mini App chat composer (post-cleanup)', () => {
     expect(appJs).toContain('webSignup: true');
   });
   it('asset versions are bumped so Telegram fetches the new files', () => {
-    expect(indexHtml).toContain('app.js?v=77');
-    expect(indexHtml).toContain('i18n.js?v=63');
+    expect(indexHtml).toContain('app.js?v=78');
+    expect(indexHtml).toContain('i18n.js?v=64');
     expect(indexHtml).toContain('styles.css?v=15');
   });
 });

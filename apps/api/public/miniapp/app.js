@@ -3656,6 +3656,7 @@ async function courseView(id) {
     <p class="muted" style="margin:0 2px 12px">${c.price_taka ? '৳' + c.price_taka : t('free')} · ${r.data.progress ? r.data.progress.done + '/' + r.data.progress.total + ' · ' + r.data.progress.percent + '%' : ''}</p>
     ${r.data.enrolled ? '' : `<button class="btn" id="enrollBtn" style="width:100%">${t('enrollBtn')}</button><p class="form-msg" id="courseMsg"></p>`}
     ${unlockHtml}
+    <div id="mfsCourseBox"></div>
     ${lessons.map((l) => `<div class="card" style="margin-bottom:8px"><h4 style="margin:0 0 4px">${l.done ? '✅' : '📖'} ${esc(l.title)}</h4>
       ${l.content != null ? `<div style="white-space:pre-wrap">${esc(l.content)}</div>${l.done ? '' : `<button class="btn" data-lesson-done="${l.id}" style="width:100%;margin-top:8px">${t('markDoneBtn')}</button>`}` : `<p class="muted" style="margin:0">${t('lessonLocked')}</p>`}</div>`).join('')}
     <div id="certBox"></div>
@@ -3675,8 +3676,54 @@ async function courseView(id) {
       setTimeout(() => courseView(id), 2500);
     } else courseView(id);
   });
+  if (c.price_taka && c.price_taka > 0 && !r.data.enrolled) loadMfsCourse(id, c.price_taka);
   loadReviews('course', id);
   window.scrollTo({ top: 0 });
+}
+
+/* Manual MFS payment card for a priced course (bKash/Nagad/...). Honest by
+ * construction: numbers come only from the owner's configured methods —
+ * when none are configured the card says so and invents nothing. A claim
+ * unlocks the course only after verification (SMS match or owner review). */
+async function loadMfsCourse(courseId, priceTaka) {
+  const box = document.getElementById('mfsCourseBox');
+  if (!box) return;
+  const [m, cl] = await Promise.all([apiGet('/api/payments/mfs/methods'), apiGet('/api/payments/mfs/claims')]);
+  if (!document.getElementById('mfsCourseBox')) return;
+  const claims = cl.ok ? (cl.data.claims || []).filter((x) => x.purpose === 'course' && Number(x.course_id) === courseId) : [];
+  const mine = claims.find((x) => ['PENDING_VERIFICATION', 'UNDER_REVIEW', 'AUTO_VERIFIED', 'MANUALLY_APPROVED'].includes(x.status)) || claims[0];
+  const statusText = (s) => s === 'UNDER_REVIEW' ? t('mfsCourseReview')
+    : (s === 'AUTO_VERIFIED' || s === 'MANUALLY_APPROVED') ? t('mfsCourseApproved')
+    : s === 'REJECTED' ? t('mfsCourseRejected') : t('mfsCoursePending');
+  if (mine && ['PENDING_VERIFICATION', 'UNDER_REVIEW', 'AUTO_VERIFIED', 'MANUALLY_APPROVED'].includes(mine.status)) {
+    box.innerHTML = `<div class="card" style="margin-bottom:10px"><h4 style="margin:0 0 4px">${t('mfsCourseTitle')}</h4><p style="margin:0">${statusText(mine.status)}</p></div>`;
+    return;
+  }
+  const methods = m.ok ? (m.data.methods || []) : [];
+  if (!methods.length) {
+    box.innerHTML = `<div class="card" style="margin-bottom:10px"><h4 style="margin:0 0 4px">${t('mfsCourseTitle')}</h4><p class="muted" style="margin:0">${t('mfsCourseNoMethods')}</p></div>`;
+    return;
+  }
+  box.innerHTML = `<div class="card" style="margin-bottom:10px"><h4 style="margin:0 0 6px">${t('mfsCourseTitle')}</h4>
+    ${mine && mine.status === 'REJECTED' ? `<p class="form-msg err" style="margin:0 0 8px">${t('mfsCourseRejected')}</p>` : ''}
+    <p style="margin:0 0 8px"><b>${t('mfsCourseAmount', { n: priceTaka })}</b></p>
+    <div class="field"><label>${t('mfsCourseMethod')}</label>
+      ${methods.map((x, i) => `<label style="display:block;margin:4px 0"><input type="radio" name="mfsMethod" value="${esc(x.method)}" ${i === 0 ? 'checked' : ''}> <b>${esc(x.displayName)}</b> — ${t('mfsCourseSendTo', { number: x.number })}${x.instructions ? `<br><span class="muted">${esc(x.instructions)}</span>` : ''}</label>`).join('')}
+    </div>
+    <div class="field"><label>${t('mfsCourseSenderPh')}</label><input id="mfsSender" type="tel" maxlength="13" placeholder="01XXXXXXXXX"></div>
+    <div class="field"><label>${t('mfsCourseTrxPh')}</label><input id="mfsTrx" type="text" maxlength="20"></div>
+    <button class="btn" id="mfsSubmit" style="width:100%">${t('mfsCourseSubmit')}</button>
+    <p class="form-msg" id="mfsMsg"></p></div>`;
+  const sb = document.getElementById('mfsSubmit');
+  if (sb) sb.onclick = async () => {
+    const method = (box.querySelector('input[name="mfsMethod"]:checked') || {}).value || methods[0].method;
+    const senderNumber = document.getElementById('mfsSender').value.trim();
+    const providerTrxId = document.getElementById('mfsTrx').value.trim();
+    const res = await apiSend('/api/payments/mfs/claim', 'POST', { method, senderNumber, providerTrxId, amountPaisa: priceTaka * 100, purpose: 'course', courseId });
+    const msg = document.getElementById('mfsMsg');
+    if (!res.ok) { if (msg) { msg.textContent = et(res.data.error) || res.data.error || t('loadError'); msg.className = 'form-msg err'; } return; }
+    loadMfsCourse(courseId, priceTaka);
+  };
 }
 
 async function studioView() {
