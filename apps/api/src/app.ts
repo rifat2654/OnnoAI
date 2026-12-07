@@ -52,7 +52,7 @@ import { createProject, listProjects, getProject, deleteProject, listCodeFiles, 
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
 import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
 import { validateSteps, createWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, executeWorkflowRun, getRun, listRuns, decideRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig } from './flow.js';
-import { upsertReview, getReviewSummary, createCourse, updateCourse, addLesson, updateLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget } from './ecosystem.js';
+import { upsertReview, getReviewSummary, createCourse, updateCourse, setCourseCover, addLesson, updateLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget, type Course } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
 import { wooTestConnection, wooListProducts, wooGetProduct, wooListOrders, wooGetOrder, wooUpdateOrderStatus, WOO_ORDER_STATUSES, wooListCoupons, wooCreateCoupon, validateWooCoupon, WooError, type WooCred } from './woocommerce.js';
@@ -130,6 +130,26 @@ function publicProduct(p: Product) {
     hasCover: !!p.cover_file, coverUrl: p.cover_file ? `/api/products/${p.id}/cover` : null,
     hasFile: !!p.digital_file, fileName: p.digital_file_name, fileSize: p.digital_file_size,
     createdAt: p.created_at, updatedAt: p.updated_at,
+  };
+}
+
+/** Public course shape: the raw row plus cover + parsed highlights
+ * (mirrors publicProduct's hasCover/coverUrl for products), and whether
+ * this course is the referral-unlock tracked course (trackedId comes
+ * from trackedCourseId(db) — null when no track is configured). */
+function publicCourse(c: Course, trackedId: number | null = null) {
+  let highlights: string[] = [];
+  if (c.highlights_json) {
+    try {
+      const parsed = JSON.parse(c.highlights_json);
+      if (Array.isArray(parsed)) highlights = parsed.filter((h): h is string => typeof h === 'string');
+    } catch { highlights = []; }
+  }
+  return {
+    ...c,
+    hasCover: !!c.cover_file, coverUrl: c.cover_file ? `/api/courses/${c.id}/cover` : null,
+    highlights,
+    referralTracked: trackedId != null && c.id === trackedId,
   };
 }
 
@@ -4015,8 +4035,9 @@ export function createApp(db: Db) {
   /* Academy */
   app.get('/api/courses', (req, res) => {
     const u = anyUser(req);
+    const tid = trackedCourseId(db);
     const courses = listCourses(db, true).map((c) => ({
-      ...c, lessons: listLessons(db, c.id).length,
+      ...publicCourse(c, tid), lessons: listLessons(db, c.id).length,
       progress: u ? courseProgress(db, u.id, c.id) : null,
       enrolled: u ? isEnrolled(db, u.id, c.id) : false,
       rating: getReviewSummary(db, 'course', c.id),
@@ -4032,7 +4053,8 @@ export function createApp(db: Db) {
     // settled lazily — a historical qualifier unlocks (and auto-enrolls)
     // on view, and the response carries their challenge progress.
     let referralUnlock: ReturnType<typeof courseUnlockProgress> = null;
-    if (u && trackedCourseId(db) === c.id) {
+    const tid = trackedCourseId(db);
+    if (u && tid === c.id) {
       evaluateCourseUnlock(db, u.id);
       enrolledHere = isEnrolled(db, u.id, c.id);
       referralUnlock = courseUnlockProgress(db, u.id);
@@ -4042,7 +4064,7 @@ export function createApp(db: Db) {
       content: enrolledHere ? l.content : null, // lesson content unlocks with enrollment
       done: u ? !!db.prepare('SELECT 1 AS x FROM lesson_progress WHERE user_id = ? AND lesson_id = ?').get(u.id, l.id) : false,
     }));
-    return res.json({ course: c, lessons, enrolled: enrolledHere, progress: u ? courseProgress(db, u.id, c.id) : null, ...(referralUnlock ? { referralUnlock } : {}) });
+    return res.json({ course: publicCourse(c, tid), lessons, enrolled: enrolledHere, progress: u ? courseProgress(db, u.id, c.id) : null, ...(referralUnlock ? { referralUnlock } : {}) });
   });
   app.post('/api/courses/:id/enroll', (req, res) => {
     const u = anyUser(req);
@@ -4077,20 +4099,30 @@ export function createApp(db: Db) {
     if (!cert) return res.status(404).json({ error: 'Certificate not found.' });
     return res.json({ certificate: cert });
   });
-  app.get('/api/owner/courses', ownerOnly, (req, res) => res.json({ courses: listCourses(db, false) }));
+  app.get('/api/courses/:id/cover', (req, res) => {
+    const c = getCourse(db, Number(req.params.id));
+    if (!c || !c.cover_file) return res.status(404).json({ error: 'No cover' });
+    const secretOk = !!config.adminSecret && req.header('x-admin-secret') === config.adminSecret;
+    if (c.status !== 'published' && !secretOk) return res.status(404).json({ error: 'No cover' });
+    const path = join(config.uploadsDir, 'covers', c.cover_file);
+    if (!existsSync(path)) return res.status(404).json({ error: 'No cover' });
+    if (c.cover_mime) res.type(c.cover_mime);
+    return res.sendFile(path);
+  });
+  app.get('/api/owner/courses', ownerOnly, (req, res) => { const tid = trackedCourseId(db); return res.json({ courses: listCourses(db, false).map((c) => publicCourse(c, tid)) }); });
   app.post('/api/owner/courses', ownerOnly, (req, res) => {
     const title = String(req.body?.title ?? '').trim();
     if (!title) return res.status(400).json({ error: 'A course needs a title.' });
     const price = req.body?.priceTaka == null || req.body?.priceTaka === '' ? null : Number(req.body.priceTaka);
     const course = createCourse(db, { title, description: String(req.body?.description ?? ''), priceTaka: Number.isFinite(price as number) ? (price as number) : null });
     writeAudit(db, 'owner', 'course.create', { detail: { courseId: course.id } });
-    return res.status(201).json({ course });
+    return res.status(201).json({ course: publicCourse(course, trackedCourseId(db)) });
   });
   app.put('/api/owner/courses/:id', ownerOnly, (req, res) => {
     const c = getCourse(db, Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Course not found.' });
     const b = (req.body ?? {}) as Record<string, unknown>;
-    const patch: { title?: string; description?: string; priceTaka?: number | null } = {};
+    const patch: { title?: string; description?: string; priceTaka?: number | null; highlights?: string[] | null } = {};
     if (b.title !== undefined) {
       if (typeof b.title !== 'string' || !b.title.trim()) return res.status(400).json({ error: 'Title must be a non-empty string.' });
       patch.title = b.title;
@@ -4105,9 +4137,16 @@ export function createApp(db: Db) {
       }
       patch.priceTaka = b.priceTaka as number | null;
     }
+    if (b.highlights !== undefined) {
+      if (b.highlights !== null && !(Array.isArray(b.highlights) && b.highlights.length <= 8
+        && b.highlights.every((h) => typeof h === 'string' && h.trim().length >= 1 && h.trim().length <= 60))) {
+        return res.status(400).json({ error: 'highlights must be null or an array of at most 8 strings, each 1-60 characters.' });
+      }
+      patch.highlights = b.highlights as string[] | null;
+    }
     const course = updateCourse(db, c.id, patch);
     writeAudit(db, 'owner', 'course.update', { detail: { courseId: c.id, patch } });
-    return res.json({ course });
+    return res.json({ course: publicCourse(course!, trackedCourseId(db)) });
   });
   app.post('/api/owner/courses/:id/lessons', ownerOnly, (req, res) => {
     const c = getCourse(db, Number(req.params.id));
@@ -4147,7 +4186,17 @@ export function createApp(db: Db) {
     const status = req.body?.status === 'published' ? 'published' : 'draft';
     db.prepare('UPDATE courses SET status = ? WHERE id = ?').run(status, c.id);
     writeAudit(db, 'owner', 'course.publish', { detail: { courseId: c.id, status } });
-    return res.json({ course: getCourse(db, c.id) });
+    return res.json({ course: publicCourse(getCourse(db, c.id)!, trackedCourseId(db)) });
+  });
+  app.post('/api/owner/courses/:id/cover', ownerOnly, upload.single('cover'), (req, res) => {
+    const id = Number(req.params.id);
+    const c = getCourse(db, id);
+    if (!c) return res.status(404).json({ error: 'Course not found' });
+    if (!req.file) return res.status(400).json({ error: 'No image received' });
+    if (c.cover_file) { const old = join(config.uploadsDir, 'covers', c.cover_file); if (existsSync(old)) unlinkSync(old); }
+    const updated = setCourseCover(db, id, { cover_file: req.file.filename, cover_mime: req.file.mimetype });
+    writeAudit(db, 'owner', 'course.cover', { detail: { courseId: id } });
+    return res.json({ course: publicCourse(updated!, trackedCourseId(db)) });
   });
 
   /* Plans + entitlements (architecture; purchases disabled) */

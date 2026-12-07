@@ -39,7 +39,7 @@ export function getReviewSummary(db: Db, targetType: ReviewTarget, targetId: num
 
 /* ---------------- Academy ---------------- */
 
-export interface Course { id: number; title: string; description: string; price_taka: number | null; status: string; created_at: string }
+export interface Course { id: number; title: string; description: string; price_taka: number | null; cover_file: string | null; cover_mime: string | null; highlights_json: string | null; status: string; created_at: string }
 export interface Lesson { id: number; course_id: number; title: string; content: string; sort: number }
 
 export function createCourse(db: Db, input: { title: string; description: string; priceTaka: number | null }): Course {
@@ -59,14 +59,25 @@ export function listCourses(db: Db, publishedOnly: boolean): Course[] {
 export function getCourse(db: Db, id: number): Course | null {
   return (db.prepare('SELECT * FROM courses WHERE id = ?').get(id) as unknown as Course) ?? null;
 }
-/** Partial course edit (owner): only the fields present are changed. */
-export function updateCourse(db: Db, id: number, input: { title?: string; description?: string; priceTaka?: number | null }): Course | null {
+/** Partial course edit (owner): only the fields present are changed.
+ * highlights: an array stores JSON; null clears; undefined leaves as-is. */
+export function updateCourse(db: Db, id: number, input: { title?: string; description?: string; priceTaka?: number | null; highlights?: string[] | null }): Course | null {
   const cur = getCourse(db, id);
   if (!cur) return null;
   const title = input.title !== undefined ? input.title.trim().slice(0, 160) : cur.title;
   const description = input.description !== undefined ? input.description.slice(0, 2000) : cur.description;
   const price = input.priceTaka !== undefined ? input.priceTaka : cur.price_taka;
-  db.prepare('UPDATE courses SET title = ?, description = ?, price_taka = ? WHERE id = ?').run(title, description, price, id);
+  const highlightsJson = input.highlights !== undefined
+    ? (input.highlights === null ? null : JSON.stringify(input.highlights.map((h) => h.trim())))
+    : cur.highlights_json;
+  db.prepare('UPDATE courses SET title = ?, description = ?, price_taka = ?, highlights_json = ? WHERE id = ?').run(title, description, price, highlightsJson, id);
+  return getCourse(db, id);
+}
+/** Set/replace a course's cover image (mirrors setProductFiles). */
+export function setCourseCover(db: Db, id: number, fields: { cover_file: string | null; cover_mime: string | null }): Course | null {
+  const cur = getCourse(db, id);
+  if (!cur) return null;
+  db.prepare('UPDATE courses SET cover_file = ?, cover_mime = ? WHERE id = ?').run(fields.cover_file, fields.cover_mime, id);
   return getCourse(db, id);
 }
 export function listLessons(db: Db, courseId: number): Lesson[] {

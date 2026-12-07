@@ -799,6 +799,22 @@ export function migrate(db: Db): void {
   if (!mfcols.some((c) => c.name === 'course_id')) {
     db.exec('ALTER TABLE mfs_claims ADD COLUMN course_id INTEGER');
   }
+  // courses cover + highlights (Academy presentation, mirrors products'
+  // cover_file/cover_mime): cover image served at /api/courses/:id/cover;
+  // highlights_json is a JSON array of short strings shown as chips.
+  // NOTE: the courses CREATE TABLE lives in a later schema block, so on a
+  // fresh DB the table may not exist at this point in migrate() — the
+  // length guard skips the ALTERs then (the CREATE already has the columns).
+  const crscols = db.prepare('PRAGMA table_info(courses)').all() as unknown as Array<{ name: string }>;
+  if (crscols.length > 0 && !crscols.some((c) => c.name === 'cover_file')) {
+    db.exec('ALTER TABLE courses ADD COLUMN cover_file TEXT');
+  }
+  if (crscols.length > 0 && !crscols.some((c) => c.name === 'cover_mime')) {
+    db.exec('ALTER TABLE courses ADD COLUMN cover_mime TEXT');
+  }
+  if (crscols.length > 0 && !crscols.some((c) => c.name === 'highlights_json')) {
+    db.exec('ALTER TABLE courses ADD COLUMN highlights_json TEXT');
+  }
   // Universal Workspace (Stage 2): user-given conversation title + pin.
   if (!ccols.some((c) => c.name === 'title')) {
     db.exec('ALTER TABLE agent_conversations ADD COLUMN title TEXT');
@@ -1246,6 +1262,8 @@ export function migrate(db: Db): void {
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
     price_taka INTEGER,
+    cover_file TEXT, cover_mime TEXT,
+    highlights_json TEXT,
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published')),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );

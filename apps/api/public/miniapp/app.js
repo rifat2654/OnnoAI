@@ -3620,6 +3620,10 @@ async function loadReviews(targetType, targetId) {
   };
 }
 
+/* Owner-supplied referral promo copy — rendered verbatim in every locale
+ * (never translated, never routed through i18n). */
+const REFERRAL_PROMO_LINE = '🎁 ১০ দিনে ১০ জন রেফার করলেই পুরো কোর্স সম্পূর্ণ ফ্রি!';
+
 async function academyView() {
   navRegister('academy', () => academyView());
   state.view = 'academy';
@@ -3629,7 +3633,14 @@ async function academyView() {
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>🎓 Onno Academy</h2><span>${courses.length}</span></div>
     <p class="muted" style="margin:0 2px 12px">${t('academyIntro')}</p>
-    ${courses.length ? courses.map((c) => `<button class="row-card" data-course="${c.id}"><span class="tile t-academy">🎓</span><span><h3>${esc(c.title)}</h3><p>${c.lessons} ${t('lessonsWord')} · ${c.price_taka ? '৳' + c.price_taka : t('free')}${c.progress ? ' · ' + c.progress.percent + '%' : ''}${c.rating && c.rating.count ? ' · ★ ' + c.rating.average : ''}</p></span></button>`).join('') : emptyState(t('academyEmptyTitle'), t('academyEmptyText'))}`;
+    ${courses.length ? courses.map((c) => {
+      const firstLine = (c.description || '').split('\n').map((s) => s.trim()).find((s) => s) || '';
+      const excerpt = firstLine.length > 90 ? firstLine.slice(0, 90) + '…' : firstLine;
+      const body = `<span class="tile t-academy">🎓</span><span><h3>${esc(c.title)}</h3><p>${c.lessons} ${t('lessonsWord')} · ${c.price_taka ? '৳' + c.price_taka : t('free')}${c.progress ? ' · ' + c.progress.percent + '%' : ''}${c.rating && c.rating.count ? ' · ★ ' + c.rating.average : ''}</p>${c.referralTracked && c.price_taka > 0 ? `<p style="color:var(--accent);font-weight:700">${esc(REFERRAL_PROMO_LINE)}</p>` : ''}${excerpt ? `<p>${esc(excerpt)}</p>` : ''}</span>`;
+      return c.coverUrl
+        ? `<button class="row-card" data-course="${c.id}" style="display:block;padding:0;overflow:hidden"><img src="${esc(c.coverUrl)}" alt="" loading="lazy" decoding="async" style="width:100%;height:130px;object-fit:cover;display:block"><span style="display:flex;gap:13px;align-items:center;padding:15px">${body}</span></button>`
+        : `<button class="row-card" data-course="${c.id}">${body}</button>`;
+    }).join('') : emptyState(t('academyEmptyTitle'), t('academyEmptyText'))}`;
   $app.querySelectorAll('[data-course]').forEach((b) => b.onclick = () => courseView(Number(b.dataset.course)));
   window.scrollTo({ top: 0 });
 }
@@ -3650,11 +3661,19 @@ async function courseView(id) {
         <p class="muted" style="margin:0 0 8px">${t('refUnlockProgress', { n: ru.verifiedInWindow, total: ru.required })} · ${ru.windowEndsAt ? t('refUnlockDaysLeft', { d: ru.daysLeft }) : t('refUnlockNoWindow')}</p>
         <div class="field" style="margin:0"><label>${t('refUnlockLinkLbl')}</label><input readonly value="${esc(ru.link)}"></div></div>`;
   }
+  // The owner's referral promo line sits directly above the progress card,
+  // under the same visibility condition (tracked course + not enrolled).
+  const promoHtml = (ru && !r.data.enrolled)
+    ? `<div style="border:1px solid var(--accent);background:var(--surface2);border-radius:14px;padding:10px 12px;margin-bottom:10px;font-weight:700;color:var(--accent)">${esc(REFERRAL_PROMO_LINE)}</div>`
+    : '';
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>🎓 ${esc(c.title)}</h2></div>
-    <p class="muted" style="margin:0 2px 10px">${esc(c.description || '')}</p>
+    ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" decoding="async" style="width:100%;height:210px;object-fit:cover;border-radius:20px;border:1px solid var(--border);margin-bottom:12px">` : ''}
+    ${c.description ? `<p class="muted" style="margin:0 2px 10px;white-space:pre-wrap">${esc(c.description)}</p>` : ''}
     <p class="muted" style="margin:0 2px 12px">${c.price_taka ? '৳' + c.price_taka : t('free')} · ${r.data.progress ? r.data.progress.done + '/' + r.data.progress.total + ' · ' + r.data.progress.percent + '%' : ''}</p>
+    ${Array.isArray(c.highlights) && c.highlights.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 2px 12px">${c.highlights.map((h) => `<span class="chip" style="margin-top:0">${esc(h)}</span>`).join('')}</div>` : ''}
     ${r.data.enrolled ? '' : `<button class="btn" id="enrollBtn" style="width:100%">${t('enrollBtn')}</button><p class="form-msg" id="courseMsg"></p>`}
+    ${promoHtml}
     ${unlockHtml}
     <div id="mfsCourseBox"></div>
     ${lessons.map((l) => `<div class="card" style="margin-bottom:8px"><h4 style="margin:0 0 4px">${l.done ? '✅' : '📖'} ${esc(l.title)}</h4>
