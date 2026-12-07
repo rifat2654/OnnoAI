@@ -21,6 +21,15 @@
  *   delay     — pauses the run (status waiting_delay + wake_at) for
  *               `minutes`; the maintenance sweep resumes it — never a
  *               blocking sleep
+ *   email     — (Step B) sends a real email through the platform
+ *               mailer (Brevo/SMTP) to the step's recipient, or to
+ *               the workflow owner's account email when no recipient
+ *               is set; fails honestly when email is not configured
+ *               or the send fails — never a fake "sent"
+ *   http      — (Step B) a real HTTPS request via the SSRF-guarded
+ *               client in flowHttp.ts (public addresses only, DNS
+ *               pinned, no redirects, 10s timeout, capped body); the
+ *               status + body land in the run context
  * Runs persist after every step, so pauses, resumes and retries are
  * real state, not memory. Every step execution is also logged to
  * workflow_run_steps. Runs can be cancelled between steps, and
@@ -53,6 +62,10 @@ import { engineComplete } from './ai/engine.js';
 import { recordDirect } from './usage.js';
 import { runTool, validTools } from './tools.js';
 import { agentEntitlement, startTrialIfEligible, type AgentEntitlement } from './agentBilling.js';
+import { sendMail, mailerConfigured } from './mailer.js';
+import { getAccountByUserId, validEmail } from './auth.js';
+import { listCredentials, vaultConfigured, VAULT_PROVIDERS } from './vault.js';
+import { flowHttpRequest, type FlowHttpImpl } from './flowHttp.js';
 
 export interface Workflow {
   id: number; user_id: number; name: string;
@@ -79,7 +92,9 @@ export type FlowStep =
   | { type: 'condition'; text: string; inStep?: number; onFalse?: 'stop' | 'continue'; elseSteps?: FlowStep[] }
   | { type: 'notify'; text: string }
   | { type: 'approval'; timeoutHours?: number }
-  | { type: 'delay'; minutes: number };
+  | { type: 'delay'; minutes: number }
+  | { type: 'email'; to?: string; subject: string; body: string }
+  | { type: 'http'; method: 'GET' | 'POST' | 'PUT' | 'DELETE'; url: string; headers?: Record<string, string>; body?: string };
 
 export const MAX_WORKFLOWS = 20;
 export const MAX_STEPS = 10;
@@ -151,6 +166,59 @@ function validateStepList(input: unknown, depth: number, budget: { remaining: nu
         const minutes = optInt(st.minutes, 1, 7 * 24 * 60);
         if (minutes === undefined) return { error: 'A delay step needs minutes between 1 and 10080.' };
         steps.push({ type: 'delay', minutes });
+        break;
+      }
+      case 'email': {
+        if (typeof st.subject !== 'string' || !st.subject.trim()) return { error: 'An email step needs a subject.' };
+        if (typeof st.body !== 'string') return { error: 'An email step needs a body (it may be built from {{input}} / {{stepN}}).' };
+        const step: Extract<FlowStep, { type: 'email' }> = { type: 'email', subject: st.subject.slice(0, 300), body: st.body.slice(0, 5000) };
+        if (st.to !== undefined && st.to !== null && st.to !== '') {
+          if (typeof st.to !== 'string') return { error: 'The email step recipient must be an email address.' };
+          const to = st.to.trim().slice(0, 254);
+          // A literal address is validated now; one containing a
+          // {{template}} can only be validated after interpolation,
+          // which the engine does at runtime before sending.
+          if (to && !to.includes('{{') && !validEmail(to)) return { error: 'The email step recipient is not a valid email address.' };
+          if (to) step.to = to;
+        }
+        steps.push(step);
+        break;
+      }
+      case 'http': {
+        if (typeof st.url !== 'string' || !st.url.trim()) return { error: 'An HTTP step needs a URL.' };
+        const url = st.url.trim().slice(0, 2000);
+        if (!url.includes('{{')) {
+          // Literal URL: check the scheme now (the runtime guard
+          // re-checks the interpolated URL before connecting anyway).
+          if (/^http:\/\//i.test(url)) return { error: 'HTTP step URLs must use https:// — plain http:// is not allowed.' };
+          try {
+            const u = new URL(url);
+            if (u.protocol !== 'https:') return { error: 'HTTP step URLs must use https://.' };
+          } catch { return { error: 'The HTTP step URL is not a valid URL.' }; }
+        } else if (/^http:\/\//i.test(url)) {
+          return { error: 'HTTP step URLs must use https:// — plain http:// is not allowed.' };
+        }
+        const methodRaw = typeof st.method === 'string' ? st.method.toUpperCase() : 'GET';
+        if (!['GET', 'POST', 'PUT', 'DELETE'].includes(methodRaw)) return { error: "An HTTP step method must be GET, POST, PUT or DELETE." };
+        const step: Extract<FlowStep, { type: 'http' }> = { type: 'http', method: methodRaw as 'GET' | 'POST' | 'PUT' | 'DELETE', url };
+        if (st.headers !== undefined && st.headers !== null) {
+          if (typeof st.headers !== 'object' || Array.isArray(st.headers)) return { error: 'HTTP step headers must be an object of name: value pairs.' };
+          const headers: Record<string, string> = {};
+          for (const [k, v] of Object.entries(st.headers as Record<string, unknown>)) {
+            if (typeof v !== 'string') return { error: 'HTTP step header values must be text.' };
+            // The transport sets these itself; a user copy would be
+            // wrong (host) or a lie (content-length).
+            if (k.toLowerCase() === 'host' || k.toLowerCase() === 'content-length') continue;
+            headers[k.slice(0, 100)] = v.slice(0, 1000);
+            if (Object.keys(headers).length > 20) return { error: 'An HTTP step can send at most 20 headers.' };
+          }
+          if (Object.keys(headers).length) step.headers = headers;
+        }
+        if (st.body !== undefined && st.body !== null) {
+          if (typeof st.body !== 'string') return { error: 'An HTTP step body must be text.' };
+          step.body = st.body.slice(0, 20_000);
+        }
+        steps.push(step);
         break;
       }
       default:
@@ -479,6 +547,66 @@ export function findWorkflowByToken(db: Db, token: string): Workflow | null {
   return found;
 }
 
+/* ---------------- Integrations directory (Step B) ---------------- */
+
+export interface FlowIntegrationConnection { id: number; label: string; secretHint: string; lastUsedAt: string | null }
+export interface FlowIntegration {
+  id: string;
+  name: string;
+  kind: 'action' | 'connector';
+  /** Honest live state: for actions, whether the capability is
+   *  usable on this server; for connectors, whether the user has a
+   *  credential saved in the vault — the platform's existing
+   *  definition of a connection (the Agents routes return saved
+   *  credentials as `connections`). Live verification of a saved
+   *  credential stays with the per-connector test routes; nothing
+   *  here decrypts or re-verifies. */
+  connected: boolean;
+  /** Whether a Flow step can actually use this today. */
+  flowUsable: boolean;
+  detail: string;
+  connections?: FlowIntegrationConnection[];
+}
+
+/** The data source for the Step D integrations UI: everything a Flow
+ *  step can use, with its real per-user state. Read-only; metadata
+ *  only — no credential value ever leaves the vault. */
+export function flowIntegrations(db: Db, userId: number): { vaultConfigured: boolean; integrations: FlowIntegration[] } {
+  const integrations: FlowIntegration[] = [];
+  const mailReady = mailerConfigured();
+  integrations.push({
+    id: 'email', name: 'Email (send)', kind: 'action',
+    connected: mailReady, flowUsable: true,
+    detail: mailReady
+      ? 'Email sending is configured on this server — the Email step can send.'
+      : 'Email sending is not configured on this server yet — the Email step will fail until the server owner sets up the email service.',
+  });
+  integrations.push({
+    id: 'http', name: 'HTTP request', kind: 'action',
+    connected: true, flowUsable: true,
+    detail: 'Built in — the HTTP step can call public https APIs. Private, loopback and reserved addresses are blocked for safety, and redirects are not followed.',
+  });
+  const creds = listCredentials(db, userId);
+  const lookupNote = 'Usable in Flow today through the existing lookup tool steps.';
+  for (const providerId of ['woocommerce', 'meta', 'shopify', 'tiktok', 'whatsapp']) {
+    const def = VAULT_PROVIDERS.find((p) => p.id === providerId);
+    const mine = creds.filter((c) => c.provider === providerId);
+    const isWhatsApp = providerId === 'whatsapp';
+    integrations.push({
+      id: providerId,
+      name: def?.name ?? providerId,
+      kind: 'connector',
+      connected: mine.length > 0,
+      flowUsable: !isWhatsApp,
+      detail: isWhatsApp
+        ? 'Credential state only — no Flow step can send WhatsApp messages yet, so this connection cannot be used by a workflow today.'
+        : lookupNote,
+      connections: mine.map((c) => ({ id: c.id, label: c.label, secretHint: c.secretHint, lastUsedAt: c.lastUsedAt })),
+    });
+  }
+  return { vaultConfigured: vaultConfigured(), integrations };
+}
+
 /* ---------------- Notifications ---------------- */
 
 type TelegramSender = (telegramId: number, text: string) => Promise<void>;
@@ -658,6 +786,52 @@ async function runToolStep(db: Db, w: Workflow, step: Extract<FlowStep, { type: 
   throw new Error(lastFailure);
 }
 
+async function runEmailStep(db: Db, w: Workflow, step: Extract<FlowStep, { type: 'email' }>, ctx: RunContext): Promise<{ output: string }> {
+  // Recipient: the step's own (interpolated) address wins; without
+  // one, the workflow owner's registered account email is used. No
+  // recipient anywhere → the step fails honestly instead of
+  // pretending to send.
+  const stepTo = step.to ? renderTemplate(step.to, ctx).trim() : '';
+  const to = stepTo || getAccountByUserId(db, w.user_id)?.email || '';
+  if (!to) {
+    throw new Error('The email step has no recipient: set a recipient address in the step, or add an email address to your Onno AI account.');
+  }
+  if (!validEmail(to)) {
+    throw new Error(`The email step recipient is not a valid email address: ${to.slice(0, 80)}`);
+  }
+  if (!mailerConfigured()) {
+    throw new Error('Email sending is not configured on this server yet, so the email step cannot send. (The server owner needs to set up the email service first.)');
+  }
+  const subject = renderTemplate(step.subject, ctx);
+  const body = renderTemplate(step.body, ctx);
+  const sent = await sendMail(to, subject, body);
+  if (!sent) {
+    throw new Error(`The email to ${to} could not be sent — the mail service failed or rejected it. Nothing was delivered.`);
+  }
+  return { output: `Email sent to ${to} — subject: "${subject.slice(0, 80)}"` };
+}
+
+/* The HTTP step's request implementation. Production always uses
+ * flowHttpRequest (the SSRF-guarded pinned client in flowHttp.ts);
+ * the setter exists so tests can substitute a transport double —
+ * the same injection pattern as setFlowNotifier above and
+ * setChatProvider in the chat layer. It is inert in production:
+ * nothing outside tests calls it. */
+let flowHttpImpl: FlowHttpImpl = flowHttpRequest;
+export function setFlowHttpRequestForTests(fn: FlowHttpImpl | null): void {
+  flowHttpImpl = fn ?? flowHttpRequest;
+}
+
+async function runHttpStep(step: Extract<FlowStep, { type: 'http' }>, ctx: RunContext): Promise<{ output: string }> {
+  const url = renderTemplate(step.url, ctx).trim();
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(step.headers ?? {})) headers[k] = renderTemplate(v, ctx);
+  const body = step.body !== undefined ? renderTemplate(step.body, ctx) : undefined;
+  const r = await flowHttpImpl({ method: step.method, url, headers, body });
+  const head = `HTTP ${r.status}${r.statusText ? ` ${r.statusText}` : ''}`;
+  return { output: r.truncated ? `${head}\n${r.body}\n[response truncated]` : `${head}\n${r.body}` };
+}
+
 class RunCancelledError extends Error { constructor() { super('Run cancelled.'); } }
 class RunStoppedError extends Error { constructor() { super('Run stopped by a condition.'); } }
 
@@ -762,6 +936,14 @@ async function execList(
         notifyUser(db, w.user_id, { kind: 'workflow', title: w.name, body: renderTemplate(step.text, ctx) });
         if (depth === 0) ctx.steps[idx] = 'Notification sent.';
         finishStepLog(db, logId, 'done', 'Notification sent.');
+      } else if (step.type === 'email') {
+        const r = await runEmailStep(db, w, step, ctx);
+        ctx.steps[depth === 0 ? idx : topIndex - 1] = r.output;
+        finishStepLog(db, logId, 'done', r.output);
+      } else if (step.type === 'http') {
+        const r = await runHttpStep(step, ctx);
+        ctx.steps[depth === 0 ? idx : topIndex - 1] = r.output;
+        finishStepLog(db, logId, 'done', r.output);
       }
     } catch (e) {
       if (e instanceof RunStoppedError) throw e; // the gate's row was finished before the throw
