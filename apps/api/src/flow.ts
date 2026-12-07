@@ -1005,7 +1005,7 @@ export function listRunsFiltered(db: Db, userId: number, opts: ListRunsFilteredO
   const limit = Math.min(100, Math.max(1, Math.floor(opts.limit ?? 20)));
   const offset = Math.max(0, Math.floor(opts.offset ?? 0));
   const where: string[] = ['r.user_id = ?'];
-  const params: unknown[] = [userId];
+  const params: Array<number | string> = [userId];
   if (opts.workflowId !== undefined && Number.isInteger(opts.workflowId)) { where.push('r.workflow_id = ?'); params.push(opts.workflowId); }
   if (opts.status) { where.push('r.status = ?'); params.push(String(opts.status).slice(0, 40)); }
   const clause = where.join(' AND ');
