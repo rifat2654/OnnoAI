@@ -82,6 +82,12 @@ function fmtDate(d) {
   catch { return str.slice(0, 10); }
 }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+// Escape FIRST (call on esc() output): turns bare http(s) URLs into tappable
+// links — Telegram's WebView opens them in the in-app browser. Used for
+// lesson content so the course app + video-source links are one tap away.
+function linkify(escaped) {
+  return String(escaped).replace(/(https?:\/\/[^\s<]+)/g, (u) => `<a href="${u}" target="_blank" rel="noopener" style="color:var(--accent);word-break:break-all">${u}</a>`);
+}
 function haptic(type) {
   if (!settings.haptics || !tg || !tg.HapticFeedback) return;
   try { type === 'select' ? tg.HapticFeedback.selectionChanged() : tg.HapticFeedback.impactOccurred('light'); } catch {}
@@ -3677,7 +3683,7 @@ async function courseView(id) {
     ${unlockHtml}
     <div id="mfsCourseBox"></div>
     ${lessons.map((l) => `<div class="card" style="margin-bottom:8px"><h4 style="margin:0 0 4px">${l.done ? '✅' : '📖'} ${esc(l.title)}</h4>
-      ${l.content != null ? `<div style="white-space:pre-wrap">${esc(l.content)}</div>${l.done ? '' : `<button class="btn" data-lesson-done="${l.id}" style="width:100%;margin-top:8px">${t('markDoneBtn')}</button>`}` : `<p class="muted" style="margin:0">${t('lessonLocked')}</p>`}</div>`).join('')}
+      ${l.content != null ? `<div style="white-space:pre-wrap">${linkify(esc(l.content))}</div>${l.done ? '' : `<button class="btn" data-lesson-done="${l.id}" style="width:100%;margin-top:8px">${t('markDoneBtn')}</button>`}` : `<p class="muted" style="margin:0">${t('lessonLocked')}</p>`}</div>`).join('')}
     <div id="certBox"></div>
     ${reviewBlock('course', id)}`;
   const eb = document.getElementById('enrollBtn');

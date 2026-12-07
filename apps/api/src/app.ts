@@ -5566,6 +5566,11 @@ ${projectContext(files, typeof req.body?.path === 'string' ? req.body.path : nul
     setHeaders: (res, filePath) => { if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); },
   }));
   app.use('/admin', express.static(join(__dirname, '../public/admin')));
+  // The interactive Academy course app (static build of the owner's AI Studio
+  // project; fully self-contained, no API calls) under its own isolated path.
+  app.use('/course-app', express.static(join(__dirname, '../public/course-app'), {
+    setHeaders: (res, filePath) => { if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); },
+  }));
   // Phase 9: the public website (same backend, same data) at the root.
   app.use('/', express.static(join(__dirname, '../public/site'), {
     setHeaders: (res, filePath) => { if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); },
