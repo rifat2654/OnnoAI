@@ -52,7 +52,7 @@ import { createResearchJob, getResearchJob, listResearchJobs, runResearchJob } f
 import { createProject, listProjects, getProject, deleteProject, listCodeFiles, upsertCodeFile, deleteCodeFile, staticCheck, projectContext, parseAssistReply, ASSIST_SYSTEM_PROMPT } from './code.js';
 import { TOOL_CATALOG, validTools, toolInstruction, extractToolCall, runTool, logToolRun } from './tools.js';
 import { TEMPLATE_TIERS, TIER_META, templateAtTier, type AgentTier } from './agentTemplates.js';
-import { validateSteps, createWorkflow, updateWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, createRunIdempotent, executeWorkflowRun, getRun, listRuns, listRunSteps, decideRun, cancelRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig, assertCanCreateWorkflow, flowRunGate, FlowQuotaError, flowIntegrations, generateWorkflowDraft, AiBuildError } from './flow.js';
+import { validateSteps, createWorkflow, updateWorkflow, listWorkflows, getWorkflow, deleteWorkflow, findWorkflowByToken, createRun, createRunIdempotent, executeWorkflowRun, getRun, listRuns, listRunSteps, decideRun, cancelRun, listNotifications, markNotificationsRead, listReminders, createReminder, parseConfig, assertCanCreateWorkflow, flowRunGate, FlowQuotaError, flowIntegrations, generateWorkflowDraft, AiBuildError, flowStats, listRunsFiltered } from './flow.js';
 import { upsertReview, getReviewSummary, createCourse, updateCourse, setCourseCover, addLesson, updateLesson, listCourses, getCourse, listLessons, enroll, isEnrolled, markLessonDone, courseProgress, issueCertificate, verifyCertificate, getUserCertificate, STUDIO_SYSTEM_PROMPT, extractHtml, saveStudioProject, listStudioProjects, getStudioProject, renameStudioProject, type ReviewTarget, type Course } from './ecosystem.js';
 import { PLAN_CATALOG, grantEntitlement, hasPremium } from './credits.js';
 import { VAULT_PROVIDERS, vaultConfigured, listCredentials, storeCredential, updateCredential, deleteCredential, getCredentialPayload, VaultNotConfiguredError, VaultValidationError } from './vault.js';
@@ -3929,6 +3929,32 @@ export function createApp(db: Db) {
     const u = anyUser(req);
     if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
     return res.json({ workflows: listWorkflows(db, u.id).map(flowView), runs: listRuns(db, u.id) });
+  });
+
+  /* Step D: dashboard aggregates for the Flow stats cards — real
+   * counts from the workflows / workflow_runs tables. */
+  app.get('/api/flow/stats', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    return res.json(flowStats(db, u.id));
+  });
+
+  /* Step D: filtered, paginated run history for the History tab.
+   * Additive — GET /api/workflows keeps returning its last-20
+   * unfiltered runs for the existing consumers. */
+  app.get('/api/flow/runs', (req, res) => {
+    const u = anyUser(req);
+    if (!u) return res.status(401).json({ error: 'Please open Onno AI from Telegram or log in.' });
+    const workflowId = req.query.workflowId !== undefined && req.query.workflowId !== '' ? Number(req.query.workflowId) : undefined;
+    const status = req.query.status ? String(req.query.status) : undefined;
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+    const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
+    return res.json(listRunsFiltered(db, u.id, {
+      ...(workflowId !== undefined && Number.isInteger(workflowId) ? { workflowId } : {}),
+      ...(status ? { status } : {}),
+      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+      ...(offset !== undefined && Number.isFinite(offset) ? { offset } : {}),
+    }));
   });
   app.post('/api/workflows', (req, res) => {
     const u = anyUser(req);

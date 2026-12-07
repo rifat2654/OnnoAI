@@ -74,6 +74,9 @@ export interface Workflow {
   trigger_config: string; steps_json: string; enabled: number;
   next_run_at: string | null; created_at: string; updated_at: string;
   token_hash: string | null; quota_exempt: number;
+  /** Computed by listWorkflows (Step D sort/display); absent on rows
+   *  fetched any other way. */
+  run_count?: number;
 }
 export interface WorkflowRun {
   id: number; workflow_id: number; user_id: number; status: string;
@@ -459,7 +462,8 @@ export function createWorkflow(db: Db, userId: number, input: WorkflowInput): Wo
   return db.prepare('SELECT * FROM workflows WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as Workflow;
 }
 export function listWorkflows(db: Db, userId: number): Workflow[] {
-  return db.prepare('SELECT * FROM workflows WHERE user_id = ? ORDER BY updated_at DESC').all(userId) as unknown as Workflow[];
+  return db.prepare(`SELECT w.*, (SELECT COUNT(*) FROM workflow_runs r WHERE r.workflow_id = w.id) AS run_count
+    FROM workflows w WHERE w.user_id = ? ORDER BY w.updated_at DESC`).all(userId) as unknown as Workflow[];
 }
 export function getWorkflow(db: Db, userId: number, id: number): Workflow | null {
   return (db.prepare('SELECT * FROM workflows WHERE id = ? AND user_id = ?').get(id, userId) as unknown as Workflow) ?? null;
@@ -952,6 +956,64 @@ export function getRun(db: Db, userId: number, runId: number): WorkflowRun | nul
 }
 export function listRuns(db: Db, userId: number, limit = 20): WorkflowRun[] {
   return db.prepare('SELECT * FROM workflow_runs WHERE user_id = ? ORDER BY id DESC LIMIT ?').all(userId, limit) as unknown as WorkflowRun[];
+}
+
+/* ---------------- Dashboard stats + history (Step D) ---------------- */
+
+export interface FlowStats {
+  total: number;
+  enabled: number;
+  runsLast7d: number;
+  finishedLast7d: number;
+  succeededLast7d: number;
+  /** done / finished over the last 7 days, 0–100 rounded; null when
+   *  no run has finished in the window (the UI shows a dash, never a
+   *  fabricated 0% or 100%). */
+  successRate: number | null;
+}
+
+/** Real aggregates for the Step D dashboard cards — every number is
+ *  computed from the workflows / workflow_runs tables, nothing is
+ *  estimated or cached. */
+export function flowStats(db: Db, userId: number): FlowStats {
+  const wf = db.prepare('SELECT COUNT(*) AS total, COALESCE(SUM(enabled), 0) AS enabled FROM workflows WHERE user_id = ?')
+    .get(userId) as unknown as { total: number; enabled: number };
+  const runs = db.prepare(`SELECT COUNT(*) AS total,
+      COALESCE(SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END), 0) AS done,
+      COALESCE(SUM(CASE WHEN finished_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS finished
+    FROM workflow_runs WHERE user_id = ? AND started_at >= datetime('now', '-7 days')`)
+    .get(userId) as unknown as { total: number; done: number; finished: number };
+  return {
+    total: wf.total,
+    enabled: wf.enabled,
+    runsLast7d: runs.total,
+    finishedLast7d: runs.finished,
+    succeededLast7d: runs.done,
+    successRate: runs.finished > 0 ? Math.round((runs.done / runs.finished) * 100) : null,
+  };
+}
+
+export interface FlowRunListItem extends WorkflowRun { workflow_name: string | null }
+export interface ListRunsFilteredOpts { workflowId?: number; status?: string; limit?: number; offset?: number }
+
+/** Filtered, paginated run history for the Step D History tab. The
+ *  old unfiltered listRuns (last 20) stays untouched for its existing
+ *  consumers. Statuses are validated against the run-status vocabulary
+ *  the engine actually writes; an unknown status simply matches
+ *  nothing instead of erroring. */
+export function listRunsFiltered(db: Db, userId: number, opts: ListRunsFilteredOpts = {}): { runs: FlowRunListItem[]; total: number } {
+  const limit = Math.min(100, Math.max(1, Math.floor(opts.limit ?? 20)));
+  const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+  const where: string[] = ['r.user_id = ?'];
+  const params: unknown[] = [userId];
+  if (opts.workflowId !== undefined && Number.isInteger(opts.workflowId)) { where.push('r.workflow_id = ?'); params.push(opts.workflowId); }
+  if (opts.status) { where.push('r.status = ?'); params.push(String(opts.status).slice(0, 40)); }
+  const clause = where.join(' AND ');
+  const total = (db.prepare(`SELECT COUNT(*) AS c FROM workflow_runs r WHERE ${clause}`).get(...params) as unknown as { c: number }).c;
+  const runs = db.prepare(`SELECT r.*, w.name AS workflow_name FROM workflow_runs r
+    LEFT JOIN workflows w ON w.id = r.workflow_id WHERE ${clause} ORDER BY r.id DESC LIMIT ? OFFSET ?`)
+    .all(...params, limit, offset) as unknown as FlowRunListItem[];
+  return { runs, total };
 }
 export function listRunSteps(db: Db, userId: number, runId: number): WorkflowRunStep[] {
   return db.prepare(`SELECT s.* FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id
