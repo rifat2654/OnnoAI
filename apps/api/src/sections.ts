@@ -22,7 +22,7 @@ export const SECTIONS: Section[] = [
     id: 'flow', title: 'Onno Flow', emoji: '⚡',
     tagline: 'Automations & workflows',
     description: 'Connect your everyday work into simple automated flows, so repetitive tasks happen on their own.',
-    features: ['Ready-made workflow templates', 'Step-by-step flow builder', 'Scheduled automations'],
+    features: ['Manual, scheduled & webhook triggers', 'Step-by-step flow builder', 'Scheduled automations'],
     status: 'live',
   },
   {
