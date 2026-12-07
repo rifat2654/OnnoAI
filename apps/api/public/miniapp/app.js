@@ -3642,7 +3642,7 @@ async function academyView() {
     ${courses.length ? courses.map((c) => {
       const firstLine = (c.description || '').split('\n').map((s) => s.trim()).find((s) => s) || '';
       const excerpt = firstLine.length > 90 ? firstLine.slice(0, 90) + '…' : firstLine;
-      const body = `<span class="tile t-academy">🎓</span><span><h3>${esc(c.title)}</h3><p>${c.lessons} ${t('lessonsWord')} · ${c.price_taka ? '৳' + c.price_taka : t('free')}${c.progress ? ' · ' + c.progress.percent + '%' : ''}${c.rating && c.rating.count ? ' · ★ ' + c.rating.average : ''}</p>${c.referralTracked && c.price_taka > 0 ? `<p style="color:var(--accent);font-weight:700">${esc(REFERRAL_PROMO_LINE)}</p>` : ''}${excerpt ? `<p>${esc(excerpt)}</p>` : ''}</span>`;
+      const body = `<span class="tile t-academy">🎓</span><span><h3>${esc(c.title)}</h3><p>${c.lessons} ${t('lessonsWord')} · ${c.price_taka ? '৳' + c.price_taka : t('free')}${c.progress ? ' · ' + c.progress.percent + '%' : ''}${c.rating && c.rating.count ? ' · ★ ' + c.rating.average : ''}</p>${c.referralTracked && c.price_taka > 0 ? `<p style="color:var(--accent);font-weight:700">${esc(REFERRAL_PROMO_LINE)}</p><p class="muted" style="margin-top:2px">${t('unlockPayLineShort', { price: c.price_taka })}</p>` : ''}${excerpt ? `<p>${esc(excerpt)}</p>` : ''}</span>`;
       return c.coverUrl
         ? `<button class="row-card" data-course="${c.id}" style="display:block;padding:0;overflow:hidden"><img src="${esc(c.coverUrl)}" alt="" loading="lazy" decoding="async" style="width:100%;height:130px;object-fit:cover;display:block"><span style="display:flex;gap:13px;align-items:center;padding:15px">${body}</span></button>`
         : `<button class="row-card" data-course="${c.id}">${body}</button>`;
@@ -3667,10 +3667,13 @@ async function courseView(id) {
         <p class="muted" style="margin:0 0 8px">${t('refUnlockProgress', { n: ru.verifiedInWindow, total: ru.required })} · ${ru.windowEndsAt ? t('refUnlockDaysLeft', { d: ru.daysLeft }) : t('refUnlockNoWindow')}</p>
         <div class="field" style="margin:0"><label>${t('refUnlockLinkLbl')}</label><input readonly value="${esc(ru.link)}"></div></div>`;
   }
-  // The owner's referral promo line sits directly above the progress card,
-  // under the same visibility condition (tracked course + not enrolled).
+  // The two unlock paths, presented together (owner's decision): paying
+  // ৳299 manually OR the referral challenge. The promo line is the owner's
+  // exact wording for the referral path; the detailed referral card follows
+  // below and the manual-payment card further down — this block is the
+  // at-a-glance pairing of both options.
   const promoHtml = (ru && !r.data.enrolled)
-    ? `<div style="border:1px solid var(--accent);background:var(--surface2);border-radius:14px;padding:10px 12px;margin-bottom:10px;font-weight:700;color:var(--accent)">${esc(REFERRAL_PROMO_LINE)}</div>`
+    ? `<div class="card" style="border:1px solid var(--accent);margin-bottom:10px"><h4 style="margin:0 0 6px">${t('unlockWaysTitle')}</h4><p style="margin:0 0 4px">${t('unlockPayLine', { price: c.price_taka })}</p><p style="margin:0;color:var(--accent);font-weight:700">${esc(REFERRAL_PROMO_LINE)}</p></div>`
     : '';
   $app.innerHTML = `
     <div class="section-title" style="margin-top:6px"><h2>🎓 ${esc(c.title)}</h2></div>
