@@ -2913,6 +2913,7 @@ function renderAccount(s) {
           <select id="vaultProvider" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">${providers.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
         <div class="field"><label>${t('vaultLabel')}</label><input id="vaultLabel" maxlength="80" placeholder="${t('vaultLabelPh')}"></div>
         <div id="vaultFields"></div>
+        <div id="vaultGuide"></div>
         <p class="form-msg" id="vaultMsg"></p>
         <button class="btn" id="vaultSave" style="width:100%">${t('vaultConnect')}</button>
       </div>` : `<p class="sub" style="text-align:left;margin-top:10px">${t('vaultNotConfigured')}</p>`}`;
@@ -2989,6 +2990,13 @@ function renderAccount(s) {
         const wrap = document.getElementById('vaultFields');
         if (!p || !wrap) return;
         wrap.innerHTML = p.fields.map((f) => `<div class="field"><label>${t('vaultF_' + f.key)}</label><input id="vaultF_${f.key}" type="${VAULT_SECRET_FIELDS.has(f.key) ? 'password' : 'text'}" autocomplete="off"></div>`).join('');
+        // Per-provider "how to get these credentials" guide — quiet
+        // muted lines under the fields, follows the selected provider.
+        const guide = document.getElementById('vaultGuide');
+        if (guide) {
+          const steps = String(t('vaultGuide_' + p.id) || '').split('\n').map((s) => s.trim()).filter(Boolean);
+          guide.innerHTML = steps.length ? `<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--surface)"><p style="margin:0 0 6px;font-size:12.5px;font-weight:600;color:var(--muted)">${t('vaultGuideTitle')}</p>${steps.map((s) => `<p style="margin:0 0 4px;font-size:12.5px;line-height:1.5;color:var(--muted)">${esc(s)}</p>`).join('')}</div>` : '';
+        }
       };
       provSel.onchange = paintFields;
       // Arriving from Flow → Integrations → "Manage connections":
