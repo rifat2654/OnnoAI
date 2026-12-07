@@ -3494,113 +3494,631 @@ async function teamView() {
   };
 }
 
-/* ================= Phase 7 view: Onno Flow ================= */
-async function flowView() {
-  navRegister('flow', () => flowView());
-  state.view = 'flow';
-  const [wf, nt, rm] = await Promise.all([apiGet('/api/workflows'), apiGet('/api/notifications'), apiGet('/api/reminders')]);
-  if (state.view !== 'flow') return;
-  const workflows = wf.ok ? wf.data.workflows : [];
-  const runs = wf.ok ? wf.data.runs : [];
-  const notes = nt.ok ? nt.data.notifications : [];
-  const unread = nt.ok ? nt.data.unread : 0;
-  const reminders = rm.ok ? rm.data.reminders : [];
-  state.flowSteps = state.flowSteps || [];
-  const stepLabel = (st) => st.type === 'ai' ? `🤖 ${esc((st.prompt || '').slice(0, 60))}` : st.type === 'tool' ? `🛠️ ${esc(st.tool)}` : st.type === 'condition' ? `🔀 "${esc(st.text || '')}"` : st.type === 'notify' ? `🔔 ${esc((st.text || '').slice(0, 60))}` : '✋ approval';
-  $app.innerHTML = `
-    <div class="section-title" style="margin-top:6px"><h2>⚡ ${t('flowTitle')}</h2><span>${workflows.length}</span></div>
-    <p class="muted" style="margin:0 2px 12px">${t('flowIntro')}</p>
-    ${unread ? `<div class="card" style="margin-bottom:12px"><h4 style="margin:0 0 6px">🔔 ${t('notificationsTitle')} (${unread})</h4>${notes.slice(0, 5).map((n) => `<p style="margin:4px 0"><b>${esc(n.title)}</b><br><span class="muted">${esc(n.body)}</span></p>`).join('')}<button class="btn" id="markReadBtn" style="width:100%;margin-top:6px">${t('markReadBtn')}</button></div>` : ''}
-    <div class="section-title"><h2>${t('myWorkflows')}</h2></div>
-    ${workflows.length ? workflows.map((w) => `<div class="card" style="margin-bottom:10px"><h4 style="margin:0 0 4px">${esc(w.name)}</h4>
-      <p class="muted" style="margin:0 0 4px">${esc(w.trigger_type)}${w.trigger_type === 'schedule' ? ' · ' + (w.triggerConfig.intervalMinutes || 60) + ' min' : ''}${w.trigger_type === 'webhook' ? ' · /api/hooks/' + esc(w.triggerConfig.token || '') : ''}</p>
-      <p class="muted" style="margin:0 0 8px">${w.steps.map(stepLabel).join(' → ')}</p>
-      <div class="chat-bar"><input id="runInput-${w.id}" type="text" placeholder="${t('flowRunInput')}"><button class="btn" data-run-wf="${w.id}" style="padding:12px 16px">▶</button>
-      <button class="btn" data-del-wf="${w.id}" style="padding:12px 16px;background:#b91c1c">✕</button></div></div>`).join('') : emptyState(t('flowEmptyTitle'), t('flowEmptyText'))}
-    <p class="form-msg" id="flowMsg"></p>
-    ${runs.length ? `<div class="section-title"><h2>${t('flowRunsTitle')}</h2></div>` + runs.slice(0, 8).map((r) => { const ctx = (() => { try { return JSON.parse(r.context_json); } catch { return {}; } })(); return `<div class="card" style="margin-bottom:8px"><p style="margin:0"><b>#${r.id}</b> ${r.status === 'done' ? '✅' : r.status === 'waiting_approval' ? '✋' : r.status === 'error' || r.status === 'rejected' ? '❌' : '⏳'} ${esc(r.status)} <span class="muted">· ${esc(r.trigger)} · ${esc(String(r.started_at).slice(0, 16))}</span></p>
-      ${ctx.note ? `<p class="muted" style="margin:4px 0 0">${esc(ctx.note)}</p>` : ''}
-      ${r.error ? `<p class="form-msg err" style="margin:4px 0 0">${esc(r.error)}</p>` : ''}
-      ${(ctx.steps || []).filter(Boolean).slice(-1).map((x) => `<p class="muted" style="margin:4px 0 0;white-space:pre-wrap">${esc(String(x).slice(0, 300))}</p>`).join('')}
-      ${r.status === 'waiting_approval' ? `<div style="display:flex;gap:8px;margin-top:8px"><button class="btn" data-approve="${r.id}" style="flex:1">${t('approveBtn')}</button><button class="btn" data-reject="${r.id}" style="flex:1;background:#b91c1c">${t('rejectBtn')}</button></div>` : ''}
-      ${r.status === 'error' ? `<button class="btn" data-retry="${r.id}" style="width:100%;margin-top:8px">${t('retryBtn')}</button>` : ''}</div>`; }).join('') : ''}
-    <div class="section-title"><h2>${t('flowNewTitle')}</h2></div>
-    <div class="field"><label>${t('fieldName')}</label><input id="wfName" type="text" maxlength="80"></div>
-    <div class="field"><label>${t('flowTriggerLabel')}</label>
-      <select id="wfTrigger" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
-        <option value="manual">${t('triggerManual')}</option><option value="schedule">${t('triggerSchedule')}</option><option value="webhook">${t('triggerWebhook')}</option>
-      </select></div>
-    <div class="field" id="wfIntervalWrap" style="display:none"><label>${t('flowIntervalLabel')}</label><input id="wfInterval" type="number" min="5" max="1440" value="60"></div>
-    <div id="wfStepsList">${state.flowSteps.map((st, i) => `<p class="muted" style="margin:2px 0">${i + 1}. ${stepLabel(st)} <a href="#" data-del-step="${i}" style="color:#f87171">✕</a></p>`).join('')}</div>
-    <div class="row2">
-      <div class="field"><label>${t('flowStepType')}</label>
-        <select id="stepType" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
-          <option value="ai">🤖 AI</option><option value="tool">🛠️ Tool</option><option value="condition">🔀 Condition</option><option value="notify">🔔 Notify</option><option value="approval">✋ Approval</option>
-        </select></div>
-      <div class="field"><label>${t('flowStepTool')}</label>
-        <select id="stepTool" style="width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)">
-          <option value="calculator">Calculator</option><option value="current_time">Current time</option><option value="kb_search">KB search</option><option value="web_search">Web search</option><option value="code_check">Code check</option>
-        </select></div>
+/* ================= Phase 7 view: Onno Flow (Step D tabbed dashboard) =================
+ * Tabs: My Flows / Create (+Edit) / AI Builder / History / Integrations /
+ * Settings. ALL form state lives in state.flowUi (never only in the DOM),
+ * so adding/removing/reordering steps or switching fields can re-render
+ * freely without wiping the workflow name, trigger or step drafts — the
+ * pre-Step-D form rebuilt the page from the DOM and lost them. */
+const FLOW_TOOLS = ['calculator', 'current_time', 'kb_search', 'web_search', 'extract_url', 'code_check', 'store_lookup', 'social_lookup', 'social_lookup_tiktok'];
+const FLOW_TIMEZONES = ['Asia/Dhaka', 'Asia/Kolkata', 'Asia/Karachi', 'Asia/Dubai', 'Asia/Singapore', 'Asia/Kuala_Lumpur', 'Asia/Jakarta', 'Asia/Bangkok', 'Asia/Tokyo', 'Asia/Shanghai', 'Europe/London', 'Europe/Berlin', 'Europe/Moscow', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'Australia/Sydney', 'UTC'];
+const FLOW_RUN_STATUSES = ['done', 'running', 'waiting_approval', 'waiting_delay', 'error', 'rejected', 'cancelled', 'expired', 'interrupted'];
+const FLOW_SEL = 'width:100%;padding:12px;border-radius:12px;background:var(--surface);color:var(--text);border:1px solid var(--border)';
+const FLOW_TA = 'width:100%;padding:12px;border-radius:12px;background:var(--surface2);color:var(--text);border:1px solid var(--border);font:inherit;font-size:14px;resize:vertical';
+
+function flowUi() {
+  if (!state.flowUi) state.flowUi = {
+    tab: 'flows', query: '', filter: 'all', sort: 'newest',
+    form: null, step: null, editStep: null, msg: null,
+    aiPrompt: '', aiBusy: false, draft: null,
+    hist: { workflowId: '', status: '', items: [], total: 0, loaded: false, openId: null, openSteps: null },
+    revealed: {}, runInputs: {},
+  };
+  return state.flowUi;
+}
+function flowBlankForm() {
+  return { mode: 'create', id: null, name: '', triggerType: 'manual', intervalMinutes: '60', scheduleKind: 'interval', time: '09:00', timezone: 'Asia/Dhaka', weekday: '1', dayOfMonth: '1', webhookSecret: '', hasWebhookSecret: false, steps: [] };
+}
+function flowBlankStep() {
+  return { type: 'ai', prompt: '', tool: 'calculator', aExpression: '', aQuery: '', aUrl: '', aPath: 'main.js', aContent: '', aStoreType: 'products', aSocialType: 'posts', aOrderId: '', text: '', inStep: '', onFalse: 'stop', minutes: '30', timeoutHours: '', to: '', subject: '', body: '', method: 'GET', url: '', headersText: '', bodyText: '', retries: '', timeoutSec: '', target: 'main' };
+}
+function flowWeekdayName(wd) {
+  try { return new Intl.DateTimeFormat(LANG, { weekday: 'long' }).format(new Date(2024, 0, 7 + (Number(wd) || 0))); } catch { return String(wd); }
+}
+function flowTriggerSummary(w) {
+  const cfg = w.triggerConfig || {};
+  if (w.trigger_type === 'manual') return t('triggerManual');
+  if (w.trigger_type === 'webhook') return t('triggerWebhook');
+  const kind = w.scheduleKind || cfg.scheduleKind || 'interval';
+  const time = w.time || cfg.time || '';
+  if (kind === 'daily') return t('flowTrigDaily', { time });
+  if (kind === 'weekly') return t('flowTrigWeekly', { day: flowWeekdayName(cfg.weekday ?? 1), time });
+  if (kind === 'monthly') return t('flowTrigMonthly', { d: cfg.dayOfMonth ?? 1, time });
+  return t('flowTrigEvery', { n: cfg.intervalMinutes || 60 });
+}
+function flowStepLabel(st) {
+  const icon = { ai: '🤖', tool: '🛠️', condition: '🔀', notify: '🔔', approval: '✋', delay: '⏱️', email: '✉️', http: '🌐' }[st.type] || '•';
+  let detail = '';
+  if (st.type === 'ai') detail = String(st.prompt || '').slice(0, 60);
+  else if (st.type === 'tool') detail = t('flowTool_' + st.tool);
+  else if (st.type === 'condition') detail = '"' + String(st.text || '') + '"';
+  else if (st.type === 'notify') detail = String(st.text || '').slice(0, 60);
+  else if (st.type === 'approval') detail = t('flowTypeApproval') + (st.timeoutHours ? ' · ' + st.timeoutHours + 'h' : '');
+  else if (st.type === 'delay') detail = t('flowTypeDelay') + ' · ' + st.minutes + ' min';
+  else if (st.type === 'email') detail = String(st.subject || '').slice(0, 60);
+  else if (st.type === 'http') detail = (st.method || 'GET') + ' ' + String(st.url || '').slice(0, 50);
+  return icon + ' ' + esc(detail);
+}
+function flowParseTs(s) { return s ? new Date(String(s).replace(' ', 'T') + 'Z') : null; }
+function flowRunDuration(r) {
+  const a = flowParseTs(r.started_at); const b = flowParseTs(r.finished_at);
+  if (!a || !b) return '';
+  const sec = Math.max(0, Math.round((b - a) / 1000));
+  return sec < 60 ? sec + 's' : Math.floor(sec / 60) + 'm ' + (sec % 60) + 's';
+}
+function flowStatusIcon(s) {
+  return s === 'done' ? '✅' : s === 'waiting_approval' ? '✋' : s === 'error' || s === 'rejected' ? '❌' : s === 'cancelled' ? '🚫' : s === 'expired' ? '⌛' : s === 'interrupted' ? '⚠️' : s === 'waiting_delay' ? '⏸️' : '⏳';
+}
+function flowStatusLabel(s) { const k = 'flowStatus_' + s; const v = t(k); return v === k ? String(s) : v; }
+
+/* ---- step composer: draft <-> step object ---- */
+function flowToolArgs(d) {
+  switch (d.tool) {
+    case 'calculator': return { expression: d.aExpression.trim() };
+    case 'current_time': return {};
+    case 'kb_search': case 'web_search': return { query: d.aQuery.trim() };
+    case 'extract_url': return { url: d.aUrl.trim() };
+    case 'code_check': return { path: d.aPath.trim() || 'main.js', content: d.aContent };
+    case 'store_lookup': {
+      const a = { type: d.aStoreType };
+      if (d.aStoreType === 'order') a.orderId = Number(d.aOrderId);
+      else if (d.aQuery.trim()) a.query = d.aQuery.trim();
+      return a;
+    }
+    case 'social_lookup': return { type: d.aSocialType };
+    case 'social_lookup_tiktok': return {};
+    default: return {};
+  }
+}
+function flowParseHeaders(text) {
+  const out = {};
+  for (const line of String(text || '').split('\n')) {
+    const i = line.indexOf(':');
+    if (i <= 0) continue;
+    const k = line.slice(0, i).trim(); const v = line.slice(i + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+function flowStepErrorKey(d) {
+  if (d.type === 'ai') return d.prompt.trim() ? null : 'flowStepTextRequired';
+  if (d.type === 'condition' || d.type === 'notify') return d.text.trim() ? null : 'flowStepTextRequired';
+  if (d.type === 'tool') {
+    if (d.tool === 'calculator' && !d.aExpression.trim()) return 'flowStepFieldRequired';
+    if ((d.tool === 'kb_search' || d.tool === 'web_search') && !d.aQuery.trim()) return 'flowStepFieldRequired';
+    if (d.tool === 'extract_url' && !d.aUrl.trim()) return 'flowStepFieldRequired';
+    if (d.tool === 'code_check' && !d.aContent.trim()) return 'flowStepFieldRequired';
+    if (d.tool === 'store_lookup' && d.aStoreType === 'order' && !(Number(d.aOrderId) > 0)) return 'flowStepFieldRequired';
+    return null;
+  }
+  if (d.type === 'email') return d.subject.trim() ? null : 'flowStepFieldRequired';
+  if (d.type === 'http') return d.url.trim() ? null : 'flowStepFieldRequired';
+  if (d.type === 'delay') { const m = Number(d.minutes); return Number.isInteger(m) && m >= 1 && m <= 10080 ? null : 'flowStepFieldRequired'; }
+  return null;
+}
+function flowBuildStep(d) {
+  const retries = Number(d.retries); const timeoutSec = Number(d.timeoutSec);
+  const tune = (s) => { if (Number.isInteger(retries) && retries >= 0 && retries <= 3 && d.retries !== '') s.retries = retries; if (Number.isFinite(timeoutSec) && timeoutSec >= 1 && d.timeoutSec !== '') s.timeoutMs = Math.round(timeoutSec * 1000); return s; };
+  switch (d.type) {
+    case 'ai': return tune({ type: 'ai', prompt: d.prompt.trim() });
+    case 'tool': return tune({ type: 'tool', tool: d.tool, args: flowToolArgs(d) });
+    case 'condition': { const s = { type: 'condition', text: d.text.trim(), onFalse: d.onFalse === 'continue' ? 'continue' : 'stop' }; if (Number(d.inStep) > 0) s.inStep = Number(d.inStep); return s; }
+    case 'notify': return { type: 'notify', text: d.text.trim() };
+    case 'approval': { const s = { type: 'approval' }; if (Number(d.timeoutHours) > 0) s.timeoutHours = Number(d.timeoutHours); return s; }
+    case 'delay': return { type: 'delay', minutes: Number(d.minutes) };
+    case 'email': { const s = { type: 'email', subject: d.subject.trim(), body: d.body }; if (d.to.trim()) s.to = d.to.trim(); return s; }
+    case 'http': { const s = { type: 'http', method: d.method, url: d.url.trim() }; const h = flowParseHeaders(d.headersText); if (Object.keys(h).length) s.headers = h; if (d.bodyText) s.body = d.bodyText; return s; }
+    default: return { type: 'notify', text: d.text.trim() };
+  }
+}
+function flowStepToDraft(st) {
+  const d = flowBlankStep();
+  d.type = st.type;
+  const tune = () => { if (st.retries !== undefined) d.retries = String(st.retries); if (st.timeoutMs) d.timeoutSec = String(Math.round(st.timeoutMs / 1000)); };
+  if (st.type === 'ai') { d.prompt = st.prompt || ''; tune(); }
+  else if (st.type === 'tool') {
+    d.tool = st.tool; const a = st.args || {};
+    d.aExpression = a.expression ?? ''; d.aQuery = a.query ?? ''; d.aUrl = a.url ?? ''; d.aPath = a.path ?? 'main.js'; d.aContent = a.content ?? '';
+    if (st.tool === 'store_lookup') { d.aStoreType = a.type || 'products'; d.aOrderId = a.orderId ?? ''; }
+    if (st.tool === 'social_lookup') d.aSocialType = a.type || 'posts';
+    tune();
+  }
+  else if (st.type === 'condition') { d.text = st.text || ''; d.inStep = st.inStep ?? ''; d.onFalse = st.onFalse || 'stop'; }
+  else if (st.type === 'notify') d.text = st.text || '';
+  else if (st.type === 'approval') d.timeoutHours = st.timeoutHours ?? '';
+  else if (st.type === 'delay') d.minutes = String(st.minutes || 30);
+  else if (st.type === 'email') { d.to = st.to || ''; d.subject = st.subject || ''; d.body = st.body || ''; }
+  else if (st.type === 'http') { d.method = st.method || 'GET'; d.url = st.url || ''; d.bodyText = st.body || ''; d.headersText = st.headers ? Object.entries(st.headers).map(([k, v]) => k + ': ' + v).join('\n') : ''; }
+  return d;
+}
+function flowFormFromWorkflow(w) {
+  const cfg = w.triggerConfig || {};
+  return { mode: 'edit', id: w.id, name: w.name, triggerType: w.trigger_type, intervalMinutes: String(cfg.intervalMinutes || 60), scheduleKind: w.scheduleKind || cfg.scheduleKind || 'interval', time: w.time || cfg.time || '09:00', timezone: w.timezone || cfg.timezone || 'Asia/Dhaka', weekday: String(cfg.weekday ?? 1), dayOfMonth: String(cfg.dayOfMonth ?? 1), webhookSecret: '', hasWebhookSecret: !!w.hasWebhookSecret, steps: JSON.parse(JSON.stringify(w.steps || [])) };
+}
+async function flowLoadHistory(F, append) {
+  const h = F.hist;
+  const limit = 20;
+  const offset = append ? h.items.length : 0;
+  const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  if (h.workflowId) qs.set('workflowId', h.workflowId);
+  if (h.status) qs.set('status', h.status);
+  const r = await apiGet('/api/flow/runs?' + qs.toString());
+  if (r.ok) {
+    h.items = append ? h.items.concat(r.data.runs) : r.data.runs;
+    h.total = r.data.total;
+  }
+  h.loaded = true;
+}
+
+/* ---- tab bodies ---- */
+function flowRunActionsHtml(r) {
+  if (r.status === 'waiting_approval') return `<div style="display:flex;gap:8px;margin-top:8px"><button class="btn" data-approve="${r.id}" style="flex:1;margin-top:0">${t('approveBtn')}</button><button class="btn danger" data-reject="${r.id}" style="flex:1;margin-top:0">${t('rejectBtn')}</button></div>`;
+  if (r.status === 'error') return `<button class="btn ghosty" data-retry="${r.id}" style="width:100%;margin-top:8px">${t('retryBtn')}</button>`;
+  if (r.status === 'running' || r.status === 'waiting_approval' || r.status === 'waiting_delay') return `<button class="btn ghosty" data-cancel-run="${r.id}" style="width:100%;margin-top:8px">${t('flowCancelRunBtn')}</button>`;
+  return '';
+}
+function flowFlowsTabHtml(F, workflows, stats, waitingRuns) {
+  const q = F.query.trim().toLowerCase();
+  let list = workflows.filter((w) => (F.filter === 'all' || (F.filter === 'enabled') === !!w.enabled) && (!q || w.name.toLowerCase().includes(q)));
+  if (F.sort === 'name') list = [...list].sort((a, b) => a.name.localeCompare(b.name));
+  else if (F.sort === 'runs') list = [...list].sort((a, b) => (b.run_count || 0) - (a.run_count || 0));
+  const statsHtml = stats ? `<div class="flow-stats">
+    <div class="flow-stat"><b>${stats.total}</b><span>${t('myWorkflows')}</span></div>
+    <div class="flow-stat"><b>${stats.enabled}</b><span>${t('flowStatEnabled')}</span></div>
+    <div class="flow-stat"><b>${stats.runsLast7d}</b><span>${t('flowStatRuns7d')}</span></div>
+    <div class="flow-stat"><b>${stats.successRate === null ? '—' : stats.successRate + '%'}</b><span>${t('flowStatSuccess')}</span></div>
+  </div>` : '';
+  const approvalsHtml = waitingRuns.length ? `<div class="section-title"><h2>✋ ${t('flowApprovalsTitle')}</h2><span>${waitingRuns.length}</span></div>` +
+    waitingRuns.map((r) => `<div class="flow-run"><p style="margin:0"><b>#${r.id}</b> ✋ ${esc(flowStatusLabel(r.status))} <span class="muted">· ${esc(r.trigger)} · ${esc(String(r.started_at).slice(0, 16))}</span></p>${flowRunActionsHtml(r)}</div>`).join('') : '';
+  const cards = list.length ? list.map((w) => {
+    const cfg = w.triggerConfig || {};
+    const token = w.trigger_type === 'webhook' ? String(cfg.token || '') : '';
+    const hookUrl = token ? location.origin + '/api/hooks/' + token : '';
+    const masked = token ? '/api/hooks/' + token.slice(0, 4) + '••••••' + token.slice(-4) : '';
+    const revealed = !!F.revealed[w.id];
+    return `<div class="card" style="margin-bottom:10px;cursor:default">
+      <div class="flow-wf-head"><h4 style="margin:0">${esc(w.name)}</h4>
+      <button class="switch" role="switch" aria-checked="${!!w.enabled}" aria-label="${esc(w.name)}" data-toggle-wf="${w.id}"></button></div>
+      <p class="muted" style="margin:4px 0 0">${esc(flowTriggerSummary(w))}${w.next_run_at ? ' · ' + esc(t('flowTrigNext', { when: esc(String(w.next_run_at).slice(0, 16).replace('T', ' ')) })) : ''}${w.enabled ? '' : ' · ' + esc(t('flowDisabledWord'))}</p>
+      <p class="muted" style="margin:4px 0 0">${(w.steps || []).map(flowStepLabel).join(' → ')}</p>
+      <p class="muted" style="margin:4px 0 0">${esc(t('flowRunsCount', { n: w.run_count || 0 }))}</p>
+      ${token ? `<p class="muted" style="margin:8px 0 0">${t('flowHookLabel')}</p>
+      <div class="flow-hook"><code>${esc(revealed ? hookUrl : masked)}</code>
+      <button class="link-btn" data-hook-toggle="${w.id}">${revealed ? t('flowHideBtn') : t('flowShowBtn')}</button>
+      <button class="link-btn" data-hook-copy="${w.id}" data-hook-url="${esc(hookUrl)}">${t('copyBtn')}</button></div>` : ''}
+      <div class="chat-bar"><input id="runInput-${w.id}" data-run-input="${w.id}" type="text" placeholder="${t('flowRunInput')}" value="${esc(F.runInputs[w.id] || '')}"><button class="btn" data-run-wf="${w.id}" style="padding:12px 16px">▶ ${t('flowRunBtn')}</button></div>
+      <div class="flow-wf-actions"><button class="btn ghosty" data-edit-wf="${w.id}">${t('editBtn')}</button>
+      <button class="btn danger" data-del-wf="${w.id}">${t('deleteBtn')}</button></div>
+    </div>`;
+  }).join('') : (workflows.length ? emptyState(t('flowNoMatchTitle'), t('flowNoMatchText')) : emptyState(t('flowEmptyTitle'), t('flowEmptyText')));
+  return `${statsHtml}${approvalsHtml}
+    <label class="search">${ICONS.search}<input id="flowSearch" type="search" placeholder="${t('flowSearchPh')}" value="${esc(F.query)}" aria-label="${t('flowSearchPh')}"></label>
+    <div class="row2" style="margin-bottom:12px">
+      <select id="flowFilterSel" style="${FLOW_SEL}"><option value="all" ${F.filter === 'all' ? 'selected' : ''}>${t('all')}</option><option value="enabled" ${F.filter === 'enabled' ? 'selected' : ''}>${t('flowFilterEnabled')}</option><option value="disabled" ${F.filter === 'disabled' ? 'selected' : ''}>${t('flowFilterDisabled')}</option></select>
+      <select id="flowSortSel" style="${FLOW_SEL}"><option value="newest" ${F.sort === 'newest' ? 'selected' : ''}>${t('flowSortNewest')}</option><option value="name" ${F.sort === 'name' ? 'selected' : ''}>${t('flowSortName')}</option><option value="runs" ${F.sort === 'runs' ? 'selected' : ''}>${t('flowSortRuns')}</option></select>
     </div>
-    <div class="field"><label>${t('flowStepText')}</label><input id="stepText" type="text" maxlength="1000" placeholder="${t('flowStepTextPh')}"></div>
-    <button class="btn" id="addStepBtn" style="width:100%;background:var(--surface2);color:var(--text);box-shadow:none;border:1px solid var(--border)">${t('flowAddStep')}</button>
-    <button class="btn" id="wfCreateBtn" style="width:100%;margin-top:10px">${t('createBtn')}</button>
+    <div class="section-title"><h2>${t('myWorkflows')}</h2><span>${list.length}</span></div>
+    ${cards}`;
+}
+function flowStepFieldsHtml(d) {
+  const num = (key, label, ph) => `<div class="field"><label>${label}</label><input data-sbind="${key}" type="number" value="${esc(d[key])}" ${ph ? `placeholder="${ph}"` : ''}></div>`;
+  const txt = (key, label, max) => `<div class="field"><label>${label}</label><input data-sbind="${key}" type="text" maxlength="${max || 1000}" value="${esc(d[key])}"></div>`;
+  const area = (key, label, rows) => `<div class="field"><label>${label}</label><textarea data-sbind="${key}" rows="${rows || 3}" style="${FLOW_TA}">${esc(d[key])}</textarea></div>`;
+  const tune = `<div class="row2">${num('retries', t('flowFieldRetries'))}${num('timeoutSec', t('flowFieldTimeoutSec'))}</div>`;
+  if (d.type === 'ai') return area('prompt', t('flowFieldPrompt'), 3) + tune;
+  if (d.type === 'tool') {
+    let f = '';
+    if (d.tool === 'calculator') f = txt('aExpression', t('flowFieldExpression'));
+    else if (d.tool === 'kb_search' || d.tool === 'web_search') f = txt('aQuery', t('flowFieldQuery'));
+    else if (d.tool === 'extract_url') f = txt('aUrl', t('flowFieldUrl'));
+    else if (d.tool === 'code_check') f = txt('aPath', t('flowFieldPath')) + area('aContent', t('flowFieldContent'), 4);
+    else if (d.tool === 'store_lookup') f = `<div class="field"><label>${t('flowFieldLookupType')}</label><select data-sbind="aStoreType" data-srerender="1" style="${FLOW_SEL}">
+      <option value="products" ${d.aStoreType === 'products' ? 'selected' : ''}>${t('flowLookupProducts')}</option><option value="orders" ${d.aStoreType === 'orders' ? 'selected' : ''}>${t('flowLookupOrders')}</option><option value="order" ${d.aStoreType === 'order' ? 'selected' : ''}>${t('flowLookupOrder')}</option></select></div>` +
+      (d.aStoreType === 'order' ? num('aOrderId', t('flowFieldOrderId')) : txt('aQuery', t('flowFieldQuery')));
+    else if (d.tool === 'social_lookup') f = `<div class="field"><label>${t('flowFieldLookupType')}</label><select data-sbind="aSocialType" style="${FLOW_SEL}">
+      <option value="page" ${d.aSocialType === 'page' ? 'selected' : ''}>${t('flowSocialPage')}</option><option value="posts" ${d.aSocialType === 'posts' ? 'selected' : ''}>${t('flowSocialPosts')}</option><option value="instagram" ${d.aSocialType === 'instagram' ? 'selected' : ''}>${t('flowSocialInstagram')}</option><option value="media" ${d.aSocialType === 'media' ? 'selected' : ''}>${t('flowSocialMedia')}</option></select></div>`;
+    else f = `<p class="muted" style="margin:8px 0 0">${t('flowNoArgs')}</p>`;
+    return f + tune;
+  }
+  if (d.type === 'condition') return txt('text', t('flowFieldText'), 200) + `<div class="row2">${num('inStep', t('flowFieldInStep'))}
+    <div class="field"><label>${t('flowFieldOnFalse')}</label><select data-sbind="onFalse" style="${FLOW_SEL}"><option value="stop" ${d.onFalse === 'stop' ? 'selected' : ''}>${t('flowOnFalseStop')}</option><option value="continue" ${d.onFalse === 'continue' ? 'selected' : ''}>${t('flowOnFalseContinue')}</option></select></div></div>`;
+  if (d.type === 'notify') return txt('text', t('flowFieldText'));
+  if (d.type === 'approval') return num('timeoutHours', t('flowFieldTimeoutHours'));
+  if (d.type === 'delay') return num('minutes', t('flowFieldMinutes'));
+  if (d.type === 'email') return txt('to', t('flowFieldTo'), 254) + txt('subject', t('flowFieldSubject'), 300) + area('body', t('flowFieldBody'), 4);
+  if (d.type === 'http') return `<div class="row2"><div class="field"><label>${t('flowFieldMethod')}</label><select data-sbind="method" style="${FLOW_SEL}">${['GET', 'POST', 'PUT', 'DELETE'].map((m) => `<option value="${m}" ${d.method === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>${txt('url', t('flowFieldUrl'), 2000)}</div>` + area('headersText', t('flowFieldHeaders'), 2) + area('bodyText', t('flowFieldBody'), 3);
+  return '';
+}
+function flowStepsListHtml(F) {
+  const steps = F.form.steps;
+  const row = (st, listKey, idx, num) => `<div class="flow-step ${F.editStep && F.editStep.list === listKey && F.editStep.idx === idx ? 'is-editing' : ''}">
+    <div class="flow-step-head"><span class="lbl">${num}. ${flowStepLabel(st)}</span>
+    <button data-step-move="-1" data-list="${listKey}" data-idx="${idx}" aria-label="up">↑</button>
+    <button data-step-move="1" data-list="${listKey}" data-idx="${idx}" aria-label="down">↓</button>
+    <button data-step-edit data-list="${listKey}" data-idx="${idx}" aria-label="edit">✎</button>
+    <button data-step-del data-list="${listKey}" data-idx="${idx}" aria-label="remove">✕</button></div>
+    ${st.type === 'condition' && Array.isArray(st.elseSteps) && listKey === 'main' ? `<div class="flow-else"><p class="flow-else-title">${t('flowElseTitle')}</p>${st.elseSteps.map((es, ei) => row(es, 'else-' + idx, ei, num + '.' + (ei + 1))).join('')}</div>` : ''}
+    ${st.type === 'condition' && Array.isArray(st.elseSteps) && listKey !== 'main' && st.elseSteps.length ? `<div class="flow-else"><p class="flow-else-title">${t('flowElseTitle')}</p>${st.elseSteps.map((es) => `<p class="muted" style="margin:2px 0">${flowStepLabel(es)}</p>`).join('')}</div>` : ''}
+  </div>`;
+  if (!steps.length) return `<p class="muted" style="margin:0 0 6px">${t('flowNeedSteps')}</p>`;
+  return steps.map((st, i) => row(st, 'main', i, i + 1)).join('');
+}
+function flowCreateTabHtml(F) {
+  const form = F.form; const d = F.step;
+  const tzList = FLOW_TIMEZONES.includes(form.timezone) ? FLOW_TIMEZONES : [form.timezone, ...FLOW_TIMEZONES];
+  const condIdx = form.steps.map((s, i) => (s.type === 'condition' ? i : -1)).filter((i) => i >= 0);
+  const triggerFields =
+    form.triggerType === 'schedule' ? `<div class="field"><label>${t('flowSchedKindLabel')}</label>
+      <select data-fbind="scheduleKind" data-frerender="1" style="${FLOW_SEL}">
+        <option value="interval" ${form.scheduleKind === 'interval' ? 'selected' : ''}>${t('flowSchedInterval')}</option>
+        <option value="daily" ${form.scheduleKind === 'daily' ? 'selected' : ''}>${t('flowSchedDaily')}</option>
+        <option value="weekly" ${form.scheduleKind === 'weekly' ? 'selected' : ''}>${t('flowSchedWeekly')}</option>
+        <option value="monthly" ${form.scheduleKind === 'monthly' ? 'selected' : ''}>${t('flowSchedMonthly')}</option></select></div>
+      ${form.scheduleKind === 'interval' ? `<div class="field"><label>${t('flowIntervalLabel')}</label><input data-fbind="intervalMinutes" type="number" min="5" max="1440" value="${esc(form.intervalMinutes)}"></div>` : `
+      <div class="row2"><div class="field"><label>${t('flowTimeLabel')}</label><input data-fbind="time" type="time" value="${esc(form.time)}"></div>
+      <div class="field"><label>${t('flowTimezoneLabel')}</label><select data-fbind="timezone" style="${FLOW_SEL}">${tzList.map((tz) => `<option value="${tz}" ${form.timezone === tz ? 'selected' : ''}>${tz}</option>`).join('')}</select></div></div>
+      ${form.scheduleKind === 'weekly' ? `<div class="field"><label>${t('flowWeekdayLabel')}</label><select data-fbind="weekday" style="${FLOW_SEL}">${[0, 1, 2, 3, 4, 5, 6].map((wd) => `<option value="${wd}" ${String(wd) === String(form.weekday) ? 'selected' : ''}>${flowWeekdayName(wd)}</option>`).join('')}</select></div>` : ''}
+      ${form.scheduleKind === 'monthly' ? `<div class="field"><label>${t('flowDayOfMonthLabel')}</label><input data-fbind="dayOfMonth" type="number" min="1" max="31" value="${esc(form.dayOfMonth)}"></div>` : ''}`}` :
+    form.triggerType === 'webhook' ? `<div class="field"><label>${t('flowWebhookSecretLabel')}</label><input data-fbind="webhookSecret" type="password" autocomplete="off" value="${esc(form.webhookSecret)}" placeholder="${t('flowWebhookSecretPh')}">${form.hasWebhookSecret ? `<p class="muted" style="margin:4px 0 0">${t('flowWebhookSecretKeep')}</p>` : ''}</div>` : '';
+  return `
+    ${form.mode === 'edit' ? `<div class="flow-run" style="display:flex;align-items:center;gap:10px"><span style="flex:1">${t('flowEditingNote')}</span><button class="link-btn" id="flowCancelEdit">${t('flowCancelEdit')}</button></div>` : ''}
+    <div class="section-title"><h2>${form.mode === 'edit' ? t('flowEditTitle') : t('flowNewTitle')}</h2></div>
+    <div class="field"><label>${t('flowNameLabel')}</label><input data-fbind="name" type="text" maxlength="80" value="${esc(form.name)}"></div>
+    <div class="field"><label>${t('flowTriggerLabel')}</label>
+      <select data-fbind="triggerType" data-frerender="1" style="${FLOW_SEL}">
+        <option value="manual" ${form.triggerType === 'manual' ? 'selected' : ''}>${t('triggerManual')}</option>
+        <option value="schedule" ${form.triggerType === 'schedule' ? 'selected' : ''}>${t('triggerSchedule')}</option>
+        <option value="webhook" ${form.triggerType === 'webhook' ? 'selected' : ''}>${t('triggerWebhook')}</option>
+      </select></div>
+    ${triggerFields}
+    <div class="section-title"><h2>${t('flowStepsTitle')}</h2><span>${form.steps.length}</span></div>
+    <div id="wfStepsList">${flowStepsListHtml(F)}</div>
+    <div class="card" style="cursor:default;margin-top:12px">
+      ${F.editStep ? `<p class="muted" style="margin:0 0 6px">${t('flowEditingStep', { n: F.editStep.idx + 1 })}</p>` : ''}
+      ${condIdx.length && !F.editStep ? `<div class="field"><label>${t('flowAddToLabel')}</label>
+        <select data-sbind="target" data-srerender="1" style="${FLOW_SEL}">
+          <option value="main" ${d.target === 'main' ? 'selected' : ''}>${t('flowAddToMain')}</option>
+          ${condIdx.map((i) => `<option value="${i}" ${String(d.target) === String(i) ? 'selected' : ''}>${t('flowAddToElse', { n: i + 1 })}</option>`).join('')}
+        </select></div>` : ''}
+      ${String(d.target) !== 'main' && !F.editStep ? `<p class="muted" style="margin:0 0 6px">${t('flowElseNoNested')}</p>` : ''}
+      <div class="row2">
+        <div class="field"><label>${t('flowStepType')}</label>
+          <select data-sbind="type" data-srerender="1" style="${FLOW_SEL}">
+            ${[['ai', '🤖 ' + t('flowTypeAi')], ['tool', '🛠️ ' + t('flowTypeTool')], ['condition', '🔀 ' + t('flowTypeCondition')], ['notify', '🔔 ' + t('flowTypeNotify')], ['approval', '✋ ' + t('flowTypeApproval')], ['delay', '⏱️ ' + t('flowTypeDelay')], ['email', '✉️ ' + t('flowTypeEmail')], ['http', '🌐 ' + t('flowTypeHttp')]].map(([v, l]) => `<option value="${v}" ${d.type === v ? 'selected' : ''} ${String(d.target) !== 'main' && v === 'condition' ? 'disabled' : ''}>${l}</option>`).join('')}
+          </select></div>
+        ${d.type === 'tool' ? `<div class="field"><label>${t('flowStepTool')}</label>
+          <select data-sbind="tool" data-srerender="1" style="${FLOW_SEL}">${FLOW_TOOLS.map((tl) => `<option value="${tl}" ${d.tool === tl ? 'selected' : ''}>${t('flowTool_' + tl)}</option>`).join('')}</select></div>` : ''}
+      </div>
+      <div id="flowStepFields">${flowStepFieldsHtml(d)}</div>
+      <p class="muted" style="margin:8px 0 0">${t('flowVarsHint')}</p>
+      <button class="btn ghosty" id="addStepBtn" style="width:100%">${F.editStep ? t('flowUpdateStep') : t('flowAddStep')}</button>
+      ${F.editStep ? `<button class="link-btn" id="flowCancelStepEdit" style="margin-top:6px">${t('flowCancelEdit')}</button>` : ''}
+    </div>
+    <button class="btn" id="wfCreateBtn" style="width:100%">${form.mode === 'edit' ? t('saveBtn') : t('createBtn')}</button>`;
+}
+function flowDraftStepFieldsHtml(st, i) {
+  const inp = (field, val, type, label) => `<div class="field"><label>${label}</label><input data-didx="${i}" data-dfield="${field}" type="${type || 'text'}" value="${esc(val ?? '')}"></div>`;
+  const area = (field, val, label) => `<div class="field"><label>${label}</label><textarea data-didx="${i}" data-dfield="${field}" rows="3" style="${FLOW_TA}">${esc(val ?? '')}</textarea></div>`;
+  if (st.type === 'ai') return area('prompt', st.prompt, t('flowFieldPrompt')) + inp('retries', st.retries, 'number', t('flowFieldRetries'));
+  if (st.type === 'tool') return `<p class="muted" style="margin:4px 0 0">🛠️ ${esc(t('flowTool_' + st.tool))} · <code>${esc(JSON.stringify(st.args || {}))}</code></p>`;
+  if (st.type === 'condition') return inp('text', st.text, 'text', t('flowFieldText')) + (Array.isArray(st.elseSteps) && st.elseSteps.length ? `<div class="flow-else"><p class="flow-else-title">${t('flowElseTitle')}</p>${st.elseSteps.map((es) => `<p class="muted" style="margin:2px 0">${flowStepLabel(es)}</p>`).join('')}</div>` : '');
+  if (st.type === 'notify') return inp('text', st.text, 'text', t('flowFieldText'));
+  if (st.type === 'approval') return inp('timeoutHours', st.timeoutHours, 'number', t('flowFieldTimeoutHours'));
+  if (st.type === 'delay') return inp('minutes', st.minutes, 'number', t('flowFieldMinutes'));
+  if (st.type === 'email') return inp('to', st.to, 'text', t('flowFieldTo')) + inp('subject', st.subject, 'text', t('flowFieldSubject')) + area('body', st.body, t('flowFieldBody'));
+  if (st.type === 'http') return inp('url', st.url, 'text', t('flowFieldUrl')) + area('body', st.body, t('flowFieldBody'));
+  return '';
+}
+function flowAiTabHtml(F) {
+  const dr = F.draft;
+  const draftHtml = dr ? `
+    <div class="section-title"><h2>${t('flowAiDraftTitle')}</h2></div>
+    ${dr.warnings && dr.warnings.length ? `<div class="card" style="cursor:default;margin-bottom:10px"><h4 style="margin:0 0 6px">⚠️ ${t('flowAiWarningsTitle')}</h4>${dr.warnings.map((w) => `<p class="muted" style="margin:4px 0">${esc(w)}</p>`).join('')}</div>` : ''}
+    <div class="field"><label>${t('flowNameLabel')}</label><input data-dname="1" type="text" maxlength="80" value="${esc(dr.draft.name || '')}"></div>
+    <p class="muted" style="margin:0 0 8px">${esc(flowTriggerSummary({ trigger_type: dr.draft.triggerType, triggerConfig: dr.draft, scheduleKind: dr.draft.scheduleKind, time: dr.draft.time, timezone: dr.draft.timezone }))}</p>
+    <p class="muted" style="margin:0 0 8px">${t('flowAiFieldNote')}</p>
+    ${dr.draft.steps.map((st, i) => `<div class="flow-step"><div class="flow-step-head"><span class="lbl">${i + 1}. ${flowStepLabel(st)}</span><button data-draft-del="${i}" aria-label="remove">✕</button></div>${flowDraftStepFieldsHtml(st, i)}</div>`).join('')}
+    <button class="btn" id="flowAiSave" style="width:100%">${t('flowAiSaveBtn')}</button>
+    <button class="btn ghosty" id="flowAiDiscard" style="width:100%;margin-top:8px">${t('flowAiDiscardBtn')}</button>` : '';
+  return `
+    <div class="section-title"><h2>🤖 ${t('flowAiTitle')}</h2></div>
+    <p class="muted" style="margin:0 2px 10px">${t('flowAiIntro')}</p>
+    <div class="field"><textarea id="flowAiPrompt" rows="3" style="${FLOW_TA}" placeholder="${t('flowAiPromptPh')}">${esc(F.aiPrompt)}</textarea></div>
+    <button class="btn" id="flowAiBuild" style="width:100%" ${F.aiBusy ? 'disabled' : ''}>${F.aiBusy ? t('flowAiBuilding') : t('flowAiBuildBtn')}</button>
+    ${draftHtml}`;
+}
+function flowHistoryTabHtml(F, workflows) {
+  const h = F.hist;
+  const items = h.items.map((r) => {
+    const ctx = (() => { try { return JSON.parse(r.context_json); } catch { return {}; } })();
+    const open = h.openId === r.id;
+    const detail = open ? (h.openSteps ? `<div class="flow-run-detail"><p class="muted" style="margin:0 0 4px">${t('flowHistStepsTitle')}</p>${h.openSteps.length ? h.openSteps.map((s) => `<div class="flow-run-step"><b>${esc(s.step_path)}</b> ${flowStatusIcon(s.status)} ${esc(flowStatusLabel(s.status))} · ${esc(s.step_type)}${s.attempts > 1 ? ' · ' + esc(t('flowHistAttempts', { n: s.attempts })) : ''}${s.output ? `<pre>${esc(String(s.output).slice(0, 500))}</pre>` : ''}${s.error ? `<pre style="color:#ff8fa3">${esc(String(s.error).slice(0, 500))}</pre>` : ''}</div>`).join('') : `<p class="muted" style="margin:0">${t('flowHistEmpty')}</p>`}</div>` : `<p class="muted" style="margin:6px 0 0">${t('thinking')}</p>`) : '';
+    return `<div class="flow-run"><p style="margin:0"><b>#${r.id}</b> ${flowStatusIcon(r.status)} ${esc(flowStatusLabel(r.status))} <span class="muted">· ${esc(r.workflow_name || ('#' + r.workflow_id))} · ${esc(r.trigger)} · ${esc(String(r.started_at).slice(0, 16))}${flowRunDuration(r) ? ' · ' + flowRunDuration(r) : ''}</span></p>
+    ${ctx.note ? `<p class="muted" style="margin:4px 0 0">${esc(ctx.note)}</p>` : ''}
+    ${r.error ? `<p class="form-msg err" style="margin:4px 0 0;text-align:left">${esc(r.error)}</p>` : ''}
+    ${flowRunActionsHtml(r)}
+    <button class="link-btn" data-hopen="${r.id}" style="margin-top:6px">${t('flowHistStepsTitle')} ${open ? '▴' : '▾'}</button>${detail}</div>`;
+  }).join('');
+  return `
+    <div class="row2" style="margin-bottom:12px">
+      <select id="flowHistWf" style="${FLOW_SEL}"><option value="">${t('flowHistAllWorkflows')}</option>${workflows.map((w) => `<option value="${w.id}" ${String(h.workflowId) === String(w.id) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
+      <select id="flowHistStatus" style="${FLOW_SEL}"><option value="">${t('flowHistAllStatuses')}</option>${FLOW_RUN_STATUSES.map((s) => `<option value="${s}" ${h.status === s ? 'selected' : ''}>${esc(flowStatusLabel(s))}</option>`).join('')}</select>
+    </div>
+    ${h.items.length ? items : `<p class="muted">${t('flowHistEmpty')}</p>`}
+    ${h.items.length < h.total ? `<button class="btn ghosty" id="flowHistMore" style="width:100%">${t('flowHistLoadMore')} (${h.items.length}/${h.total})</button>` : ''}`;
+}
+function flowIntegrationsTabHtml(F, data) {
+  if (!data) return `<p class="muted">${t('loadError')}</p>`;
+  const chip = (it) => it.kind === 'action'
+    ? (it.connected ? `<span class="tool-badge ok">${t('flowAvailable')}</span>` : `<span class="tool-badge pend">${t('flowNotConnected')}</span>`)
+    : (it.connected ? `<span class="tool-badge ok">${t('flowConnected')}</span>` : `<span class="tool-badge pend">${t('flowNotConnected')}</span>`);
+  return `
+    <p class="muted" style="margin:0 2px 12px">${t('flowIntIntro')}</p>
+    ${!data.vaultConfigured ? `<div class="card" style="cursor:default;margin-bottom:10px"><p class="muted" style="margin:0">${t('flowVaultOff')}</p></div>` : ''}
+    ${data.integrations.map((it) => `<div class="card" style="cursor:default;margin-bottom:10px">
+      <div class="flow-wf-head"><h4 style="margin:0">${esc(it.name)}</h4><span>${chip(it)}${it.flowUsable ? '' : ` <span class="tool-badge pend">${t('flowNotUsable')}</span>`}</span></div>
+      <p class="muted" style="margin:6px 0 0">${esc(it.detail)}</p>
+      ${it.connections && it.connections.length ? it.connections.map((c) => `<p class="muted" style="margin:4px 0 0">🔐 ${esc(c.label || it.name)} ····${esc(c.secretHint)}${c.lastUsedAt ? ' · ' + esc(String(c.lastUsedAt).slice(0, 10)) : ''}</p>`).join('') : ''}
+      ${it.kind === 'connector' && !it.connected ? `<button class="btn ghosty" data-flow-manage="1" style="width:100%;margin-top:10px">${t('flowManageBtn')}</button>` : ''}
+    </div>`).join('')}`;
+}
+function flowSettingsTabHtml(F, notes, unread, reminders, settings) {
+  return `
+    ${settings ? `<div class="list" style="margin-bottom:14px"><div class="switch-row"><span>${t('flowNotifPref')}<small>${t('flowNotifPrefSub')}</small></span>
+    <button class="switch" id="flowNotifSwitch" role="switch" aria-checked="${!!settings.notifications}" aria-label="${t('flowNotifPref')}"></button></div></div>` : ''}
+    ${unread ? `<div class="card" style="cursor:default;margin-bottom:12px"><h4 style="margin:0 0 6px">🔔 ${t('notificationsTitle')} (${unread})</h4>${notes.slice(0, 5).map((n) => `<p style="margin:4px 0"><b>${esc(n.title)}</b><br><span class="muted">${esc(n.body)}</span></p>`).join('')}<button class="btn" id="markReadBtn" style="width:100%;margin-top:6px">${t('markReadBtn')}</button></div>` : ''}
     <div class="section-title"><h2>⏰ ${t('remindersTitle')}</h2></div>
     ${reminders.length ? reminders.map((r) => `<div class="row-card"><span class="tile t-flow">⏰</span><span><h3>${esc(r.text)}</h3><p>${esc(String(r.due_at).slice(0, 16).replace('T', ' '))}${r.done_at ? ' · ✅' : ''}</p></span>${!r.done_at ? `<button class="btn" data-rem-done="${r.id}" style="margin:0 0 0 auto;padding:8px 14px">${t('doneBtn')}</button>` : ''}</div>`).join('') : `<p class="muted">${t('remindersEmpty')}</p>`}
     <div class="chat-bar" style="margin-top:10px"><input id="remText" type="text" maxlength="500" placeholder="${t('reminderTextPh')}"><input id="remWhen" type="datetime-local" style="max-width:190px"><button class="btn" id="remAddBtn" style="padding:12px 16px">${t('addBtn')}</button></div>`;
-  const msg = (text, ok) => { const m = document.getElementById('flowMsg'); if (m) { m.textContent = text; m.className = 'form-msg' + (ok ? ' ok' : ' err'); } };
-  const mr = document.getElementById('markReadBtn');
-  if (mr) mr.onclick = async () => { await apiSend('/api/notifications/read', 'POST', {}); flowView(); };
+}
+
+async function flowView(opts) {
+  const keepScroll = !!(opts && opts.keepScroll);
+  const prevY = window.scrollY;
+  navRegister('flow', () => flowView());
+  state.view = 'flow';
+  const F = flowUi();
+  if (!F.form) { F.form = flowBlankForm(); F.step = flowBlankStep(); }
+  const tok = (state.flowTok = (state.flowTok || 0) + 1);
+  const [wf, nt, rm] = await Promise.all([apiGet('/api/workflows'), apiGet('/api/notifications'), apiGet('/api/reminders')]);
+  if (state.view !== 'flow' || tok !== state.flowTok) return;
+  const workflows = wf.ok ? wf.data.workflows : [];
+  const recentRuns = wf.ok ? wf.data.runs : [];
+  const notes = nt.ok ? nt.data.notifications : [];
+  const unread = nt.ok ? nt.data.unread : 0;
+  const reminders = rm.ok ? rm.data.reminders : [];
+  let stats = null; let integrations = null; let settings = null;
+  if (F.tab === 'flows') { const r = await apiGet('/api/flow/stats'); if (r.ok) stats = r.data; }
+  if (F.tab === 'integrations') { const r = await apiGet('/api/flow/integrations'); if (r.ok) integrations = r.data; }
+  if (F.tab === 'settings') { const r = await apiGet('/api/me/summary'); if (r.ok) settings = r.data.settings; }
+  if (F.tab === 'history' && !F.hist.loaded) await flowLoadHistory(F, false);
+  if (state.view !== 'flow' || tok !== state.flowTok) return;
+  const waitingRuns = recentRuns.filter((r) => r.status === 'waiting_approval');
+  const tabs = [['flows', t('myWorkflows')], ['create', F.form.mode === 'edit' ? t('flowEditTitle') : t('flowTabCreate')], ['ai', t('flowTabAi')], ['history', t('flowTabHistory')], ['integrations', t('flowTabIntegrations')], ['settings', t('flowTabSettings') + (unread ? ' (' + unread + ')' : '')]];
+  const body = F.tab === 'flows' ? flowFlowsTabHtml(F, workflows, stats, waitingRuns)
+    : F.tab === 'create' ? flowCreateTabHtml(F)
+    : F.tab === 'ai' ? flowAiTabHtml(F)
+    : F.tab === 'history' ? flowHistoryTabHtml(F, workflows)
+    : F.tab === 'integrations' ? flowIntegrationsTabHtml(F, integrations)
+    : flowSettingsTabHtml(F, notes, unread, reminders, settings);
+  $app.innerHTML = `
+    <div class="section-title" style="margin-top:6px"><h2>⚡ ${t('flowTitle')}</h2><span>${workflows.length}</span></div>
+    <p class="muted" style="margin:0 2px 12px">${t('flowIntro')}</p>
+    <div class="flow-tabs" role="group">${tabs.map(([k, label]) => `<button data-ftab="${k}" aria-pressed="${F.tab === k}">${esc(label)}</button>`).join('')}</div>
+    <p class="form-msg${F.msg ? (F.msg.ok ? ' ok' : ' err') : ''}" id="flowMsg">${F.msg ? esc(F.msg.text) : ''}</p>
+    ${body}`;
+  const msg = (text, ok) => { F.msg = text ? { text, ok: !!ok } : null; const m = document.getElementById('flowMsg'); if (m) { m.textContent = text || ''; m.className = 'form-msg' + (text ? (ok ? ' ok' : ' err') : ''); } };
+  const invalidateHist = () => { F.hist.loaded = false; F.hist.items = []; F.hist.openId = null; F.hist.openSteps = null; };
+  $app.querySelectorAll('[data-ftab]').forEach((b) => b.onclick = () => { F.tab = b.dataset.ftab; F.msg = null; haptic('select'); flowView(); });
+  /* ---- run actions (shared by My Flows approvals + History) ---- */
+  $app.querySelectorAll('[data-approve]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/runs/' + b.dataset.approve + '/approve', 'POST', {}); invalidateHist(); flowView({ keepScroll: true }); });
+  $app.querySelectorAll('[data-reject]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/runs/' + b.dataset.reject + '/reject', 'POST', {}); invalidateHist(); flowView({ keepScroll: true }); });
+  $app.querySelectorAll('[data-retry]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/runs/' + b.dataset.retry + '/retry', 'POST', {}); invalidateHist(); flowView({ keepScroll: true }); });
+  $app.querySelectorAll('[data-cancel-run]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/runs/' + b.dataset.cancelRun + '/cancel', 'POST', {}); invalidateHist(); flowView({ keepScroll: true }); });
+  /* ---- My Flows tab ---- */
+  const si = document.getElementById('flowSearch');
+  if (si) si.addEventListener('input', () => { F.query = si.value; const pos = si.selectionStart; flowView({ keepScroll: true }).then(() => { const n = document.getElementById('flowSearch'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch { /* noop */ } } }); });
+  const fSel = document.getElementById('flowFilterSel'); if (fSel) fSel.onchange = () => { F.filter = fSel.value; flowView({ keepScroll: true }); };
+  const sSel = document.getElementById('flowSortSel'); if (sSel) sSel.onchange = () => { F.sort = sSel.value; flowView({ keepScroll: true }); };
+  $app.querySelectorAll('[data-run-input]').forEach((el) => el.addEventListener('input', () => { F.runInputs[el.dataset.runInput] = el.value; }));
   $app.querySelectorAll('[data-run-wf]').forEach((b) => b.onclick = async () => {
     const id = b.dataset.runWf;
-    const input = document.getElementById('runInput-' + id).value;
+    const input = (document.getElementById('runInput-' + id) || {}).value || '';
     const r = await apiSend('/api/workflows/' + id + '/run', 'POST', { input });
-    if (!r.ok) msg(et(r.data.error) || t('loadError'), false);
+    if (!r.ok) msg(et(r.data.error) || t('loadError'), false); else msg(null);
+    invalidateHist();
+    flowView({ keepScroll: true });
+  });
+  $app.querySelectorAll('[data-toggle-wf]').forEach((b) => b.onclick = async () => {
+    const w = workflows.find((x) => String(x.id) === b.dataset.toggleWf);
+    if (!w) return;
+    const next = !w.enabled;
+    const r = await apiSend('/api/workflows/' + w.id, 'PUT', { enabled: next });
+    if (!r.ok) { msg(et(r.data.error) || t('loadError'), false); return; }
+    msg(null);
+    flowView({ keepScroll: true });
+  });
+  $app.querySelectorAll('[data-edit-wf]').forEach((b) => b.onclick = () => {
+    const w = workflows.find((x) => String(x.id) === b.dataset.editWf);
+    if (!w) return;
+    F.form = flowFormFromWorkflow(w); F.step = flowBlankStep(); F.editStep = null; F.msg = null; F.tab = 'create';
+    haptic('select');
     flowView();
   });
-  $app.querySelectorAll('[data-del-wf]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/' + b.dataset.delWf, 'DELETE', {}); flowView(); });
-  $app.querySelectorAll('[data-approve]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/runs/' + b.dataset.approve + '/approve', 'POST', {}); flowView(); });
-  $app.querySelectorAll('[data-reject]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/runs/' + b.dataset.reject + '/reject', 'POST', {}); flowView(); });
-  $app.querySelectorAll('[data-retry]').forEach((b) => b.onclick = async () => { await apiSend('/api/workflows/runs/' + b.dataset.retry + '/retry', 'POST', {}); flowView(); });
-  $app.querySelectorAll('[data-rem-done]').forEach((b) => b.onclick = async () => { await apiSend('/api/reminders/' + b.dataset.remDone + '/done', 'POST', {}); flowView(); });
-  document.getElementById('wfTrigger').onchange = (e) => { document.getElementById('wfIntervalWrap').style.display = e.target.value === 'schedule' ? '' : 'none'; };
-  document.getElementById('addStepBtn').onclick = () => {
-    const type = document.getElementById('stepType').value;
-    const tool = document.getElementById('stepTool').value;
-    const text = document.getElementById('stepText').value.trim();
-    // Text-based steps need their text — say so instead of silently
-    // doing nothing (live audit 2026-12-03: an empty tap looked dead).
-    if ((type === 'ai' || type === 'condition' || type === 'notify') && !text) {
-      msg(t('flowStepTextRequired'), false);
-      document.getElementById('stepText').focus();
-      return;
+  $app.querySelectorAll('[data-del-wf]').forEach((b) => b.onclick = () => {
+    const w = workflows.find((x) => String(x.id) === b.dataset.delWf);
+    if (!w) return;
+    openConfirm({ title: t('deleteBtn'), text: t('flowDeleteConfirm', { name: w.name }), okLabel: t('deleteBtn'), onOk: async () => { const r = await apiSend('/api/workflows/' + w.id, 'DELETE', {}); if (!r.ok) return false; invalidateHist(); flowView({ keepScroll: true }); return true; } });
+  });
+  $app.querySelectorAll('[data-hook-toggle]').forEach((b) => b.onclick = () => { const id = b.dataset.hookToggle; F.revealed[id] = !F.revealed[id]; flowView({ keepScroll: true }); });
+  $app.querySelectorAll('[data-hook-copy]').forEach((b) => b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.hookUrl); const old = b.textContent; b.textContent = '✓ ' + t('copiedMsg'); setTimeout(() => { b.textContent = old; }, 1600); } catch { /* clipboard unavailable */ } });
+  /* ---- Create / Edit tab ---- */
+  $app.querySelectorAll('[data-fbind]').forEach((el) => {
+    el.addEventListener('input', () => { F.form[el.dataset.fbind] = el.value; });
+    el.addEventListener('change', () => { F.form[el.dataset.fbind] = el.value; if (el.dataset.frerender) flowView({ keepScroll: true }); });
+  });
+  $app.querySelectorAll('[data-sbind]').forEach((el) => {
+    el.addEventListener('input', () => { F.step[el.dataset.sbind] = el.value; });
+    el.addEventListener('change', () => { F.step[el.dataset.sbind] = el.value; if (el.dataset.srerender) flowView({ keepScroll: true }); });
+  });
+  const flowListOf = (listKey) => {
+    if (listKey === 'main') return F.form.steps;
+    const cond = F.form.steps[Number(listKey.slice(5))];
+    return cond && Array.isArray(cond.elseSteps) ? cond.elseSteps : null;
+  };
+  $app.querySelectorAll('[data-step-move]').forEach((b) => b.onclick = () => {
+    const list = flowListOf(b.dataset.list); if (!list) return;
+    const i = Number(b.dataset.idx); const j = i + Number(b.dataset.stepMove);
+    if (j < 0 || j >= list.length) return;
+    const tmp = list[i]; list[i] = list[j]; list[j] = tmp;
+    if (F.editStep && F.editStep.list === b.dataset.list) { if (F.editStep.idx === i) F.editStep.idx = j; else if (F.editStep.idx === j) F.editStep.idx = i; }
+    else if (F.editStep && b.dataset.list === 'main') { F.editStep = null; F.step = flowBlankStep(); }
+    flowView({ keepScroll: true });
+  });
+  $app.querySelectorAll('[data-step-edit]').forEach((b) => b.onclick = () => {
+    const list = flowListOf(b.dataset.list); const st = list && list[Number(b.dataset.idx)];
+    if (!st) return;
+    F.step = flowStepToDraft(st);
+    F.editStep = { list: b.dataset.list, idx: Number(b.dataset.idx) };
+    flowView({ keepScroll: true });
+  });
+  $app.querySelectorAll('[data-step-del]').forEach((b) => b.onclick = () => {
+    const list = flowListOf(b.dataset.list); if (!list) return;
+    const idx = Number(b.dataset.idx);
+    list.splice(idx, 1);
+    if (F.editStep && F.editStep.list === b.dataset.list) {
+      if (F.editStep.idx === idx) { F.editStep = null; F.step = flowBlankStep(); }
+      else if (F.editStep.idx > idx) F.editStep.idx -= 1;
+    } else if (F.editStep && b.dataset.list === 'main') { F.editStep = null; F.step = flowBlankStep(); }
+    flowView({ keepScroll: true });
+  });
+  const cancelStepEdit = document.getElementById('flowCancelStepEdit');
+  if (cancelStepEdit) cancelStepEdit.onclick = () => { F.editStep = null; F.step = flowBlankStep(); flowView({ keepScroll: true }); };
+  const addStepBtn = document.getElementById('addStepBtn');
+  if (addStepBtn) addStepBtn.onclick = () => {
+    const d = F.step;
+    const errKey = flowStepErrorKey(d);
+    if (errKey === 'flowStepTextRequired') { msg(t('flowStepTextRequired'), false); return; }
+    if (errKey) { msg(t(errKey), false); return; }
+    const built = flowBuildStep(d);
+    if (F.editStep) {
+      const list = flowListOf(F.editStep.list);
+      if (!list) { F.editStep = null; return; }
+      if (built.type === 'condition' && list[F.editStep.idx] && Array.isArray(list[F.editStep.idx].elseSteps)) built.elseSteps = list[F.editStep.idx].elseSteps;
+      list[F.editStep.idx] = built;
+      F.editStep = null;
+    } else if (String(d.target) === 'main') {
+      F.form.steps.push(built);
+    } else {
+      const cond = F.form.steps[Number(d.target)];
+      if (cond && cond.type === 'condition') { if (!Array.isArray(cond.elseSteps)) cond.elseSteps = []; cond.elseSteps.push(built); }
     }
-    if (type === 'ai') state.flowSteps.push({ type: 'ai', prompt: text });
-    else if (type === 'tool') state.flowSteps.push({ type: 'tool', tool, args: tool === 'calculator' ? { expression: text || '1+1' } : { query: text, expression: text, path: 'main.js', content: text } });
-    else if (type === 'condition') state.flowSteps.push({ type: 'condition', text });
-    else if (type === 'notify') state.flowSteps.push({ type: 'notify', text });
-    else state.flowSteps.push({ type: 'approval' });
-    document.getElementById('stepText').value = '';
-    flowView();
+    F.step = flowBlankStep();
+    msg(null);
+    flowView({ keepScroll: true });
   };
-  $app.querySelectorAll('[data-del-step]').forEach((a) => a.onclick = (e) => { e.preventDefault(); state.flowSteps.splice(Number(a.dataset.delStep), 1); flowView(); });
-  document.getElementById('wfCreateBtn').onclick = async () => {
-    const name = document.getElementById('wfName').value.trim();
-    if (!name || !state.flowSteps.length) { msg(t('flowNeedSteps'), false); return; }
-    const r = await apiSend('/api/workflows', 'POST', { name, triggerType: document.getElementById('wfTrigger').value, intervalMinutes: Number(document.getElementById('wfInterval').value || 60), steps: state.flowSteps });
+  const cancelEdit = document.getElementById('flowCancelEdit');
+  if (cancelEdit) cancelEdit.onclick = () => { F.form = flowBlankForm(); F.step = flowBlankStep(); F.editStep = null; F.tab = 'flows'; flowView(); };
+  const wfSave = document.getElementById('wfCreateBtn');
+  if (wfSave) wfSave.onclick = async () => {
+    const form = F.form;
+    const name = form.name.trim();
+    if (!name || !form.steps.length) { msg(t('flowNeedSteps'), false); return; }
+    const body = { name, steps: form.steps, triggerType: form.triggerType };
+    if (form.triggerType === 'schedule') {
+      body.scheduleKind = form.scheduleKind;
+      if (form.scheduleKind === 'interval') body.intervalMinutes = Number(form.intervalMinutes || 60);
+      else {
+        body.time = form.time || '09:00'; body.timezone = form.timezone;
+        if (form.scheduleKind === 'weekly') body.weekday = Number(form.weekday);
+        if (form.scheduleKind === 'monthly') body.dayOfMonth = Number(form.dayOfMonth);
+      }
+    }
+    if (form.triggerType === 'webhook' && form.webhookSecret) body.webhookSecret = form.webhookSecret;
+    const r = form.mode === 'edit' ? await apiSend('/api/workflows/' + form.id, 'PUT', body) : await apiSend('/api/workflows', 'POST', body);
     if (!r.ok) { msg(et(r.data.error) || t('loadError'), false); return; }
-    state.flowSteps = [];
+    F.form = flowBlankForm(); F.step = flowBlankStep(); F.editStep = null; F.tab = 'flows';
+    F.msg = { text: t('flowSavedOk'), ok: true };
     flowView();
   };
-  document.getElementById('remAddBtn').onclick = async () => {
+  /* ---- AI Builder tab ---- */
+  const aiPrompt = document.getElementById('flowAiPrompt');
+  if (aiPrompt) aiPrompt.addEventListener('input', () => { F.aiPrompt = aiPrompt.value; });
+  const aiBuild = document.getElementById('flowAiBuild');
+  if (aiBuild) aiBuild.onclick = async () => {
+    if (!F.aiPrompt.trim() || F.aiBusy) return;
+    F.aiBusy = true;
+    flowView({ keepScroll: true });
+    const r = await apiSend('/api/flow/ai-build', 'POST', { prompt: F.aiPrompt.trim() });
+    F.aiBusy = false;
+    if (r.ok) { F.draft = r.data; F.msg = null; }
+    else { F.draft = null; msg(et(r.data.error) || t('loadError'), false); }
+    flowView({ keepScroll: true });
+  };
+  const dName = $app.querySelector('[data-dname]');
+  if (dName) dName.addEventListener('input', () => { if (F.draft) F.draft.draft.name = dName.value; });
+  $app.querySelectorAll('[data-didx]').forEach((el) => el.addEventListener('input', () => {
+    if (!F.draft) return;
+    const st = F.draft.draft.steps[Number(el.dataset.didx)];
+    if (!st) return;
+    const field = el.dataset.dfield;
+    if (['minutes', 'timeoutHours', 'retries'].includes(field)) { const n = Number(el.value); if (el.value === '' || !Number.isFinite(n)) delete st[field]; else st[field] = n; }
+    else st[field] = el.value;
+  }));
+  $app.querySelectorAll('[data-draft-del]').forEach((b) => b.onclick = () => { if (!F.draft) return; F.draft.draft.steps.splice(Number(b.dataset.draftDel), 1); flowView({ keepScroll: true }); });
+  const aiSave = document.getElementById('flowAiSave');
+  if (aiSave) aiSave.onclick = async () => {
+    if (!F.draft) return;
+    if (!F.draft.draft.steps.length || !String(F.draft.draft.name || '').trim()) { msg(t('flowNeedSteps'), false); return; }
+    const r = await apiSend('/api/workflows', 'POST', F.draft.draft);
+    if (!r.ok) { msg(et(r.data.error) || t('loadError'), false); return; }
+    F.draft = null; F.aiPrompt = ''; F.tab = 'flows';
+    F.msg = { text: t('flowAiSavedOk'), ok: true };
+    flowView();
+  };
+  const aiDiscard = document.getElementById('flowAiDiscard');
+  if (aiDiscard) aiDiscard.onclick = () => { F.draft = null; F.msg = null; flowView({ keepScroll: true }); };
+  /* ---- History tab ---- */
+  const hWf = document.getElementById('flowHistWf'); if (hWf) hWf.onchange = () => { F.hist.workflowId = hWf.value; invalidateHist(); flowView({ keepScroll: true }); };
+  const hSt = document.getElementById('flowHistStatus'); if (hSt) hSt.onchange = () => { F.hist.status = hSt.value; invalidateHist(); flowView({ keepScroll: true }); };
+  const hMore = document.getElementById('flowHistMore'); if (hMore) hMore.onclick = async () => { await flowLoadHistory(F, true); flowView({ keepScroll: true }); };
+  $app.querySelectorAll('[data-hopen]').forEach((b) => b.onclick = async () => {
+    const id = Number(b.dataset.hopen);
+    if (F.hist.openId === id) { F.hist.openId = null; F.hist.openSteps = null; flowView({ keepScroll: true }); return; }
+    F.hist.openId = id; F.hist.openSteps = null;
+    flowView({ keepScroll: true });
+    const r = await apiGet('/api/workflows/runs/' + id);
+    if (state.view === 'flow' && F.hist.openId === id) { F.hist.openSteps = r.ok ? r.data.steps : []; flowView({ keepScroll: true }); }
+  });
+  /* ---- Integrations tab ---- */
+  $app.querySelectorAll('[data-flow-manage]').forEach((b) => b.onclick = () => navigate('account'));
+  /* ---- Settings tab ---- */
+  const mr = document.getElementById('markReadBtn');
+  if (mr) mr.onclick = async () => { await apiSend('/api/notifications/read', 'POST', {}); flowView({ keepScroll: true }); };
+  const nsw = document.getElementById('flowNotifSwitch');
+  if (nsw) nsw.onclick = async () => { const next = nsw.getAttribute('aria-checked') !== 'true'; nsw.setAttribute('aria-checked', String(next)); await apiSend('/api/me/settings', 'PUT', { notifications: next }); haptic(); };
+  $app.querySelectorAll('[data-rem-done]').forEach((b) => b.onclick = async () => { await apiSend('/api/reminders/' + b.dataset.remDone + '/done', 'POST', {}); flowView({ keepScroll: true }); });
+  const remAdd = document.getElementById('remAddBtn');
+  if (remAdd) remAdd.onclick = async () => {
     const text = document.getElementById('remText').value.trim();
     const when = document.getElementById('remWhen').value;
     if (!text || !when) { msg(t('reminderNeedTextTime'), false); return; }
     const r = await apiSend('/api/reminders', 'POST', { text, dueAt: new Date(when).toISOString() });
-    if (r.ok) flowView(); else msg(et(r.data.error) || t('loadError'), false);
+    if (r.ok) flowView({ keepScroll: true }); else msg(et(r.data.error) || t('loadError'), false);
   };
-  window.scrollTo({ top: 0 });
+  window.scrollTo({ top: keepScroll ? prevY : 0 });
 }
+
 /* ================= Phase 8 views: Academy + Studio ================= */
 function reviewBlock(targetType, targetId) {
   return `<div class="card" style="margin-top:12px"><h4 style="margin:0 0 6px">⭐ ${t('reviewsTitle')}</h4>
