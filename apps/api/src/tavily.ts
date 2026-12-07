@@ -127,7 +127,9 @@ export async function tavilySearchRaw(query: string, limit = 6, opts?: SearchOpt
       // Tavily reports a published date per result; keep only the
       // YYYY-MM-DD part and only when a real value came back, so
       // dateless results stay byte-identical to the old mapping.
-      const pd = typeof r.publishedDate === 'string' ? r.publishedDate.slice(0, 10) : '';
+      const pdRaw = typeof r.publishedDate === 'string' ? r.publishedDate : '';
+      const pdDate = pdRaw ? new Date(pdRaw) : null;
+      const pd = pdDate && !isNaN(pdDate.getTime()) ? pdDate.toISOString().slice(0, 10) : '';
       return {
         title: String(r.title ?? ''), url: String(r.url ?? ''), snippet: String(r.content ?? '').slice(0, 600),
         ...(pd ? { publishedDate: pd } : {}),

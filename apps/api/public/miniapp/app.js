@@ -4030,7 +4030,7 @@ function flowStepFieldsHtml(d) {
   }
   if (d.type === 'condition') return txt('text', t('flowFieldText'), 200) + `<div class="row2">${num('inStep', t('flowFieldInStep'))}
     <div class="field"><label>${t('flowFieldOnFalse')}</label><select data-sbind="onFalse" style="${FLOW_SEL}"><option value="stop" ${d.onFalse === 'stop' ? 'selected' : ''}>${t('flowOnFalseStop')}</option><option value="continue" ${d.onFalse === 'continue' ? 'selected' : ''}>${t('flowOnFalseContinue')}</option></select></div></div>`;
-  if (d.type === 'notify') return txt('text', t('flowFieldText'));
+  if (d.type === 'notify') return area('text', t('flowFieldText'), 3);
   if (d.type === 'approval') return num('timeoutHours', t('flowFieldTimeoutHours'));
   if (d.type === 'delay') return num('minutes', t('flowFieldMinutes'));
   if (d.type === 'email') return txt('to', t('flowFieldTo'), 254) + txt('subject', t('flowFieldSubject'), 300) + area('body', t('flowFieldBody'), 4);
