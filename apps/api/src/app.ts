@@ -4099,6 +4099,69 @@ export function createApp(db: Db) {
     if (!cert) return res.status(404).json({ error: 'Certificate not found.' });
     return res.json({ certificate: cert });
   });
+  // Printable certificate page (owner-approved level 3, 2026-12-07): a
+  // designed, print-optimized page keyed by the certificate code, rendered
+  // from the REAL stored record. The JSON endpoint above stays the
+  // verification mechanism; this page is the downloadable artifact
+  // (browser Print / Save as PDF — no server-side PDF generation).
+  app.get('/certificates/:code', (req, res) => {
+    const escHtml = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] as string));
+    const cert = verifyCertificate(db, String(req.params.code));
+    if (!cert) {
+      return res.status(404).type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Certificate not found — Onno AI</title><style>body{font-family:system-ui,'Hind Siliguri','Noto Sans Bengali',sans-serif;background:#0b0f14;color:#e8eef4;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}.box{text-align:center;padding:24px}h1{font-size:22px}p{color:#9fb0c0}</style></head><body><div class="box"><h1>🏆 Certificate not found</h1><p>No certificate exists for this code. Please check the code and try again.</p></div></body></html>`);
+    }
+    const code = String(cert.code);
+    const issued = new Date(String(cert.created_at).replace(' ', 'T') + 'Z');
+    const dateText = Number.isNaN(issued.getTime()) ? String(cert.created_at) : issued.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const proto = (req.secure || req.get('x-forwarded-proto') === 'https') ? 'https' : req.protocol;
+    const verifyUrl = `${proto}://${req.get('host')}/api/certificates/${encodeURIComponent(code)}`;
+    return res.type('html').send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Certificate — ${escHtml(cert.student)} — Onno AI</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Georgia, 'Times New Roman', 'Hind Siliguri', 'Noto Sans Bengali', serif; background: #10151c; color: #1c2733; }
+  .toolbar { display: flex; justify-content: center; padding: 18px 12px 4px; }
+  .toolbar button { font-family: system-ui, sans-serif; font-size: 15px; font-weight: 700; background: #0e7a4f; color: #fff; border: 0; border-radius: 10px; padding: 11px 22px; cursor: pointer; }
+  .wrap { display: flex; justify-content: center; padding: 14px 12px 30px; }
+  .sheet { background: #fffdf6; width: 297mm; max-width: 100%; aspect-ratio: 297 / 210; box-shadow: 0 10px 40px rgba(0,0,0,.45); padding: 10mm; }
+  .frame { border: 3px solid #c9a227; height: 100%; padding: 4mm; }
+  .inner { border: 1px solid #0e7a4f; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 8mm 12mm; }
+  .logo { width: 64px; height: 64px; }
+  .brand { font-family: system-ui, sans-serif; font-weight: 800; letter-spacing: 3px; font-size: 15px; color: #0e7a4f; margin-top: 6px; }
+  h1 { font-size: 40px; margin: 14px 0 4px; color: #14342a; letter-spacing: 1px; }
+  .sub { font-family: system-ui, sans-serif; font-size: 13px; letter-spacing: 4px; color: #8a6d1d; text-transform: uppercase; }
+  .certify { margin-top: 20px; font-size: 16px; color: #44536a; font-style: italic; }
+  .student { font-size: 36px; font-weight: 700; color: #0e7a4f; margin: 6px 0 2px; border-bottom: 2px solid #e5d9ae; padding: 0 34px 6px; }
+  .completed { margin-top: 14px; font-size: 16px; color: #44536a; font-style: italic; }
+  .course { font-size: 23px; font-weight: 700; color: #14342a; margin-top: 6px; line-height: 1.35; }
+  .meta { display: flex; justify-content: space-between; width: 100%; margin-top: auto; padding-top: 18px; font-family: system-ui, sans-serif; font-size: 13px; color: #44536a; }
+  .meta b { color: #14342a; }
+  .verify { margin-top: 10px; font-family: system-ui, sans-serif; font-size: 11px; color: #7c8a9a; word-break: break-all; }
+  @page { size: A4 landscape; margin: 0; }
+  @media print {
+    body { background: #fff; }
+    .toolbar { display: none; }
+    .wrap { padding: 0; }
+    .sheet { width: 297mm; height: 210mm; max-width: none; box-shadow: none; }
+  }
+</style></head>
+<body>
+  <div class="toolbar"><button onclick="window.print()">🖨️ Print / Save as PDF</button></div>
+  <div class="wrap"><div class="sheet"><div class="frame"><div class="inner">
+    <img class="logo" src="/logo-128.png" alt="Onno AI">
+    <div class="brand">ONNO AI</div>
+    <h1>Certificate of Completion</h1>
+    <div class="sub">Onno Academy</div>
+    <div class="certify">This is to certify that</div>
+    <div class="student">${escHtml(cert.student)}</div>
+    <div class="completed">has successfully completed the course</div>
+    <div class="course">${escHtml(cert.course)}</div>
+    <div class="meta"><span>📅 Issued: <b>${escHtml(dateText)}</b></span><span>🔖 Verification code: <b>${escHtml(code)}</b></span></div>
+    <div class="verify">Verify this certificate: ${escHtml(verifyUrl)}</div>
+  </div></div></div></div>
+</body></html>`);
+  });
   app.get('/api/courses/:id/cover', (req, res) => {
     const c = getCourse(db, Number(req.params.id));
     if (!c || !c.cover_file) return res.status(404).json({ error: 'No cover' });

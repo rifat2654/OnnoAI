@@ -3714,7 +3714,7 @@ async function courseView(id) {
     if (line && p) line.textContent = `${c.price_taka ? '৳' + c.price_taka : t('free')} · ${p.done}/${p.total} · ${p.percent}%`;
     if (res.data.certificate) {
       const box = document.getElementById('certBox');
-      if (box) box.innerHTML = `<div class="card" style="border:1px solid var(--accent)"><h4 style="margin:0 0 4px">🏆 ${t('certTitle')}</h4><p style="margin:0">${t('certCode')}: <b>${esc(res.data.certificate.code)}</b></p></div>`;
+      if (box) box.innerHTML = `<div class="card" style="border:1px solid var(--accent)"><h4 style="margin:0 0 4px">🏆 ${t('certTitle')}</h4><p style="margin:0 0 8px">${t('certCode')}: <b>${esc(res.data.certificate.code)}</b></p><a href="/certificates/${encodeURIComponent(res.data.certificate.code)}" target="_blank" rel="noopener" style="color:var(--accent);font-weight:700">${t('certView')}</a></div>`;
     }
   });
   if (c.price_taka && c.price_taka > 0 && !r.data.enrolled) loadMfsCourse(id, c.price_taka);
