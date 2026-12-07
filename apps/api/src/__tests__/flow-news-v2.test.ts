@@ -153,6 +153,20 @@ describe('sent-story dedupe (workflow context only)', () => {
   const S1 = story('Metro rail opens new station', 'https://prothomalo.com/metro/1?utm_source=feed', '2026-12-07');
   const S2 = story('Rain forecast for Dhaka', 'https://thedailystar.net/rain/2', '2026-12-07');
 
+  it('listing/index pages are never filtered or recorded (their content churns under one URL)', async () => {
+    const listing = story('আজকের সর্বশেষ খবর | Latest News', 'https://www.jugantor.com/latest', '2026-12-07');
+    const home = story('Prothom Alo', 'https://www.prothomalo.com/', '2026-12-07');
+    fakeResults = [listing, home];
+    const ctx = { userId: 101, workflowId: 509 };
+    const r1 = await toolsMod.runTool(db, 'web_search', { query: 'news', dedupe: true }, ctx);
+    expect(r1.text).toContain('Latest News');
+    const rows = db.prepare('SELECT url_fingerprint FROM flow_news_sent WHERE workflow_id = 509').all() as Array<{ url_fingerprint: string }>;
+    expect(rows).toEqual([]); // nothing recorded for listing pages
+    const r2 = await toolsMod.runTool(db, 'web_search', { query: 'news', dedupe: true }, ctx);
+    expect(r2.text).toContain('Latest News'); // and never filtered on a later run
+    expect(r2.text).not.toContain('already sent by this workflow');
+  });
+
   it('first run records; second run filters the same stories (URL variants included)', async () => {
     fakeResults = [S1, S2];
     const ctx = { userId: 101, workflowId: 501 };
@@ -246,7 +260,7 @@ describe('upgrade: pre-change database (no flow_news_sent) boots and works', () 
       const wf = after.prepare('SELECT name FROM workflows WHERE user_id = ?').get(uid) as { name: string };
       expect(wf.name).toBe('Pre-change workflow');
 
-      fakeResults = [story('Upgrade headline', 'https://example.com/up', '2026-12-07')];
+      fakeResults = [story('Upgrade headline', 'https://example.com/news/upgrade-story', '2026-12-07')];
       const r = await toolsMod.runTool(after, 'web_search', { query: 'news', dedupe: true }, { userId: uid, workflowId: 601 });
       expect(r.ok).toBe(true);
       expect(r.text).toContain('Upgrade headline');

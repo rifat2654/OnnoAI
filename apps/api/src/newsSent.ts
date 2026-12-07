@@ -38,6 +38,28 @@ function normalizeTitle(title: string): string {
 }
 
 /**
+ * Dedupe only makes sense for ARTICLE URLs. Listing/index pages
+ * (jugantor.com/latest, a section front, a homepage) change content
+ * constantly under one stable URL — recording them would starve the
+ * next run of genuinely new headlines (found in the first live test,
+ * 2026-12-07: the Jugantor /latest page was recorded once and then
+ * filtered forever). Heuristic: an article URL has a deep path
+ * (>= 2 segments) or one long/id-like segment; a listing page has
+ * zero segments or a single short word segment.
+ */
+export function isArticleUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(String(rawUrl ?? '').trim());
+    const segs = u.pathname.split('/').filter((s) => s.length > 0);
+    if (segs.length >= 2) return true;
+    if (segs.length === 1) return segs[0].length >= 12 || /\d/.test(segs[0]);
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Filter `results` against this workflow's sent-story memory and
  * record the survivors. Returns the results that may be shown.
  * Scoped by workflow_id AND user_id, so one workflow's (or one
@@ -56,6 +78,7 @@ export function applyNewsDedupe(db: Db, workflowId: number, userId: number, resu
   );
   const survivors: SearchResult[] = [];
   for (const r of results) {
+    if (!isArticleUrl(r.url)) { survivors.push(r); continue; } // listing/index page: never filtered, never recorded
     const fp = normalizeUrlFingerprint(r.url);
     const title = normalizeTitle(r.title);
     const previousTitle = seen.get(fp);
