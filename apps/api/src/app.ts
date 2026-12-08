@@ -4297,8 +4297,9 @@ export function createApp(db: Db) {
   body { margin: 0; font-family: Georgia, 'Times New Roman', 'Hind Siliguri', 'Noto Sans Bengali', serif; background: #10151c; color: #1c2733; }
   .toolbar { display: flex; justify-content: center; padding: 18px 12px 4px; }
   .toolbar button { font-family: system-ui, sans-serif; font-size: 15px; font-weight: 700; background: #0e7a4f; color: #fff; border: 0; border-radius: 10px; padding: 11px 22px; cursor: pointer; }
-  .wrap { display: flex; justify-content: center; padding: 14px 12px 30px; }
-  .sheet { background: #fffdf6; width: 297mm; max-width: 100%; aspect-ratio: 297 / 210; box-shadow: 0 10px 40px rgba(0,0,0,.45); padding: 10mm; }
+  .wrap { padding: 14px 12px 30px; }
+  .scaler { position: relative; margin: 0 auto; }
+  .sheet { background: #fffdf6; width: 297mm; aspect-ratio: 297 / 210; box-shadow: 0 10px 40px rgba(0,0,0,.45); padding: 10mm; transform-origin: top left; }
   .frame { border: 3px solid #c9a227; height: 100%; padding: 4mm; }
   .inner { border: 1px solid #0e7a4f; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 8mm 12mm; }
   .logo { width: 64px; height: 64px; }
@@ -4329,12 +4330,13 @@ export function createApp(db: Db) {
     body { background: #fff; }
     .toolbar { display: none; }
     .wrap { padding: 0; }
-    .sheet { width: 297mm; height: 209mm; max-width: none; box-shadow: none; overflow: hidden; page-break-after: avoid; }
+    .scaler { width: auto !important; height: auto !important; }
+    .sheet { width: 297mm; height: 209mm; max-width: none; box-shadow: none; overflow: hidden; page-break-after: avoid; transform: none !important; }
   }
 </style></head>
 <body>
   <div class="toolbar"><button onclick="window.print()">🖨️ Print / Save as PDF</button></div>
-  <div class="wrap"><div class="sheet"><div class="frame"><div class="inner">
+  <div class="wrap"><div class="scaler" id="certScaler"><div class="sheet" id="certSheet"><div class="frame"><div class="inner">
     <img class="logo" src="/logo-128.png" alt="Onno AI">
     <div class="brand">ONNO AI</div>
     <h1>Certificate of Completion</h1>
@@ -4345,7 +4347,31 @@ export function createApp(db: Db) {
     <div class="course">${escHtml(cert.courseTitle ?? cert.course)}</div>
     <div class="meta"><span>📅 Issued: <b>${escHtml(dateText)}</b></span><span class="seal"><span class="seal-star">★</span><span class="seal-text">ONNO ACADEMY</span></span><span class="sig"><span class="sig-name">Onno Academy</span><span class="sig-line" style="display:block"></span><span class="sig-cap">Issued by Onno Academy</span></span></div>
     <div class="verifyrow"><div class="verify">🔖 Verification code: <b>${escHtml(code)}</b><br>Verify this certificate: ${escHtml(verifyUrl)}</div>${qrSvg ? `<div class="qr">${qrSvg}<div class="qr-cap">Scan to verify</div></div>` : ''}</div>
-  </div></div></div></div>
+  </div></div></div></div></div>
+<script>
+  // The sheet is designed at full A4-landscape size; on a phone screen
+  // that fixed size used to squeeze the inner layout until the footer
+  // spilled out of the frame (owner screenshot, 2026-12-08). Scale the
+  // whole sheet down to fit the screen width instead — print output is
+  // unaffected (the @media print rules reset the transform).
+  (function () {
+    var scaler = document.getElementById('certScaler');
+    var sheet = document.getElementById('certSheet');
+    if (!scaler || !sheet) return;
+    function fit() {
+      var avail = scaler.parentElement ? scaler.parentElement.clientWidth : sheet.offsetWidth;
+      var w = sheet.offsetWidth, h = sheet.offsetHeight;
+      if (!w || !h) return;
+      var s = Math.min(1, avail / w);
+      sheet.style.transform = 'scale(' + s + ')';
+      scaler.style.width = (w * s) + 'px';
+      scaler.style.height = (h * s) + 'px';
+    }
+    window.addEventListener('resize', fit);
+    window.addEventListener('load', fit);
+    fit();
+  })();
+</script>
 </body></html>`);
   });
   app.get('/api/courses/:id/cover', (req, res) => {

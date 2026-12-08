@@ -66,6 +66,22 @@ describe('printable certificate page (/certificates/:code)', () => {
     expect(r.text).toContain('height: 209mm');
   });
 
+  it('mobile fit: the sheet is wrapped in a scaler that shrinks it to the screen width; print resets the transform', async () => {
+    const r = await request(app).get(`/certificates/${code}`);
+    expect(r.status).toBe(200);
+    // Scaler markup + fit script (owner screenshot 2026-12-08: on a phone
+    // the fixed A4-size sheet squeezed its footer out of the frame).
+    expect(r.text).toContain('id="certScaler"');
+    expect(r.text).toContain('id="certSheet"');
+    expect(r.text).toContain("sheet.style.transform = 'scale(' + s + ')'");
+    expect(r.text).toContain('transform-origin: top left');
+    // The sheet must NOT be width-capped by the viewport anymore (that cap
+    // was the squeeze); scaling does the fitting now.
+    expect(r.text).not.toContain('width: 297mm; max-width: 100%');
+    // Print must ignore the on-screen scale entirely.
+    expect(r.text).toContain('transform: none !important');
+  });
+
   it('unknown code → clean 404 page, no data leak', async () => {
     const r = await request(app).get('/certificates/ONNO-0000000000');
     expect(r.status).toBe(404);
